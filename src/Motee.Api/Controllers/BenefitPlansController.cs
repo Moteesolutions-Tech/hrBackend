@@ -107,7 +107,8 @@ public class BenefitPlansController(IBenefitPlanService benefits) : ApiControlle
         Guid employeeId,
         CancellationToken cancellationToken)
     {
-        EmployeeBenefitsDto? found = await benefits.ForEmployeeAsync(employeeId, cancellationToken);
+        EmployeeBenefitsDto? found = await benefits.ForEmployeeAsync(
+            employeeId, Caller(), cancellationToken);
 
         return found is null
             ? Failure<EmployeeBenefitsDto>(MoteeStatusCodes.NotFound, "Employee not found.")

@@ -105,7 +105,8 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         Guid id,
         [FromBody] ExitInterviewNotesRequest? request,
         CancellationToken cancellationToken) =>
-        Respond(await offboarding.CompleteExitInterviewAsync(id, request?.Notes, cancellationToken));
+        Respond(await offboarding.CompleteExitInterviewAsync(
+            id, request?.Notes, request?.WouldRecommend, cancellationToken));
 
     [HttpPost("{id:guid}/exit-documents")]
     [ProducesResponseType<OffboardingDto>(StatusCodes.Status200OK)]
@@ -186,4 +187,9 @@ public sealed record ScheduleInterviewRequest
 public sealed record ExitInterviewNotesRequest
 {
     public string? Notes { get; init; }
+
+    // Whether they would recommend the company as a place to work. Optional, and left
+    // out rather than sent false when the question was not asked: null and no are
+    // different answers, and the leavers report counts the share who said yes.
+    public bool? WouldRecommend { get; init; }
 }

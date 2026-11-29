@@ -51,9 +51,12 @@ public class EmployeesController(
 
     // The stat cards and the tab counts. Same filters as the list, minus the status
     // it is counting, so a card and the rows it drills into show the same number.
+    // Headcount figures for the whole company, so more than your own records — an
+    // employee's own dashboard is /dashboard/mine. Gated rather than narrowed, like the
+    // other aggregates.
     [HttpGet("stats")]
     [ProducesResponseType<EmployeeStatsDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.View)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Stats(
         [FromQuery] EmployeeFilters filters,
         CancellationToken cancellationToken) =>
@@ -388,9 +391,11 @@ public class EmployeesController(
 
     // Who has been invited and not joined. Expired ones stay on the list: they are
     // exactly the people worth chasing.
+    // Names and email addresses of everybody mid-joining, which is an HR worklist
+    // rather than anything an employee needs.
     [HttpGet("invitations")]
     [ProducesResponseType<IReadOnlyList<PendingInvitationDto>>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.View)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> PendingInvitations(
         [FromServices] IEmployeeInvitationService invitations,
         CancellationToken cancellationToken) =>

@@ -64,6 +64,7 @@ internal sealed class OffboardingService(
                 // has no SQL translation. Array.Empty rather than a collection
                 // expression, which an expression tree cannot contain.
                 AvailableActions = Array.Empty<OffboardingAction>(),
+                ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
                 InitiatedAt = record.InitiatedAt,
             })
             .ToListAsync(cancellationToken);
@@ -402,6 +403,7 @@ internal sealed class OffboardingService(
     public Task<OffboardingResult> CompleteExitInterviewAsync(
         Guid id,
         string? notes,
+        bool? wouldRecommend = null,
         CancellationToken cancellationToken = default) =>
         StampAsync(
             id,
@@ -409,6 +411,14 @@ internal sealed class OffboardingService(
             {
                 record.ExitInterviewCompletedAt = timeProvider.GetUtcNow();
                 record.ExitInterviewNotes = Trimmed(notes);
+
+                // Only when an answer was given. Writing null over an answer recorded
+                // earlier would lose it on a second save that happened to omit the
+                // field.
+                if (wouldRecommend is bool answer)
+                {
+                    record.ExitInterviewWouldRecommend = answer;
+                }
             },
             cancellationToken);
 
@@ -491,9 +501,15 @@ internal sealed class OffboardingService(
             matching = matching.Where(record => statuses.Contains(record.Status));
         }
 
-        if (query.ExitReason is ExitReason reason)
+        if (query.Reason is ExitReason reason)
         {
             matching = matching.Where(record => record.ExitReason == reason);
+        }
+
+        if (query.WouldRecommend is bool recommends)
+        {
+            matching = matching.Where(record =>
+                record.ExitInterviewWouldRecommend == recommends);
         }
 
         if (query.DepartmentId is Guid departmentId)
@@ -577,6 +593,7 @@ internal sealed class OffboardingService(
             ExitInterviewScheduledAt = record.ExitInterviewScheduledAt,
             ExitInterviewCompletedAt = record.ExitInterviewCompletedAt,
             ExitInterviewNotes = record.ExitInterviewNotes,
+            ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
             ExitDocumentsGeneratedAt = record.ExitDocumentsGeneratedAt,
         };
     }

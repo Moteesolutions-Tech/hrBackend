@@ -146,16 +146,23 @@ public static class ReportCatalogue
         {
             Key = "leave",
             Label = "Leave",
-            Group = Operations,
+
+            // People, not Operations: the reports screen groups leave with the
+            // workforce reports, and a dataset in the wrong group lands on the wrong
+            // tab.
+            Group = People,
             Module = "time-payroll.leave",
+
+            // Keyed to the screen's LeaveRow — employee, type, days — with the extra
+            // columns it does not read left in for whoever builds a custom report.
             Columns =
             [
-                Text("employeeName", "Employee", filterable: true),
+                Text("employee", "Employee", filterable: true),
                 Text("department", "Department", filterable: true),
-                Text("leaveType", "Leave Type", filterable: true),
+                Text("type", "Leave Type", filterable: true),
                 Date("startDate", "From", filterable: true),
                 Date("endDate", "To"),
-                Number("totalDays", "Days"),
+                Number("days", "Days"),
                 Boolean("isHalfDay", "Half Day"),
                 Text("status", "Status", filterable: true),
                 Text("reason", "Reason"),
@@ -165,19 +172,237 @@ public static class ReportCatalogue
 
         new ReportDataset
         {
+            Key = "attendance",
+            Label = "Attendance",
+            Group = People,
+            Module = "time-payroll.attendance",
+
+            // Keyed to AttRow. Hours is the worked figure rather than scheduled: the
+            // screen's question is how long people were actually here.
+            Columns =
+            [
+                Date("date", "Date", filterable: true),
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Text("status", "Status", filterable: true),
+                Text("clockIn", "Clock In"),
+                Text("clockOut", "Clock Out"),
+                Number("hours", "Hours"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "performance",
+            Label = "Performance",
+            Group = Talent,
+            Module = "talent.performance",
+
+            // Keyed to ReviewRow. The three ratings are the point of the report: self,
+            // manager and the calibrated figure a moderation meeting settled on.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Text("cycle", "Cycle", filterable: true),
+                Number("self", "Self"),
+                Number("manager", "Manager"),
+                Number("calibrated", "Calibrated"),
+                Text("status", "Status", filterable: true),
+                Date("completedAt", "Completed"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "learning",
+            Label = "Learning",
+            Group = Talent,
+            Module = "talent.training",
+
+            // Keyed to EnrolRow. Category is the course's, carried onto the enrolment
+            // so a completion-by-category chart needs no second read.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("course", "Course", filterable: true),
+                Text("category", "Category"),
+                Text("status", "Status", filterable: true),
+                Number("progress", "Progress"),
+                Date("enrolledAt", "Enrolled"),
+                Boolean("mandatory", "Mandatory"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "onboarding",
+            Label = "Onboarding",
+            Group = Talent,
+            Module = "talent.onboarding",
+
+            // Keyed to HireRow. The same roster the employees dataset reads, narrowed
+            // to the last twelve months — a joiner report is a question about the
+            // employee list, not a separate register, so it reads the same service and
+            // cannot disagree with it.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Text("jobTitle", "Job Title", filterable: true),
+                Text("employmentType", "Type", filterable: true),
+                Text("grade", "Grade", filterable: true),
+                Date("startDate", "Start Date"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "offboarding",
+            Label = "Offboarding",
+            Group = Talent,
+            Module = "talent.offboarding",
+
+            // Keyed to OffRow.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Date("lastDay", "Last Day"),
+                Text("reason", "Exit Reason", filterable: true),
+                Text("status", "Status", filterable: true),
+
+                // Yes, No, or empty for an interview not yet held — three states, so
+                // "no" never stands in for "not asked". The figure people read off this
+                // is the share of leavers who said yes.
+                Text("recommend", "Would Recommend", filterable: true),
+
+                // "3 of 7", because a bare count means nothing without the total and a
+                // percentage hides how much is left to chase.
+                Text("clearance", "Clearance"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "recruitment",
+            Label = "Recruitment",
+            Group = Talent,
+            Module = "talent.recruitment",
+
+            // Keyed to CandRow.
+            Columns =
+            [
+                Text("name", "Candidate", filterable: true),
+                Text("role", "Role", filterable: true),
+                Text("stage", "Stage", filterable: true),
+                Text("status", "Status", filterable: true),
+                Text("source", "Source", filterable: true),
+
+                // 1 to 5, and empty for a candidate nobody has scored. Not zero: an
+                // unscored application would otherwise sit at the bottom of the
+                // distribution, which is the opposite of what it means.
+                Number("rating", "Rating", filterable: true),
+
+                Date("appliedAt", "Applied"),
+            ],
+        },
+
+        // Three reports, one register. The ER case table holds both what employees
+        // raise and what is put to them, and CaseGroup is the axis that separates
+        // them — so the two narrower datasets below are this one with a group fixed,
+        // rather than three tables that could drift apart.
+        new ReportDataset
+        {
+            Key = "er-cases",
+            Label = "Employee Relations Cases",
+            Group = People,
+            Module = "admin.grievance",
+            Columns =
+            [
+                Text("caseNumber", "Case", filterable: true),
+                Text("type", "Type", filterable: true),
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Text("stage", "Stage", filterable: true),
+                Text("priority", "Priority", filterable: true),
+                Text("confidentiality", "Confidentiality"),
+                Text("assignedTo", "Assigned To"),
+                Date("dateRaised", "Raised"),
+                Date("targetDate", "Target"),
+                Number("daysOpen", "Days Open"),
+                Text("sla", "SLA"),
+                Text("outcome", "Outcome", filterable: true),
+                Date("closureDate", "Closed"),
+                Boolean("isOpen", "Open"),
+                Boolean("isOverdue", "Overdue"),
+                Boolean("hasAppeal", "Appealed"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "disciplinary",
+            Label = "Disciplinary",
+            Group = Operations,
+            Module = "admin.grievance",
+
+            // Keyed to DiscRow. No "reason" column: the narrative of a case is not on
+            // the register row, and putting a free-text account of somebody's conduct
+            // into an exportable grid is not a decision to make by inference.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Date("date", "Raised"),
+                Text("type", "Type", filterable: true),
+                Text("status", "Stage", filterable: true),
+                Text("outcome", "Outcome", filterable: true),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "grievance",
+            Label = "Grievance",
+            Group = Operations,
+            Module = "admin.grievance",
+
+            // Keyed to GrvRow, whose "id" is the case number rather than a guid: it is
+            // the thing printed on the file and the thing somebody quotes.
+            Columns =
+            [
+                Text("id", "Case", filterable: true),
+                Text("category", "Category", filterable: true),
+                Text("severity", "Severity", filterable: true),
+                Text("status", "Stage", filterable: true),
+                Date("openedAt", "Opened"),
+                Text("assignedTo", "Assigned To"),
+            ],
+        },
+
+        new ReportDataset
+        {
             Key = "assets",
             Label = "Assets",
             Group = Operations,
             Module = "operations.assets",
+            // Keyed to match the reports screen's AssetRow, which charts the condition
+            // breakdown and totals the value.
             Columns =
             [
-                Text("tag", "Tag", filterable: true),
+                Text("assetTag", "Tag", filterable: true),
                 Text("name", "Asset"),
                 Text("category", "Category", filterable: true),
                 Text("serialNumber", "Serial Number"),
+                Text("condition", "Condition", filterable: true),
                 Text("assignedTo", "Assigned To", filterable: true),
                 Date("assignedDate", "Assigned On"),
                 Text("status", "Status", filterable: true),
+
+                // An asset's price is not personal data, so unlike an employee's pay
+                // this needs no permission of its own beyond the assets module.
+                Number("value", "Value"),
             ],
         },
     ];

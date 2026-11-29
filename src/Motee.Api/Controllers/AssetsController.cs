@@ -143,9 +143,12 @@ public class AssetsController(
 
     // Who has ever held this. Behind View: it is the asset's own record, and an auditor
     // with read access to assets needs it without being able to reassign anything.
+    // Who has held one asset over time, which names people. Unlike the list and the
+    // single asset, this takes an asset id and does no narrowing of its own, so it
+    // needs more than the self-service floor.
     [HttpGet("{id:guid}/history")]
     [ProducesResponseType<IReadOnlyList<AssetAssignmentDto>>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.View)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> History(Guid id, CancellationToken cancellationToken) =>
         Ok(await assets.HistoryAsync(id, cancellationToken));
 

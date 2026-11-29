@@ -4,6 +4,7 @@ using Motee.Application.Auth;
 using Motee.Application.Benefits;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Benefits;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
@@ -681,7 +682,7 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
 
         await CreatedAsync(provider, Request(name: "Not Live Yet"));
 
-        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId);
+        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId, Viewer.Everything);
 
         Assert.NotNull(benefits);
         Assert.Equal(EmploymentType.FullTime, benefits.EmploymentType);
@@ -704,7 +705,7 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
             types: [EmploymentType.FullTime],
             status: BenefitPlanStatus.Active));
 
-        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId);
+        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId, Viewer.Everything);
 
         Assert.Empty(benefits!.Core);
         Assert.Empty(benefits.Optional);
@@ -721,7 +722,7 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
 
         await CreatedAsync(provider, Request(status: BenefitPlanStatus.Active));
 
-        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId);
+        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId, Viewer.Everything);
 
         Assert.NotNull(benefits);
         Assert.Null(benefits.EmploymentType);
@@ -750,7 +751,7 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
             status: BenefitPlanStatus.Active,
             waitingPeriodDays: 90));
 
-        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId);
+        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId, Viewer.Everything);
 
         EmployeeBenefitDto entitlement = Assert.Single(benefits!.Core);
 
@@ -773,7 +774,7 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
 
         await CreatedAsync(provider, Request(status: BenefitPlanStatus.Active, waitingPeriodDays: 90));
 
-        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId);
+        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId, Viewer.Everything);
 
         Assert.Equal(BenefitEntitlementState.Entitled, Assert.Single(benefits!.Core).State);
     }
@@ -798,7 +799,7 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
 
         await CreatedAsync(provider, Request(status: BenefitPlanStatus.Active, waitingPeriodDays: 90));
 
-        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId);
+        EmployeeBenefitsDto? benefits = await Benefits(provider).ForEmployeeAsync(employeeId, Viewer.Everything);
 
         EmployeeBenefitDto entitlement = Assert.Single(benefits!.Core);
 
@@ -813,7 +814,8 @@ public class BenefitPlanServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Assert.Null(await Benefits(provider).ForEmployeeAsync(Guid.NewGuid()));
+        Assert.Null(await Benefits(provider)
+            .ForEmployeeAsync(Guid.NewGuid(), Viewer.Everything));
     }
 
     // ── coverage levels ─────────────────────────────────────────────────────

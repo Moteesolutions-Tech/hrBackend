@@ -23,15 +23,29 @@ namespace Motee.Api.Controllers;
 [Route("api/v{version:apiVersion}/dashboard")]
 public class DashboardController(IDashboardService dashboard) : ApiControllerBase
 {
+    // Every panel here reports on the whole company, so none of them is a self-service
+    // read: the employee's own dashboard is /dashboard/mine, which takes its figures
+    // from the caller's own records.
+    //
+    // Gated rather than narrowed. These panels still count everybody, so a
+    // department-scoped HR user sees company-wide figures — the remaining half of the
+    // gap, which needs a scope resolved per panel against that panel's own module the
+    // way ReportService does. Named here so it is visible rather than implied.
     [HttpGet("people")]
     [ProducesResponseType<PeopleDashboardDto>(StatusCodes.Status200OK)]
-    [RequiresPermission("organization.employees", PermissionAction.View)]
+    [RequiresPermission(
+        "organization.employees",
+        PermissionAction.View,
+        MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> People(CancellationToken cancellationToken) =>
         Ok(await dashboard.PeopleAsync(cancellationToken));
 
     [HttpGet("attendance")]
     [ProducesResponseType<AttendanceDashboardDto>(StatusCodes.Status200OK)]
-    [RequiresPermission("time-payroll.attendance", PermissionAction.View)]
+    [RequiresPermission(
+        "time-payroll.attendance",
+        PermissionAction.View,
+        MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Attendance(CancellationToken cancellationToken) =>
         Ok(await dashboard.AttendanceAsync(cancellationToken));
 
@@ -48,7 +62,10 @@ public class DashboardController(IDashboardService dashboard) : ApiControllerBas
     // If a card ever grows a list of people, this needs splitting.
     [HttpGet("lifecycle")]
     [ProducesResponseType<LifecycleDashboardDto>(StatusCodes.Status200OK)]
-    [RequiresPermission("organization.employees", PermissionAction.View)]
+    [RequiresPermission(
+        "organization.employees",
+        PermissionAction.View,
+        MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Lifecycle(CancellationToken cancellationToken) =>
         Ok(await dashboard.LifecycleAsync(cancellationToken));
 
@@ -62,7 +79,10 @@ public class DashboardController(IDashboardService dashboard) : ApiControllerBas
     // either repeat that or leak a one-to-one somebody is not party to.
     [HttpGet("untaken-leave")]
     [ProducesResponseType<UntakenLeaveDashboardDto>(StatusCodes.Status200OK)]
-    [RequiresPermission("time-payroll.leave", PermissionAction.View)]
+    [RequiresPermission(
+        "time-payroll.leave",
+        PermissionAction.View,
+        MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> UntakenLeave(CancellationToken cancellationToken) =>
         Ok(await dashboard.UntakenLeaveAsync(cancellationToken));
 
@@ -94,7 +114,10 @@ public class DashboardController(IDashboardService dashboard) : ApiControllerBas
     // and a name, never the reason.
     [HttpGet("hr-actions")]
     [ProducesResponseType<HrActionsDashboardDto>(StatusCodes.Status200OK)]
-    [RequiresPermission("organization.employees", PermissionAction.View)]
+    [RequiresPermission(
+        "organization.employees",
+        PermissionAction.View,
+        MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> HrActions(CancellationToken cancellationToken) =>
         Ok(await dashboard.HrActionsAsync(cancellationToken));
 }

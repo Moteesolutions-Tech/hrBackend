@@ -1,10 +1,22 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Assets;
+using Motee.Application.Attendance;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Leave;
+using Motee.Application.Learning;
+using Motee.Application.Offboarding;
+using Motee.Application.Performance;
+using Motee.Application.Recruitment;
+using Motee.Application.Relations;
 using Motee.Application.Reports;
+using Motee.Domain.Attendance;
+using Motee.Domain.Learning;
+using Motee.Domain.Offboarding;
+using Motee.Domain.Performance;
+using Motee.Domain.Recruitment;
+using Motee.Domain.Relations;
 using Motee.Domain.Assets;
 using Motee.Domain.Authorization;
 using Motee.Domain.Contracts;
@@ -20,7 +32,13 @@ internal sealed class ReportRowProviders(
     MoteeDbContext dbContext,
     IEmployeeService employees,
     ILeaveRequestService leave,
-    IAssetService assets)
+    IAssetService assets,
+    IAttendanceService attendance,
+    IPerformanceReviewService reviews,
+    ILearningService learning,
+    IOffboardingService offboarding,
+    ICandidateService candidates,
+    IErCaseService cases)
 {
 
     public async Task<PagedResult<IReadOnlyDictionary<string, string?>>> RowsAsync(
@@ -37,6 +55,24 @@ internal sealed class ReportRowProviders(
                 dataset, scope, viewerEmployeeId, filters, page, asOf, cancellationToken),
             "leave" => await LeaveAsync(
                 dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
+            "attendance" => await AttendanceAsync(
+                dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
+            "performance" => await PerformanceAsync(
+                dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
+            "learning" => await LearningAsync(
+                dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
+            "onboarding" => await OnboardingAsync(
+                dataset, scope, viewerEmployeeId, filters, page, asOf, cancellationToken),
+            "offboarding" => await OffboardingAsync(
+                dataset, filters, page, cancellationToken),
+            "recruitment" => await RecruitmentAsync(dataset, filters, page, cancellationToken),
+
+            // One register, three datasets: the two narrower ones fix the group.
+            "er-cases" => await CasesAsync(dataset, null, filters, page, cancellationToken),
+            "disciplinary" => await CasesAsync(
+                dataset, CaseGroup.Disciplinary, filters, page, cancellationToken),
+            "grievance" => await CasesAsync(
+                dataset, CaseGroup.Grievance, filters, page, cancellationToken),
             "assets" => await AssetsAsync(
                 dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
 
@@ -333,9 +369,9 @@ internal sealed class ReportRowProviders(
         }
 
         Guid? leaveTypeId = await LeaveTypeIdAsync(
-            Filter(filters, "leaveType"), cancellationToken);
+            Filter(filters, "type"), cancellationToken);
 
-        if (Filter(filters, "leaveType") is not null && leaveTypeId is null)
+        if (Filter(filters, "type") is not null && leaveTypeId is null)
         {
             return Empty(page);
         }
@@ -360,7 +396,7 @@ internal sealed class ReportRowProviders(
                 LeaveTypeId = leaveTypeId,
                 Status = status,
                 From = from,
-                Search = Filter(filters, "employeeName"),
+                Search = Filter(filters, "employee"),
                 Page = page.Page,
                 PageSize = page.PageSize,
             },
@@ -379,18 +415,560 @@ internal sealed class ReportRowProviders(
             [
                 .. rows.Items.Select(request => Row(dataset, key => key switch
                 {
-                    "employeeName" => request.EmployeeName,
+                    "employee" => request.EmployeeName,
                     "department" => request.DepartmentName,
-                    "leaveType" => request.LeaveTypeName,
+                    "type" => request.LeaveTypeName,
                     "startDate" => Day(request.StartDate),
                     "endDate" => Day(request.EndDate),
-                    "totalDays" => Amount(request.TotalDays),
+                    "days" => Amount(request.TotalDays),
                     "isHalfDay" => request.IsHalfDay ? "true" : "false",
                     "status" => request.Status.ToString(),
                     "reason" => request.Reason,
                     "relief" => request.ReliefEmployeeName,
                     _ => null,
                 })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── attendance ──────────────────────────────────────────────────────────
+
+    // One day at a time, which is what the attendance register is: AttendanceQuery
+    // takes a single date and the service defaults it to the tenant's today. The date
+    // column is filterable, so a report can ask for another day, but a range would need
+    // From/To on the module's own query rather than a second reader here — the point of
+    // reading through the module is that the report and the screen cannot disagree.
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> AttendanceAsync(
+        ReportDataset dataset,
+        DataScope scope,
+        Guid? viewerEmployeeId,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<AttendanceStatus>(
+                Filter(filters, "status"), out AttendanceStatus? status))
+        {
+            return Empty(page);
+        }
+
+        DateOnly? date = Date(Filter(filters, "date"));
+
+        if (Filter(filters, "date") is not null && date is null)
+        {
+            return Empty(page);
+        }
+
+        PagedResult<AttendanceDayDto> rows = await attendance.ListAsync(
+            new AttendanceQuery
+            {
+                DepartmentId = departmentId,
+                Status = status,
+                Date = date,
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            Viewer.Of(scope, viewerEmployeeId),
+            cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items.Select(day => Row(dataset, key => key switch
+                {
+                    "date" => Day(day.Date),
+                    "employee" => day.EmployeeName,
+                    "department" => day.DepartmentName,
+                    "status" => day.Status.ToString(),
+
+                    // The clock times as the tenant would read them, not as instants:
+                    // a column headed "Clock In" wants 08:57, and the offset is noise
+                    // in a spreadsheet.
+                    "clockIn" => Clock(day.ClockInAt),
+                    "clockOut" => Clock(day.ClockOutAt),
+
+                    // Worked rather than scheduled: the register's question is how long
+                    // people were actually here.
+                    "hours" => Amount(day.WorkedHours),
+
+                    _ => null,
+                })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── performance ─────────────────────────────────────────────────────────
+
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> PerformanceAsync(
+        ReportDataset dataset,
+        DataScope scope,
+        Guid? viewerEmployeeId,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<ReviewStatus>(Filter(filters, "status"), out ReviewStatus? status))
+        {
+            return Empty(page);
+        }
+
+        PagedResult<PerformanceReviewDto> rows = await reviews.ListAsync(
+            new ReviewQuery
+            {
+                DepartmentId = departmentId,
+                Status = status,
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            Viewer.Of(scope, viewerEmployeeId),
+            cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items.Select(review => Row(dataset, key => key switch
+                {
+                    "employee" => review.EmployeeName,
+                    "department" => review.DepartmentName,
+
+                    // The cycle this review belongs to, as the screen labels it.
+                    "cycle" => review.Period,
+
+                    // Null, not zero, for a rating nobody has given: an unrated review
+                    // averaged as zero would drag a department's score down for being
+                    // incomplete rather than poor.
+                    "self" => Count(review.SelfRating),
+                    "manager" => Count(review.ManagerRating),
+                    "calibrated" => Count(review.CalibratedRating),
+
+                    "status" => review.Status.ToString(),
+                    "completedAt" => Day(review.CompletedAt),
+                    _ => null,
+                })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── learning ────────────────────────────────────────────────────────────
+
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> LearningAsync(
+        ReportDataset dataset,
+        DataScope scope,
+        Guid? viewerEmployeeId,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<EnrollmentStatus>(
+                Filter(filters, "status"), out EnrollmentStatus? status))
+        {
+            return Empty(page);
+        }
+
+        PagedResult<EnrollmentDto> rows = await learning.EnrollmentsAsync(
+            new EnrollmentQuery
+            {
+                DepartmentId = departmentId,
+                Status = status,
+
+                // Employee and course share the service's one search box.
+                Search = Filter(filters, "employee") ?? Filter(filters, "course"),
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            Viewer.Of(scope, viewerEmployeeId),
+            cancellationToken);
+
+        // The course's category, which the enrolment does not carry. Read for the page's
+        // courses only, so a completion-by-category chart needs no second call from the
+        // client.
+        List<Guid> courses = [.. rows.Items.Select(row => row.CourseId).Distinct()];
+
+        Dictionary<Guid, string> categories = courses.Count == 0
+            ? []
+            : await dbContext.Courses
+                .AsNoTracking()
+                .Where(course => courses.Contains(course.Id))
+                .ToDictionaryAsync(
+                    course => course.Id,
+                    course => course.Category.ToString(),
+                    cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items.Select(enrolment => Row(dataset, key => key switch
+                {
+                    "employee" => enrolment.EmployeeName,
+                    "course" => enrolment.CourseTitle,
+                    "category" => categories.GetValueOrDefault(enrolment.CourseId),
+                    "status" => enrolment.Status.ToString(),
+                    "progress" => Count(enrolment.Progress),
+                    "enrolledAt" => Day(enrolment.EnrolledOn),
+                    "mandatory" => enrolment.IsMandatory ? "true" : "false",
+                    _ => null,
+                })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── onboarding ──────────────────────────────────────────────────────────
+
+    // Joiners, which is a question about the employee list rather than a register of
+    // its own: the same scope-narrowed read the roster uses, windowed to the last
+    // twelve months against the tenant's own today.
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> OnboardingAsync(
+        ReportDataset dataset,
+        DataScope scope,
+        Guid? viewerEmployeeId,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        DateOnly asOf,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<EmploymentType>(
+                Filter(filters, "employmentType"), out EmploymentType? employmentType))
+        {
+            return Empty(page);
+        }
+
+        IReadOnlyList<EmployeeListItemDto> rows = await employees.ExportAsync(
+            new EmployeeQuery
+            {
+                Scope = scope,
+                ViewerEmployeeId = viewerEmployeeId,
+                Search = Filter(filters, "employee") ?? Filter(filters, "jobTitle"),
+                DepartmentId = departmentId,
+                EmploymentType = employmentType,
+
+                // The window. Anybody who started in the last year, which is what the
+                // screen means by onboarding.
+                StartedFrom = asOf.AddYears(-1),
+                StartedTo = asOf,
+            },
+            cancellationToken);
+
+        EmployeeExtras extras = await ExtrasAsync(
+            [.. rows.Select(employee => employee.Id)], cancellationToken);
+
+        return Page(
+            rows.Select(employee => Row(dataset, key => key switch
+            {
+                "employee" => employee.Name,
+                "department" => employee.Department,
+                "jobTitle" => employee.JobTitle,
+                "employmentType" => employee.EmploymentType?.ToString(),
+                "grade" => extras.Grade.GetValueOrDefault(employee.Id),
+                "startDate" => Day(employee.StartDate),
+                _ => null,
+            })),
+            page,
+            narrow: null);
+    }
+
+    // ── offboarding ─────────────────────────────────────────────────────────
+
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> OffboardingAsync(
+        ReportDataset dataset,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<OffboardingStatus>(
+                Filter(filters, "status"), out OffboardingStatus? status))
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<ExitReason>(Filter(filters, "reason"), out ExitReason? reason))
+        {
+            return Empty(page);
+        }
+
+        // Three states, so a tri-state parse rather than a bool: "Yes", "No", or no
+        // filter at all.
+        bool? recommends = Filter(filters, "recommend")?.Trim().ToUpperInvariant() switch
+        {
+            "YES" or "TRUE" => true,
+            "NO" or "FALSE" => false,
+            _ => null,
+        };
+
+        PagedResult<OffboardingListItemDto> rows = await offboarding.ListAsync(
+            new OffboardingQuery
+            {
+                DepartmentId = departmentId,
+                Status = status,
+
+                // Through the query rather than over the page: filtering after the
+                // service paged would leave the rows and the total disagreeing.
+                Reason = reason,
+                WouldRecommend = recommends,
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items
+                    .Select(leaver => Row(dataset, key => key switch
+                    {
+                        "employee" => leaver.EmployeeName,
+                        "department" => leaver.Department,
+                        "lastDay" => Day(leaver.LastWorkingDate),
+                        "reason" => leaver.ExitReason.ToString(),
+                        "status" => leaver.Status.ToString(),
+
+                        // Yes / No / empty rather than true / false, because this one
+                        // is read on screen as an answer somebody gave, and an empty
+                        // cell says "not asked" more clearly than "false" ever could.
+                        "recommend" => leaver.ExitInterviewWouldRecommend switch
+                        {
+                            true => "Yes",
+                            false => "No",
+                            null => string.Empty,
+                        },
+
+                        // "3 of 7" rather than a count or a percentage: the total is
+                        // what makes the figure mean anything, and a percentage hides
+                        // how much is left to chase.
+                        "clearance" =>
+                            $"{leaver.ClearanceCompleted} of {leaver.ClearanceTotal}",
+
+                        _ => null,
+                    })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── recruitment ─────────────────────────────────────────────────────────
+
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> RecruitmentAsync(
+        ReportDataset dataset,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        if (!TryParse<CandidateStage>(Filter(filters, "stage"), out CandidateStage? stage))
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<CandidateStatus>(
+                Filter(filters, "status"), out CandidateStatus? status))
+        {
+            return Empty(page);
+        }
+
+        // A number rather than an enum, so its own parse. An unparseable rating returns
+        // no rows rather than every row, like every other filter here: asking for
+        // rating "good" and getting the whole pipeline back would be the worst answer
+        // available.
+        int? rating = null;
+
+        if (Filter(filters, "rating") is string wanted)
+        {
+            if (!int.TryParse(wanted, CultureInfo.InvariantCulture, out int parsed))
+            {
+                return Empty(page);
+            }
+
+            rating = parsed;
+        }
+
+        PagedResult<CandidateDto> rows = await candidates.ListAsync(
+            new CandidateQuery
+            {
+                Stage = stage,
+                Status = status,
+
+                // Through the query rather than over the page: filtering after the
+                // service paged would leave the rows and the total disagreeing.
+                Source = Filter(filters, "source"),
+                Rating = rating,
+
+                // Name and role share the service's one search box.
+                Search = Filter(filters, "name") ?? Filter(filters, "role"),
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items
+                    .Select(candidate => Row(dataset, key => key switch
+                    {
+                        "name" => candidate.Name,
+                        "role" => candidate.RequisitionTitle,
+                        "stage" => candidate.Stage.ToString(),
+                        "status" => candidate.Status.ToString(),
+                        "source" => candidate.Source,
+                        "rating" => Count(candidate.Rating),
+                        "appliedAt" => Day(candidate.AppliedAt),
+                        _ => null,
+                    })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── employee relations cases ────────────────────────────────────────────
+
+    // One register behind three datasets. The ER case table holds both what employees
+    // raise and what is put to them; CaseGroup is the axis that separates those, so the
+    // narrower datasets pass a group and the full one passes none.
+    //
+    // The column keys differ between the three — the grievance report calls the case
+    // number "id" and the stage "status" — so each dataset's own declared columns decide
+    // what the row carries, and one switch serves all of them.
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> CasesAsync(
+        ReportDataset dataset,
+        CaseGroup? group,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        if (!TryParse<CaseStage>(
+                Filter(filters, "stage") ?? Filter(filters, "status"), out CaseStage? stage))
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<CaseComplaintType>(
+                Filter(filters, "type") ?? Filter(filters, "category"),
+                out CaseComplaintType? type))
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<CasePriority>(
+                Filter(filters, "priority") ?? Filter(filters, "severity"),
+                out CasePriority? priority))
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<CaseOutcome>(Filter(filters, "outcome"), out CaseOutcome? outcome))
+        {
+            return Empty(page);
+        }
+
+        PagedResult<CaseRowDto> rows = await cases.ListAsync(
+            new CaseQuery
+            {
+                Group = group,
+                ComplaintType = type,
+                Stage = stage,
+                Priority = priority,
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items
+                    .Where(row => outcome is null || row.Outcome == outcome)
+                    .Select(row => Row(dataset, key => key switch
+                    {
+                        // The case number under both names: the ER report calls it
+                        // caseNumber, the grievance report calls it id, and it is the
+                        // thing printed on the file either way.
+                        "caseNumber" or "id" => row.CaseNumber,
+
+                        "type" or "category" => row.ComplaintType.ToString(),
+                        "employee" => row.SubjectName,
+                        "department" => row.SubjectDepartmentName,
+                        "stage" or "status" => row.Stage.ToString(),
+                        "priority" or "severity" => row.Priority.ToString(),
+                        "confidentiality" => row.ConfidentialityLevel.ToString(),
+
+                        // Whoever owns it, or the investigator when nobody owns it yet.
+                        "assignedTo" => row.CaseOwnerName ?? row.InvestigatorName,
+
+                        "dateRaised" or "openedAt" or "date" => Day(row.RaisedOn),
+                        "targetDate" => Day(row.TargetResolutionOn),
+                        "daysOpen" => Count(row.DaysOpen),
+                        "sla" => row.SlaState.ToString(),
+                        "outcome" => row.Outcome?.ToString(),
+                        "closureDate" => Day(row.OutcomeOn),
+
+                        // Derived rather than stored, like everything else about state
+                        // here: an outcome recorded is what closes a case.
+                        "isOpen" => row.Outcome is null ? "true" : "false",
+                        "isOverdue" => row.SlaState == SlaState.Overdue ? "true" : "false",
+                        "hasAppeal" => row.HasAppeal ? "true" : "false",
+
+                        _ => null,
+                    })),
             ],
             Page = rows.Page,
             PageSize = rows.PageSize,
@@ -413,6 +991,12 @@ internal sealed class ReportRowProviders(
             return Empty(page);
         }
 
+        if (!TryParse<AssetCondition>(
+                Filter(filters, "condition"), out AssetCondition? condition))
+        {
+            return Empty(page);
+        }
+
         PagedResult<AssetDto> rows = await assets.ListAsync(
             new AssetQuery
             {
@@ -420,9 +1004,10 @@ internal sealed class ReportRowProviders(
                 ViewerEmployeeId = viewerEmployeeId,
                 Category = Filter(filters, "category"),
                 Status = status,
+                Condition = condition,
 
                 // Tag and holder share the service's search box.
-                Search = Filter(filters, "tag") ?? Filter(filters, "assignedTo"),
+                Search = Filter(filters, "assetTag") ?? Filter(filters, "assignedTo"),
                 Page = page.Page,
                 PageSize = page.PageSize,
             },
@@ -434,13 +1019,20 @@ internal sealed class ReportRowProviders(
             [
                 .. rows.Items.Select(asset => Row(dataset, key => key switch
                 {
-                    "tag" => asset.Tag,
+                    "assetTag" => asset.Tag,
                     "name" => asset.Name,
                     "category" => asset.Category,
                     "serialNumber" => asset.SerialNumber,
+                    "condition" => asset.Condition?.ToString(),
                     "assignedTo" => asset.AssignedToName,
                     "assignedDate" => Day(asset.AssignedDate),
                     "status" => asset.Status.ToString(),
+
+                    // Null, not zero, when nobody priced it: an unpriced asset has not
+                    // been recorded as worthless, and a total that counts it as zero
+                    // understates the replacement cost.
+                    "value" => asset.Value is decimal worth ? Amount(worth) : null,
+
                     _ => null,
                 })),
             ],
@@ -565,7 +1157,25 @@ internal sealed class ReportRowProviders(
     private static string Day(DateOnly? value) =>
         value?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty;
 
+    // An instant read as a day. A Date column carries yyyy-MM-dd whatever the source
+    // type, so a grid and a CSV do not have to tell the two apart.
+    private static string Day(DateTimeOffset? value) =>
+        value is DateTimeOffset at
+            ? DateOnly.FromDateTime(at.UtcDateTime).ToString(
+                "yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : string.Empty;
+
+    // The wall-clock time, not the instant: a column headed "Clock In" wants 08:57, and
+    // the offset is noise in a spreadsheet.
+    private static string Clock(DateTimeOffset? value) =>
+        value?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? string.Empty;
+
     private static string Count(int value) => value.ToString(CultureInfo.InvariantCulture);
+
+    // Empty, not "0", for a figure nobody has given. A rating averaged as zero would
+    // drag a department's score down for being incomplete rather than poor.
+    private static string Count(int? value) =>
+        value is int number ? Count(number) : string.Empty;
 
     private static string Amount(decimal value) =>
         value.ToString("0.##", CultureInfo.InvariantCulture);

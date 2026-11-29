@@ -61,6 +61,15 @@ public class Candidate : ITenantScoped
 
     public List<string> Skills { get; set; } = [];
 
+    // The evaluation score, 1 to 5, as whoever interviewed them judged it. Shown as
+    // stars and counted into a distribution, which is why it is a number rather than
+    // free text — "strong hire" and "4" cannot be charted together.
+    //
+    // Null until somebody scores them, and that is not zero: a candidate nobody has
+    // assessed yet would otherwise sit at the bottom of every ranking, which is the
+    // opposite of the truth for a new application.
+    public int? Rating { get; set; }
+
     public string? ExperienceSummary { get; set; }
 
     public string? Notes { get; set; }

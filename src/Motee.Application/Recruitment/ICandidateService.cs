@@ -105,6 +105,9 @@ public sealed record CandidateDto
 
     public string? Source { get; init; }
 
+    // 1 to 5, or null for a candidate nobody has scored yet.
+    public int? Rating { get; init; }
+
     public required CandidateStage Stage { get; init; }
 
     public required CandidateStatus Status { get; init; }
@@ -206,6 +209,11 @@ public sealed record CandidateRequest
 
     public string? Source { get; init; }
 
+    // 1 to 5, or null for a candidate nobody has scored yet. Anything outside that is
+    // refused rather than clamped: a 9 is a mistake, and silently storing 5 would make
+    // the rating distribution wrong in a way nobody could see.
+    public int? Rating { get; init; }
+
     public IReadOnlyList<string>? Skills { get; init; }
 
     public string? ExperienceSummary { get; init; }
@@ -231,6 +239,12 @@ public sealed record CandidateQuery : PagedQuery
     public CandidateStatus? Status { get; init; }
 
     public Guid? OwnerEmployeeId { get; init; }
+
+    // Where they came from, matched exactly and case-insensitively: a source is a
+    // chosen label ("LinkedIn", "Referral") rather than free prose.
+    public string? Source { get; init; }
+
+    public int? Rating { get; init; }
 
     public string? Search { get; init; }
 }
@@ -285,6 +299,10 @@ public enum CandidateOutcome
     NotAcceptingApplications,
 
     ReasonRequired,
+
+    // A rating outside 1 to 5. Refused rather than clamped: a 9 is somebody's mistake,
+    // and quietly storing 5 would skew the distribution with nothing to show why.
+    RatingOutOfRange,
 
     // Restoring somebody who was never rejected.
     NotRejected,

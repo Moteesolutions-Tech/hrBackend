@@ -45,9 +45,13 @@ public interface IOffboardingService
         DateTimeOffset scheduledAt,
         CancellationToken cancellationToken = default);
 
+    // wouldRecommend is the one answer from an exit interview worth counting rather
+    // than reading, so it is captured alongside the notes. Optional: an interview can
+    // be recorded without it, and null stays "not asked" rather than becoming a no.
     Task<OffboardingResult> CompleteExitInterviewAsync(
         Guid id,
         string? notes,
+        bool? wouldRecommend = null,
         CancellationToken cancellationToken = default);
 
     Task<OffboardingResult> GenerateExitDocumentsAsync(
@@ -88,6 +92,14 @@ public sealed record OffboardingQuery : PagedQuery
     public IReadOnlyList<OffboardingStatus>? Statuses { get; init; }
 
     public Guid? DepartmentId { get; init; }
+
+    // Named Reason rather than ExitReason because a property sharing its type's name
+    // makes every later use of that type inside the record ambiguous.
+    public ExitReason? Reason { get; init; }
+
+    // Three states, so nullable: null leaves the filter off rather than meaning
+    // "not asked".
+    public bool? WouldRecommend { get; init; }
 
     public ExitReason? ExitReason { get; init; }
 
@@ -157,6 +169,10 @@ public sealed record OffboardingListItemDto
     // client never has to keep its own copy of the rules in step with the backend's.
     public required IReadOnlyList<OffboardingAction> AvailableActions { get; init; }
 
+    // On the list as well as the detail, because the leavers report charts the share
+    // who would recommend and a report should not have to fetch each record to do it.
+    public bool? ExitInterviewWouldRecommend { get; init; }
+
     public required DateTimeOffset InitiatedAt { get; init; }
 }
 
@@ -207,6 +223,10 @@ public sealed record OffboardingDto
     public DateTimeOffset? ExitInterviewCompletedAt { get; init; }
 
     public string? ExitInterviewNotes { get; init; }
+
+    // Whether they would recommend the company. Null means not asked, which is not the
+    // same as no — the figure worth reporting is the share of leavers who said yes.
+    public bool? ExitInterviewWouldRecommend { get; init; }
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
 }

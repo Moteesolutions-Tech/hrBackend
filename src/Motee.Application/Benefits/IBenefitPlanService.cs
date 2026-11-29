@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Authorization;
 using Motee.Domain.Benefits;
 using Motee.Domain.Organisation;
 
@@ -72,8 +73,14 @@ public interface IBenefitPlanService
 
     // What one person is entitled to, split into what lands automatically and
     // what is theirs to take up, with the waiting period resolved.
+    //
+    // Narrowed by the viewer rather than gated at the endpoint, because there is no
+    // benefits/mine route: this is how an employee reads their own entitlement, so
+    // refusing everybody below HR would take that away. Null for somebody out of
+    // reach, which the endpoint already answers as not found.
     Task<EmployeeBenefitsDto?> ForEmployeeAsync(
         Guid employeeId,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 }
 
