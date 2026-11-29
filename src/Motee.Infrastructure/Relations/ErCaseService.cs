@@ -656,6 +656,11 @@ internal sealed class ErCaseService(
             cases = cases.Where(row => row.Priority == priority);
         }
 
+        if (query.Outcome is CaseOutcome outcome)
+        {
+            cases = cases.Where(row => row.Outcome == outcome);
+        }
+
         if (query.ConfidentialityLevel is ConfidentialityLevel level)
         {
             cases = cases.Where(row => row.ConfidentialityLevel == level);

@@ -59,6 +59,15 @@ public class OffboardingRecord : ITenantScoped
 
     public string? ExitInterviewNotes { get; set; }
 
+    // Whether the leaver would recommend the company as a place to work — the one
+    // question from an exit interview that is worth counting rather than reading.
+    //
+    // Three states, so nullable rather than a bool defaulting to false: not asked yet,
+    // said yes, said no. Collapsing "not asked" into "no" would turn every interview
+    // still to be held into a bad review, and the figure people look at is the share of
+    // leavers who said yes.
+    public bool? ExitInterviewWouldRecommend { get; set; }
+
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; set; }
 
     public required DateTimeOffset UpdatedAt { get; set; }

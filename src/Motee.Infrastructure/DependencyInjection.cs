@@ -246,6 +246,7 @@ public static class DependencyInjection
 
         services.AddScoped<Reports.ReportRowProviders>();
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();
+        services.AddScoped<Application.Search.ISearchService, Search.SearchService>();
         services.AddScoped<IEmployeeImportService, EmployeeImportService>();
         services.AddScoped<IEmployeeInvitationService, EmployeeInvitationService>();
         services.AddScoped<IExportService, ExportService>();

@@ -232,6 +232,62 @@ internal sealed class DocumentService(
         return (await DescribeAsync([document], cancellationToken))[0];
     }
 
+    public async Task<IReadOnlyList<DocumentDto>> SearchAsync(
+        string term,
+        Viewer viewer,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        string wanted = term.Trim();
+
+        if (wanted.Length == 0 || limit <= 0)
+        {
+            return [];
+        }
+
+        // Matched in SQL, then judged in memory, and the candidate cap is why that
+        // works. The reach rule tests one loaded row — AssignedDepartmentIds is jsonb
+        // behind a value converter, so it cannot be filtered in SQL — which would mean
+        // loading every match to find the first few. A search box wants a handful, so
+        // it takes a bounded slice of matches and keeps the ones the caller may see.
+        //
+        // The trade is visible rather than hidden: a caller whose matches are mostly
+        // out of reach may see fewer than `limit` hits even though more exist further
+        // down. For a palette that is the right way round — it never shows a document
+        // that is not theirs, and typing another letter narrows it.
+        List<HrDocument> candidates = await dbContext.HrDocuments
+            .AsNoTracking()
+            .Where(document =>
+                document.TrashedAt == null
+                && !document.IsArchived
+                && EF.Functions.ILike(document.Name, $"%{wanted}%"))
+            .OrderBy(document => document.Name)
+            .Take(limit * CandidatesPerHit)
+            .ToListAsync(cancellationToken);
+
+        List<HrDocument> visible = [];
+
+        foreach (HrDocument candidate in candidates)
+        {
+            if (visible.Count == limit)
+            {
+                break;
+            }
+
+            if (await ReachesAsync(viewer, candidate, cancellationToken))
+            {
+                visible.Add(candidate);
+            }
+        }
+
+        return await DescribeAsync(visible, cancellationToken);
+    }
+
+    // How many matches to consider per hit wanted. Ten is enough that a caller with
+    // ordinary reach fills the list, and small enough that one keystroke never loads a
+    // filing cabinet.
+    private const int CandidatesPerHit = 10;
+
     // Whether this viewer may read one document.
     //
     // A document is not an employee's record — HrDocument has no EmployeeId — so the

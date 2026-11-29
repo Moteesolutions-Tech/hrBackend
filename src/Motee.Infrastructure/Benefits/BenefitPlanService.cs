@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Benefits;
 using Motee.Application.Common;
 using Motee.Application.Tenancy;
+using Motee.Domain.Authorization;
 using Motee.Domain.Benefits;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
@@ -26,6 +27,7 @@ namespace Motee.Infrastructure.Benefits;
 internal sealed class BenefitPlanService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IBenefitPlanService
 {
     private TenantFacts? _tenant;
@@ -416,8 +418,16 @@ internal sealed class BenefitPlanService(
 
     public async Task<EmployeeBenefitsDto?> ForEmployeeAsync(
         Guid employeeId,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        // Out of reach reads as not found, which is what this endpoint already answers
+        // for an employee who does not exist.
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return null;
+        }
+
         Holder? holder = await dbContext.Employees
             .AsNoTracking()
             .Where(employee => employee.Id == employeeId

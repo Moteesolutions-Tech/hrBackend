@@ -47,6 +47,17 @@ public interface IDocumentService
         DocumentQuery query,
         CancellationToken cancellationToken = default);
 
+    // Documents matching a term, narrowed by the same rule as reading one.
+    //
+    // Here rather than in the search service so the reach rule stays in one place: a
+    // search that reimplemented "may they see this document" would be a second copy of
+    // the rule, and the copy that drifts is the one that leaks.
+    Task<IReadOnlyList<DocumentDto>> SearchAsync(
+        string term,
+        Viewer viewer,
+        int limit,
+        CancellationToken cancellationToken = default);
+
     // One document, or null when this viewer may not read it — which the endpoint
     // answers as not found.
     //

@@ -286,6 +286,60 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
             (await Resolve<ICandidateService>(provider).CreateAsync(Applicant(id))).Outcome);
     }
 
+    // ── rating ──────────────────────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task ACandidateCanBeScored()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await OpenAsync(provider);
+
+        CandidateResult created = await Resolve<ICandidateService>(provider)
+            .CreateAsync(Applicant(id) with { Rating = 4 });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+        Assert.Equal(4, created.Candidate!.Rating);
+    }
+
+    // Null, not zero. An application nobody has assessed would otherwise sit at the
+    // bottom of every ranking, which is the opposite of what it means.
+    [SkippableFact]
+    public async Task AnUnscoredCandidateHasNoRating()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await OpenAsync(provider);
+
+        CandidateResult created = await Resolve<ICandidateService>(provider)
+            .CreateAsync(Applicant(id));
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+        Assert.Null(created.Candidate!.Rating);
+    }
+
+    // Refused rather than clamped. A 9 is somebody's mistake, and quietly storing 5
+    // would skew the rating distribution with nothing on the record to show why.
+    [SkippableTheory]
+    [InlineData(0)]
+    [InlineData(6)]
+    [InlineData(-1)]
+    [InlineData(99)]
+    public async Task ARatingOutsideTheScaleIsRefused(int rating)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await OpenAsync(provider);
+
+        Assert.Equal(
+            CandidateOutcome.RatingOutOfRange,
+            (await Resolve<ICandidateService>(provider)
+                .CreateAsync(Applicant(id) with { Rating = rating })).Outcome);
+    }
+
     // Closing keeps the funnel. Deleting would take the applicants with it.
     [SkippableFact]
     public async Task AVacancyPeopleHaveAppliedToCannotBeDeleted()

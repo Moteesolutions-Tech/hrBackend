@@ -313,6 +313,15 @@ public class ReportCatalogueTests
     [InlineData("assets", "assetTag name category condition status assignedTo value")]
     [InlineData("performance", "employee cycle self manager calibrated completedAt")]
     [InlineData("learning", "employee course category status progress enrolledAt")]
+    [InlineData("onboarding", "employee department jobTitle employmentType grade startDate")]
+    [InlineData("offboarding", "employee lastDay reason clearance recommend")]
+    [InlineData("recruitment", "name role stage source rating appliedAt")]
+    [InlineData(
+        "er-cases",
+        "caseNumber type employee department stage priority confidentiality assignedTo "
+        + "dateRaised targetDate daysOpen sla outcome closureDate isOpen isOverdue hasAppeal")]
+    [InlineData("disciplinary", "employee date type status outcome")]
+    [InlineData("grievance", "id category severity status openedAt assignedTo")]
     public void ADatasetCarriesTheKeysTheReportsScreenReads(string key, string needed)
     {
         ReportDataset dataset = ReportCatalogue.Find(key)
@@ -333,8 +342,51 @@ public class ReportCatalogueTests
     [InlineData("assets", "Operations")]
     [InlineData("performance", "Talent")]
     [InlineData("learning", "Talent")]
+    [InlineData("onboarding", "Talent")]
+    [InlineData("offboarding", "Talent")]
+    [InlineData("recruitment", "Talent")]
+    [InlineData("er-cases", "People")]
+    [InlineData("disciplinary", "Operations")]
+    [InlineData("grievance", "Operations")]
     public void ADatasetIsInTheGroupTheScreenExpects(string key, string group) =>
         Assert.Equal(group, ReportCatalogue.Find(key)!.Group);
+
+    // Every report the screen declares has somewhere to read rows from. Twelve datasets
+    // serve seventeen reports, because five of them share the employee roster — so this
+    // counts the mapping rather than the datasets, and fails if a report is added on
+    // their side with nothing behind it on ours.
+    [Fact]
+    public void EveryReportTheScreenDeclaresHasADataset()
+    {
+        string[] reports =
+        [
+            "employees", "gender", "age", "department", "hiring-trend",
+            "attendance", "leave", "er-cases",
+            "recruitment", "performance", "learning", "onboarding", "offboarding",
+            "assets", "disciplinary", "grievance", "document-acknowledgement",
+        ];
+
+        // The five employee-derived reports all read the roster, and document
+        // acknowledgement has no dataset yet — it needs a cross-document read that
+        // does not exist. Named rather than left to be noticed.
+        string[] servedByEmployees = ["employees", "gender", "age", "department", "hiring-trend"];
+        string[] notYetBuilt = ["document-acknowledgement"];
+
+        string[] missing =
+        [
+            .. reports
+                .Where(report =>
+                    !servedByEmployees.Contains(report, StringComparer.Ordinal)
+                    && !notYetBuilt.Contains(report, StringComparer.Ordinal)
+                    && ReportCatalogue.Find(report) is null)
+                .Order(),
+        ];
+
+        Assert.True(
+            missing.Length == 0,
+            "The reports screen declares these and nothing here serves them: "
+            + string.Join(", ", missing));
+    }
 
     // ── columns with their own permission ───────────────────────────────────
 

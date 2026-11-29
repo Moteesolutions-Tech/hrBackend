@@ -156,6 +156,10 @@ public sealed record CaseQuery : PagedQuery
 
     public ConfidentialityLevel? ConfidentialityLevel { get; init; }
 
+    // What it was decided to be. Null leaves the filter off; a case with no outcome is
+    // still open, which is a different question.
+    public CaseOutcome? Outcome { get; init; }
+
     public Guid? SubjectEmployeeId { get; init; }
 
     public Guid? InvestigatorEmployeeId { get; init; }

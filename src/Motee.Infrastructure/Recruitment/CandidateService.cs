@@ -49,6 +49,21 @@ internal sealed class CandidateService(
             source = source.Where(candidate => candidate.Status == status);
         }
 
+        if (query.Rating is int rating)
+        {
+            source = source.Where(candidate => candidate.Rating == rating);
+        }
+
+        // ILike with no wildcards is a case-insensitive exact match, which is what a
+        // chosen label wants — "LinkedIn" should not also match "LinkedIn Referral".
+        if (!string.IsNullOrWhiteSpace(query.Source))
+        {
+            string label = query.Source.Trim();
+
+            source = source.Where(candidate => candidate.Source != null
+                && EF.Functions.ILike(candidate.Source, label));
+        }
+
         if (query.OwnerEmployeeId is Guid ownerId)
         {
             source = source.Where(candidate => candidate.OwnerEmployeeId == ownerId);
@@ -151,6 +166,7 @@ internal sealed class CandidateService(
             Email = email,
             Phone = request.Phone?.Trim(),
             Source = request.Source?.Trim(),
+            Rating = request.Rating,
             Skills = [.. request.Skills ?? []],
             ExperienceSummary = request.ExperienceSummary?.Trim(),
             Notes = request.Notes?.Trim(),
@@ -197,6 +213,7 @@ internal sealed class CandidateService(
         candidate.Email = request.Email.Trim();
         candidate.Phone = request.Phone?.Trim();
         candidate.Source = request.Source?.Trim();
+        candidate.Rating = request.Rating;
         candidate.Skills = [.. request.Skills ?? []];
         candidate.ExperienceSummary = request.ExperienceSummary?.Trim();
         candidate.Notes = request.Notes?.Trim();
@@ -619,6 +636,14 @@ internal sealed class CandidateService(
             return CandidateOutcome.EmailRequired;
         }
 
+        // Null is fine — nobody has scored them yet — but a number outside the scale
+        // is refused rather than clamped. Storing 5 for a mistyped 9 would skew the
+        // rating distribution with nothing on the record to show why.
+        if (request.Rating is int rating && (rating < 1 || rating > 5))
+        {
+            return CandidateOutcome.RatingOutOfRange;
+        }
+
         // An applicant nobody can reply to is an application nobody can act on,
         // and a typo here is only discovered when the rejection bounces.
         return MailAddress.TryCreate(request.Email.Trim(), out _)
@@ -694,6 +719,7 @@ internal sealed class CandidateService(
                     Email = candidate.Email,
                     Phone = candidate.Phone,
                     Source = candidate.Source,
+                    Rating = candidate.Rating,
                     Stage = candidate.Stage,
                     Status = candidate.Status,
                     Skills = [.. candidate.Skills],

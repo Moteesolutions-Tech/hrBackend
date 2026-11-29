@@ -62,9 +62,11 @@ public class WorkSchedulesController(
 
     // The hours one person is held to, resolved — their own, or the company default.
     // The one question attendance asks for every judgement it makes.
+    // One named person's hours, so more than your own records: the caller's own
+    // resolved schedule is work-schedules/mine, which takes the id from the token.
     [HttpGet("for/{employeeId:guid}")]
     [ProducesResponseType<WorkScheduleDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.View)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> For(Guid employeeId, CancellationToken cancellationToken)
     {
         WorkScheduleDto? schedule = await schedules.EffectiveForAsync(employeeId, cancellationToken);

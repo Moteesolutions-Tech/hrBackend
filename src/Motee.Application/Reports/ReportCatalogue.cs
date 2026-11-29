@@ -236,6 +236,153 @@ public static class ReportCatalogue
 
         new ReportDataset
         {
+            Key = "onboarding",
+            Label = "Onboarding",
+            Group = Talent,
+            Module = "talent.onboarding",
+
+            // Keyed to HireRow. The same roster the employees dataset reads, narrowed
+            // to the last twelve months — a joiner report is a question about the
+            // employee list, not a separate register, so it reads the same service and
+            // cannot disagree with it.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Text("jobTitle", "Job Title", filterable: true),
+                Text("employmentType", "Type", filterable: true),
+                Text("grade", "Grade", filterable: true),
+                Date("startDate", "Start Date"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "offboarding",
+            Label = "Offboarding",
+            Group = Talent,
+            Module = "talent.offboarding",
+
+            // Keyed to OffRow.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Date("lastDay", "Last Day"),
+                Text("reason", "Exit Reason", filterable: true),
+                Text("status", "Status", filterable: true),
+
+                // Yes, No, or empty for an interview not yet held — three states, so
+                // "no" never stands in for "not asked". The figure people read off this
+                // is the share of leavers who said yes.
+                Text("recommend", "Would Recommend", filterable: true),
+
+                // "3 of 7", because a bare count means nothing without the total and a
+                // percentage hides how much is left to chase.
+                Text("clearance", "Clearance"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "recruitment",
+            Label = "Recruitment",
+            Group = Talent,
+            Module = "talent.recruitment",
+
+            // Keyed to CandRow.
+            Columns =
+            [
+                Text("name", "Candidate", filterable: true),
+                Text("role", "Role", filterable: true),
+                Text("stage", "Stage", filterable: true),
+                Text("status", "Status", filterable: true),
+                Text("source", "Source", filterable: true),
+
+                // 1 to 5, and empty for a candidate nobody has scored. Not zero: an
+                // unscored application would otherwise sit at the bottom of the
+                // distribution, which is the opposite of what it means.
+                Number("rating", "Rating", filterable: true),
+
+                Date("appliedAt", "Applied"),
+            ],
+        },
+
+        // Three reports, one register. The ER case table holds both what employees
+        // raise and what is put to them, and CaseGroup is the axis that separates
+        // them — so the two narrower datasets below are this one with a group fixed,
+        // rather than three tables that could drift apart.
+        new ReportDataset
+        {
+            Key = "er-cases",
+            Label = "Employee Relations Cases",
+            Group = People,
+            Module = "admin.grievance",
+            Columns =
+            [
+                Text("caseNumber", "Case", filterable: true),
+                Text("type", "Type", filterable: true),
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Text("stage", "Stage", filterable: true),
+                Text("priority", "Priority", filterable: true),
+                Text("confidentiality", "Confidentiality"),
+                Text("assignedTo", "Assigned To"),
+                Date("dateRaised", "Raised"),
+                Date("targetDate", "Target"),
+                Number("daysOpen", "Days Open"),
+                Text("sla", "SLA"),
+                Text("outcome", "Outcome", filterable: true),
+                Date("closureDate", "Closed"),
+                Boolean("isOpen", "Open"),
+                Boolean("isOverdue", "Overdue"),
+                Boolean("hasAppeal", "Appealed"),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "disciplinary",
+            Label = "Disciplinary",
+            Group = Operations,
+            Module = "admin.grievance",
+
+            // Keyed to DiscRow. No "reason" column: the narrative of a case is not on
+            // the register row, and putting a free-text account of somebody's conduct
+            // into an exportable grid is not a decision to make by inference.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+                Date("date", "Raised"),
+                Text("type", "Type", filterable: true),
+                Text("status", "Stage", filterable: true),
+                Text("outcome", "Outcome", filterable: true),
+            ],
+        },
+
+        new ReportDataset
+        {
+            Key = "grievance",
+            Label = "Grievance",
+            Group = Operations,
+            Module = "admin.grievance",
+
+            // Keyed to GrvRow, whose "id" is the case number rather than a guid: it is
+            // the thing printed on the file and the thing somebody quotes.
+            Columns =
+            [
+                Text("id", "Case", filterable: true),
+                Text("category", "Category", filterable: true),
+                Text("severity", "Severity", filterable: true),
+                Text("status", "Stage", filterable: true),
+                Date("openedAt", "Opened"),
+                Text("assignedTo", "Assigned To"),
+            ],
+        },
+
+        new ReportDataset
+        {
             Key = "assets",
             Label = "Assets",
             Group = Operations,
