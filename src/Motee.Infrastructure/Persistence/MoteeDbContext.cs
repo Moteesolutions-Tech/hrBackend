@@ -309,6 +309,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<LeavePolicy> LeavePolicies => Set<LeavePolicy>();
 
+    public DbSet<LeaveScheme> LeaveSchemes => Set<LeaveScheme>();
+
+    public DbSet<LeaveSchemeEnrolment> LeaveSchemeEnrolments => Set<LeaveSchemeEnrolment>();
+
     public DbSet<PublicHoliday> PublicHolidays => Set<PublicHoliday>();
 
     public DbSet<LeaveRequest> LeaveRequests => Set<LeaveRequest>();

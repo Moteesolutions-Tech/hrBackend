@@ -261,6 +261,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             + "performance_feedback, feedback_requests, performance_reviews, performance_goals, "
             + "attendance_corrections, timesheets, attendance_records, work_schedules, "
             + "leave_requests, leave_adjustments, leave_carry_overs, leave_blackouts, "
+            + "leave_scheme_enrolments, leave_schemes, "
             + "leave_policies, leave_types, public_holidays, audit_entries, user_access_levels, access_levels, branches, business_units, "
             + "asset_assignments, assets, stored_files, export_jobs, employee_invitations, "
             + "employee_bank_details, employee_identity_documents, employee_medical, "

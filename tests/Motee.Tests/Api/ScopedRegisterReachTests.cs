@@ -259,7 +259,13 @@ public class ScopedRegisterReachTests(PostgresFixture fixture)
             Id = Guid.NewGuid(),
             TenantId = _tenantId,
             EmployeeId = employeeId,
-            Date = DateOnly.FromDateTime(DateTime.UtcNow),
+
+            // The tenant's own day, because that is the day the register asks for. This
+            // company is Nigerian, so for the hour before midnight UTC it is already
+            // tomorrow in Lagos — and a record filed under the UTC day then falls
+            // outside the register's default window and the row simply is not there.
+            Date = TenantClock.DayOf(
+                DateTimeOffset.UtcNow, TenantClock.DefaultFor(CountryCode.Nigeria)),
 
             // Status is derived from the clock rather than stored, so a clock-in is
             // what makes this a day somebody attended.

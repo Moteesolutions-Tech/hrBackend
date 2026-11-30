@@ -5,8 +5,10 @@ using Motee.Application.Auth;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Domain.Attendance;
+using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Tests.Integration;
@@ -174,7 +176,14 @@ public class AttendanceCorrectionTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        DateOnly tomorrow = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1);
+        // Tomorrow in the tenant's own timezone. This company is Nigerian, so for the
+        // hour before midnight UTC it is already tomorrow in Lagos — and "tomorrow by
+        // UTC" is then today for the service, which correctly accepts a correction for
+        // it. Measured against UTC this failed once an hour a day and looked like
+        // flakiness rather than the timezone question it is.
+        DateOnly tomorrow = TenantClock
+            .DayOf(DateTimeOffset.UtcNow, TenantClock.DefaultFor(CountryCode.Nigeria))
+            .AddDays(1);
 
         Assert.Equal(
             CorrectionOutcome.InTheFuture,

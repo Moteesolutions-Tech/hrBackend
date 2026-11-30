@@ -86,10 +86,12 @@ public static class DependencyInjection
         services.AddScoped<Leave.LeaveSeeder>();
         services.AddScoped<Attendance.WorkScheduleSeeder>();
         services.AddScoped<Leave.LeaveYearResolver>();
+        services.AddScoped<Leave.LeaveSchemeResolver>();
         services.AddScoped<Leave.HolidayLookup>();
         services.AddScoped<Application.Leave.ILeaveBalanceService, Leave.LeaveBalanceService>();
         services.AddScoped<Application.Leave.ILeaveRequestService, Leave.LeaveRequestService>();
         services.AddScoped<Application.Leave.ILeavePolicyService, Leave.LeavePolicyService>();
+        services.AddScoped<Application.Leave.ILeaveSchemeService, Leave.LeaveSchemeService>();
         services.AddScoped<
             Application.Attendance.IWorkScheduleService, Attendance.WorkScheduleService>();
         services.AddScoped<

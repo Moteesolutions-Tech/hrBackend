@@ -31,11 +31,24 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
     // ours rather than the law's.
     private const decimal SickDays = 12m;
 
+    // The leave year the seeded schemes are written against. January, because that is
+    // what TenantSettings starts at — and a scheme whose year disagrees with the
+    // company's is refused when anybody tries to save it, so a seeded one that did
+    // would be uneditable from the day it was made.
+    private const int SeededLeaveYearStartMonth = 1;
+
+    // The hours a full-time week is pro-rated against. 37.5 rather than 40: a 9-to-5
+    // with an hour for lunch is what most of these contracts actually say, and this is
+    // the divisor every part-time entitlement is measured by.
+    private const decimal SeededWeeklyHours = 37.5m;
+
     public void Seed(Guid tenantId, CountryCode country)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
 
-        AddType(tenantId, now, "annual", "Annual Leave", 0, policy => policy with
+        Dictionary<string, Guid> typeIds = [];
+
+        typeIds["annual"] = AddType(tenantId, now, "annual", "Annual Leave", 0, policy => policy with
         {
             DaysPerYear = AnnualDaysFor(country),
             MinNoticeDays = 14,
@@ -50,7 +63,7 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
         // No notice, because nobody gives notice of falling ill. A fit note is what the
         // policy asks for instead, and only past a week — asking for one on day one is
         // how staff come to work ill.
-        AddType(tenantId, now, "sick", "Sick Leave", 1, policy => policy with
+        typeIds["sick"] = AddType(tenantId, now, "sick", "Sick Leave", 1, policy => policy with
         {
             DaysPerYear = SickDays,
             MinNoticeDays = 0,
@@ -61,21 +74,24 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
         // Statutory maternity is far longer than annual leave and is not a bank anybody
         // runs down — it is a block of time around one event, so the entitlement is a
         // ceiling per occasion rather than days that lapse at the year end.
-        AddType(tenantId, now, "maternity", "Maternity Leave", 2, policy => policy with
+        typeIds["maternity"] = AddType(
+            tenantId, now, "maternity", "Maternity Leave", 2, policy => policy with
         {
             DaysPerYear = country == CountryCode.UnitedKingdom ? 365m : 84m,
             MinNoticeDays = 28,
             TracksBalance = false,
         });
 
-        AddType(tenantId, now, "paternity", "Paternity Leave", 3, policy => policy with
+        typeIds["paternity"] = AddType(
+            tenantId, now, "paternity", "Paternity Leave", 3, policy => policy with
         {
             DaysPerYear = country == CountryCode.UnitedKingdom ? 10m : 5m,
             MinNoticeDays = 28,
             TracksBalance = false,
         });
 
-        AddType(tenantId, now, "compassionate", "Compassionate Leave", 4, policy => policy with
+        typeIds["compassionate"] = AddType(
+            tenantId, now, "compassionate", "Compassionate Leave", 4, policy => policy with
         {
             DaysPerYear = 5m,
             MinNoticeDays = 0,
@@ -84,7 +100,8 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
 
         // Unpaid leave has no entitlement to run down — the limit is what a manager will
         // agree to, not a number of days somebody has banked.
-        AddType(tenantId, now, "unpaid", "Unpaid Leave", 5, policy => policy with
+        typeIds["unpaid"] = AddType(
+            tenantId, now, "unpaid", "Unpaid Leave", 5, policy => policy with
         {
             DaysPerYear = 0m,
             MinNoticeDays = 14,
@@ -92,8 +109,175 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
             TracksBalance = false,
         });
 
+        SeedSchemes(tenantId, country, typeIds, now);
+
         SeedHolidays(tenantId, country, now);
     }
+
+    // The entitlement packages a new company starts with.
+    //
+    // Nobody is enrolled on them. That is deliberate: an enrolment changes what people
+    // are entitled to, and a figure that appeared because of a seeder is a figure
+    // nobody decided. The policies above keep answering until HR puts somebody on a
+    // scheme, which is the fallback the whole design turns on.
+    //
+    // Starting points a tenant edits, like the access levels and the approval chain
+    // beside them — so the schemes screen opens with something to read rather than
+    // empty, and the shape of a scheme is visible before anybody has to invent one.
+    private void SeedSchemes(
+        Guid tenantId,
+        CountryCode country,
+        IReadOnlyDictionary<string, Guid> typeIds,
+        DateTimeOffset now)
+    {
+        if (country == CountryCode.UnitedKingdom)
+        {
+            // 5.6 weeks is the statutory minimum, which is 28 days on a five-day week.
+            // Recorded as days rather than weeks because that is the number on the
+            // screen, and bank holidays counted within it — the common UK arrangement,
+            // and the one the leave policy's own note already describes.
+            AddScheme(
+                tenantId, now, "Standard UK Holiday Scheme",
+                "5.6 weeks' statutory holiday including bank holidays, one extra day a "
+                + "year after two years' service up to five, and family leave.",
+                PublicHolidayTreatment.Included,
+                [
+                    Entitlement(typeIds, "annual", 28, carryOverMax: 5, carryOverExpiry: 3),
+                    Entitlement(typeIds, "maternity", 52, LeaveUnit.Weeks, proRata: false),
+                    Entitlement(typeIds, "paternity", 2, LeaveUnit.Weeks, proRata: false),
+                    Entitlement(typeIds, "compassionate", 5, proRata: false),
+                    Entitlement(typeIds, "unpaid", 10, proRata: false, paid: false),
+                ],
+                [
+                    new LeaveServiceIncrement { AfterYears = 2, ExtraDays = 1 },
+                    new LeaveServiceIncrement { AfterYears = 3, ExtraDays = 2 },
+                    new LeaveServiceIncrement { AfterYears = 4, ExtraDays = 3 },
+                    new LeaveServiceIncrement { AfterYears = 5, ExtraDays = 4 },
+                    new LeaveServiceIncrement { AfterYears = 6, ExtraDays = 5 },
+                ],
+                maxServiceExtraDays: 5);
+
+            AddScheme(
+                tenantId, now, "Senior Leadership Holiday Scheme",
+                "30 days on top of bank holidays, with a larger carry-over.",
+                PublicHolidayTreatment.InAddition,
+                [
+                    Entitlement(typeIds, "annual", 30, carryOverMax: 10, carryOverExpiry: 6),
+                    Entitlement(typeIds, "maternity", 52, LeaveUnit.Weeks, proRata: false),
+                    Entitlement(typeIds, "paternity", 2, LeaveUnit.Weeks, proRata: false),
+                    Entitlement(typeIds, "compassionate", 10, proRata: false),
+                ],
+                [],
+                maxServiceExtraDays: 0);
+
+            return;
+        }
+
+        // Nigeria. Twenty days rather than the Labour Act's six: the statutory figure is
+        // low enough that almost every employer improves on it, so six is the right
+        // default for the *policy* — which is a compliance floor — and a wrong one for a
+        // scheme, which is what a company actually offers.
+        AddScheme(
+            tenantId, now, "Standard Leave Scheme",
+            "20 working days' annual leave, rising with service, plus statutory "
+            + "maternity and paternity leave.",
+            PublicHolidayTreatment.InAddition,
+            [
+                Entitlement(typeIds, "annual", 20, carryOverMax: 5, carryOverExpiry: 3),
+                Entitlement(typeIds, "maternity", 12, LeaveUnit.Weeks, proRata: false),
+                Entitlement(typeIds, "paternity", 5, proRata: false),
+                Entitlement(typeIds, "compassionate", 5, proRata: false),
+                Entitlement(typeIds, "unpaid", 10, proRata: false, paid: false),
+            ],
+            [
+                new LeaveServiceIncrement { AfterYears = 5, ExtraDays = 2 },
+                new LeaveServiceIncrement { AfterYears = 10, ExtraDays = 5 },
+            ],
+            maxServiceExtraDays: 5);
+
+        // Accruing rather than granted up front, which is the point of a separate
+        // scheme for fixed-term staff: somebody six months into a twelve-month contract
+        // has earned half of it and not all of it.
+        AddScheme(
+            tenantId, now, "Contract Staff Leave Scheme",
+            "Accruing annual leave for fixed-term contract staff.",
+            PublicHolidayTreatment.InAddition,
+            [
+                Entitlement(typeIds, "annual", 15, accrual: AccrualMethod.Monthly),
+                Entitlement(typeIds, "compassionate", 3, proRata: false),
+            ],
+            [],
+            maxServiceExtraDays: 0);
+    }
+
+    private void AddScheme(
+        Guid tenantId,
+        DateTimeOffset now,
+        string name,
+        string description,
+        PublicHolidayTreatment publicHolidays,
+        IReadOnlyList<LeaveSchemeEntitlement?> entitlements,
+        IReadOnlyList<LeaveServiceIncrement> increments,
+        decimal maxServiceExtraDays)
+    {
+        dbContext.LeaveSchemes.Add(new LeaveScheme
+        {
+            Id = Guid.NewGuid(),
+
+            // Set explicitly: registration runs before any tenant is current, so the
+            // context has nothing to stamp this from.
+            TenantId = tenantId,
+            Name = name,
+            Description = description,
+            Status = LeaveSchemeStatus.Active,
+
+            // Kept rather than deletable, so an employee enrolled on one never points at
+            // nothing. The entitlements are still theirs to change.
+            IsSystem = true,
+            LeaveYearStartMonth = SeededLeaveYearStartMonth,
+
+            // Nulls dropped: a scheme cannot grant a leave type the tenant does not
+            // have, and an entitlement pointing at nothing would be a blank row with a
+            // number beside it.
+            Entitlements = [.. entitlements.OfType<LeaveSchemeEntitlement>()],
+            ServiceIncrements = [.. increments],
+            MaxServiceExtraDays = maxServiceExtraDays,
+            PublicHolidays = publicHolidays,
+            FullTimeDaysPerWeek = 5m,
+            FullTimeWeeklyHours = SeededWeeklyHours,
+            PartTimeFormula = LeavePartTimeFormula.DaysRatio,
+            MinNoticeDays = 14,
+            AllowHalfDays = true,
+            NotifyOnRequest = ["line_manager"],
+            NotifyOnApproval = ["employee", "hr_contact"],
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+    }
+
+    private static LeaveSchemeEntitlement? Entitlement(
+        IReadOnlyDictionary<string, Guid> typeIds,
+        string code,
+        decimal amount,
+        LeaveUnit unit = LeaveUnit.Days,
+        AccrualMethod accrual = AccrualMethod.Upfront,
+        bool proRata = true,
+        decimal carryOverMax = 0,
+        int carryOverExpiry = 0,
+        bool paid = true) =>
+        typeIds.TryGetValue(code, out Guid leaveTypeId)
+            ? new LeaveSchemeEntitlement
+            {
+                LeaveTypeId = leaveTypeId,
+                Amount = amount,
+                Unit = unit,
+                Accrual = accrual,
+                ProRataJoiners = proRata,
+                CarryOverMax = carryOverMax,
+                CarryOverExpiryMonths = carryOverExpiry,
+                Paid = paid,
+            }
+            : null;
 
     // This year and the next two. Far enough ahead that somebody booking Christmas in
     // eighteen months gets the right day count, and short enough that the rows stay
@@ -124,7 +308,10 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
         }
     }
 
-    private void AddType(
+    // Returns the type's id, which the seeded schemes above need: a scheme's
+    // entitlements name leave types by id, and generating them here is the only place
+    // that knows which id went with which code.
+    private Guid AddType(
         Guid tenantId,
         DateTimeOffset now,
         string code,
@@ -171,6 +358,8 @@ internal sealed class LeaveSeeder(MoteeDbContext dbContext, TimeProvider timePro
             CreatedAt = now,
             UpdatedAt = now,
         });
+
+        return typeId;
     }
 
     // A plain bag so each type above reads as the handful of things that make it
