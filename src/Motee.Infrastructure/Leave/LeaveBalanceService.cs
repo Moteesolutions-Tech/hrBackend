@@ -10,6 +10,7 @@ namespace Motee.Infrastructure.Leave;
 internal sealed class LeaveBalanceService(
     MoteeDbContext dbContext,
     LeaveYearResolver leaveYears,
+    LeaveSchemeResolver leaveSchemes,
     IRequestContext requestContext,
     Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ILeaveBalanceService
@@ -237,6 +238,22 @@ internal sealed class LeaveBalanceService(
                 && carry.LeaveYearStart == year.Start)
             .ToListAsync(cancellationToken);
 
+        // Which scheme covers each of them, if any. The scheme owns the allowance where
+        // somebody is enrolled on one and it has something to say about the leave type;
+        // the policy's DaysPerYear answers for everybody else, which is what leaves a
+        // tenant who has never made a scheme working exactly as before.
+        LeaveSchemeCoverage coverage =
+            await leaveSchemes.ForAsync(employeeIds, on, cancellationToken);
+
+        // The type service increments belong to. Annual leave alone: applied to every
+        // type, a long server's maternity entitlement would grow with their time at the
+        // company, which is not a thing any scheme says.
+        Guid? annualTypeId = await dbContext.LeaveTypes
+            .AsNoTracking()
+            .Where(type => type.Code == "annual")
+            .Select(type => (Guid?)type.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
         List<LeaveBalanceDto> results = [];
 
         foreach (PersonRow person in people.OrderBy(row => row.Name))
@@ -263,18 +280,13 @@ internal sealed class LeaveBalanceService(
                 LeaveCarryOver? carry = carried.FirstOrDefault(row =>
                     row.EmployeeId == person.Id && row.LeaveTypeId == policy.LeaveTypeId);
 
-                // A policy that grants the year up front is not accrual — somebody with
-                // 25 days has 25 in January, and pro-rating them would be inventing a
-                // rule the company did not set.
-                decimal accrued = policy.AccruesMonthly
-                    ? LeaveEntitlement.AccruedBy(
-                        policy.DaysPerYear, year, on, person.StartDate)
-                    : policy.DaysPerYear;
+                Allowance allowance = AllowanceFor(
+                    coverage, person, policy, year, on, annualTypeId);
 
                 decimal carriedOver = carry?.Days ?? 0m;
 
                 decimal carriedAvailable = LeaveEntitlement.CarriedOverAvailable(
-                    carriedOver, year, policy.CarryOverExpiryMonths, on);
+                    carriedOver, year, allowance.CarryOverExpiryMonths, on);
 
                 results.Add(new LeaveBalanceDto
                 {
@@ -283,8 +295,8 @@ internal sealed class LeaveBalanceService(
                     DepartmentName = person.DepartmentName,
                     LeaveTypeId = policy.LeaveTypeId,
                     LeaveTypeName = policy.LeaveTypeName,
-                    Entitlement = policy.DaysPerYear,
-                    Accrued = accrued,
+                    Entitlement = allowance.Entitlement,
+                    Accrued = allowance.Accrued,
                     CarriedOver = carriedOver,
                     CarriedOverAvailable = carriedAvailable,
                     CarryOverExpiresOn = carry?.ExpiresOn,
@@ -292,7 +304,7 @@ internal sealed class LeaveBalanceService(
                     Pending = pending,
                     Adjustments = adjusted,
                     Available = LeaveEntitlement.Available(
-                        accrued, carriedAvailable, used, pending, adjusted),
+                        allowance.Accrued, carriedAvailable, used, pending, adjusted),
                     LeaveYearLabel = year.Label,
                     LeaveYearStart = year.Start,
                 });
@@ -302,10 +314,96 @@ internal sealed class LeaveBalanceService(
         return results;
     }
 
+    // What one person is entitled to for one leave type, and how much of it has built
+    // up — from their scheme where they are on one that mentions the type, and from the
+    // policy otherwise.
+    //
+    // The two paths are deliberately not merged. The policy's accrual is a flag and a
+    // single days-per-year figure; the scheme's is a unit, a part-time ratio, a service
+    // band and a joiner pro-rata. A single expression covering both would be shorter
+    // and would hide which rule produced a number somebody is querying.
+    private static Allowance AllowanceFor(
+        LeaveSchemeCoverage coverage,
+        PersonRow person,
+        PolicyRow policy,
+        LeaveYear year,
+        DateOnly on,
+        Guid? annualTypeId)
+    {
+        LeaveScheme? scheme = coverage.SchemeOf(person.Id);
+        LeaveSchemeEntitlement? rule = coverage.EntitlementFor(person.Id, policy.LeaveTypeId);
+        LeaveSchemeEmployee? schemeEmployee = coverage.PersonOf(person.Id);
+
+        // A scheme silent on this leave type has no opinion on it, so the policy
+        // answers for that type alone. Read as "this scheme grants none", enrolling
+        // somebody on an annual-leave scheme would cancel their sick leave.
+        if (scheme is null || rule is null || schemeEmployee is null)
+        {
+            // A policy that grants the year up front is not accrual — somebody with 25
+            // days has 25 in January, and pro-rating them would be inventing a rule the
+            // company did not set.
+            return new Allowance
+            {
+                Entitlement = policy.DaysPerYear,
+                Accrued = policy.AccruesMonthly
+                    ? LeaveEntitlement.AccruedBy(policy.DaysPerYear, year, on, person.StartDate)
+                    : policy.DaysPerYear,
+                CarryOverExpiryMonths = policy.CarryOverExpiryMonths,
+            };
+        }
+
+        // Entitled to nothing yet rather than to an allowance they cannot book against:
+        // a waiting period unserved, or an employment type the scheme does not cover.
+        if (LeaveEntitlements.IneligibleBecause(scheme, schemeEmployee, on) is not null)
+        {
+            return new Allowance
+            {
+                Entitlement = 0m,
+                Accrued = 0m,
+                CarryOverExpiryMonths = rule.CarryOverExpiryMonths,
+            };
+        }
+
+        // The company's leave year, not the scheme's own month. Requests and carry-over
+        // rows are filed against the company year, and a scheme measuring over a
+        // different twelve months would hand out days that never line up with the ones
+        // spent out of them — which is why a scheme whose year disagrees is refused
+        // outright when it is saved.
+        decimal raw = LeaveEntitlements.Allowance(
+            scheme,
+            rule,
+            schemeEmployee,
+            year.Start,
+            on,
+            withServiceIncrements: annualTypeId == policy.LeaveTypeId);
+
+        decimal entitlement = LeaveEntitlements.HalfDay(raw);
+
+        return new Allowance
+        {
+            Entitlement = entitlement,
+            Accrued = rule.Accrual == AccrualMethod.Monthly
+                ? LeaveEntitlements.AccruedFrom(raw, schemeEmployee, year.Start, on)
+                : entitlement,
+            CarryOverExpiryMonths = rule.CarryOverExpiryMonths,
+        };
+    }
+
     private DateOnly Today() => DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
 
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
+
+    // The three figures that differ depending on whether a scheme or the policy
+    // answered, kept together so the caller cannot take one from each.
+    private sealed record Allowance
+    {
+        public required decimal Entitlement { get; init; }
+
+        public required decimal Accrued { get; init; }
+
+        public required int CarryOverExpiryMonths { get; init; }
+    }
 
     private sealed record PolicyRow
     {

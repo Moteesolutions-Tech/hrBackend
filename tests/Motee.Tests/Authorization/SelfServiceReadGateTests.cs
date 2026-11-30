@@ -61,6 +61,8 @@ public class SelfServiceReadGateTests
         ["ApprovalsController.ForSubject"] = "Narrowed by the same rule as ApprovalsController.Get.",
         ["LeaveBalancesController.ForEmployee"] =
             "Narrowed by Viewer in LeaveBalanceService.ForEmployeeAsync.",
+        ["LeaveSchemesController.ForEmployee"] =
+            "Narrowed by Viewer in LeaveSchemeService.ForEmployeeAsync; the register itself is gated.",
 
         // Employees is the one floor module whose register narrowed from the start: the
         // query carries the scope the controller resolved, so every read of it is

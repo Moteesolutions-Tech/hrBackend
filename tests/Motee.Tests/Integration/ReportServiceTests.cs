@@ -8,6 +8,7 @@ using Motee.Application.Organisation;
 using Motee.Application.Reports;
 using Motee.Domain.Attendance;
 using Motee.Domain.Authorization;
+using Motee.Domain.Common;
 using Motee.Domain.Contracts;
 using Motee.Domain.Employees;
 using Motee.Domain.Learning;
@@ -15,6 +16,7 @@ using Motee.Domain.Offboarding;
 using Motee.Domain.Organisation;
 using Motee.Domain.Performance;
 using Motee.Domain.Relations;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Identity;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
@@ -206,8 +208,15 @@ public class ReportServiceTests(PostgresFixture fixture)
         ReportRunResult run = await RunAsync(provider, "employees");
 
         Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        // The tenant's own day, not UTC's. This company is Nigerian, so for the hour
+        // before midnight UTC it is already tomorrow in Lagos — and a report headed
+        // with yesterday's date is wrong for everybody reading it. Compared against UTC
+        // this failed once an hour a day, which looked like flakiness rather than the
+        // timezone question it is.
         Assert.Equal(
-            DateOnly.FromDateTime(DateTime.UtcNow), run.Table!.AsOf);
+            TenantClock.DayOf(DateTimeOffset.UtcNow, TenantClock.DefaultFor(CountryCode.Nigeria)),
+            run.Table!.AsOf);
     }
 
     // ── filters ─────────────────────────────────────────────────────────────
