@@ -171,7 +171,13 @@ public sealed class PostgresFixture : IAsyncLifetime
     {
         private readonly Dictionary<string, byte[]> _files = new(StringComparer.Ordinal);
 
+        private readonly Dictionary<string, string> _contentTypes = new(StringComparer.Ordinal);
+
         public IReadOnlyCollection<string> Keys => _files.Keys;
+
+        // Recorded rather than discarded: a .xlsx served as text/csv downloads as a file
+        // the browser mislabels and Excel refuses, and nothing else would notice.
+        public IReadOnlyDictionary<string, string> ContentTypes => _contentTypes;
 
         public async Task SaveAsync(
             string key, Stream content, string contentType, CancellationToken cancellationToken = default)
@@ -179,6 +185,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             using MemoryStream buffer = new();
             await content.CopyToAsync(buffer, cancellationToken);
             _files[key] = buffer.ToArray();
+            _contentTypes[key] = contentType;
         }
 
         public Task<Stream?> OpenReadAsync(string key, CancellationToken cancellationToken = default) =>
@@ -199,6 +206,7 @@ public sealed class PostgresFixture : IAsyncLifetime
         public Task DeleteAsync(string key, CancellationToken cancellationToken = default)
         {
             _files.Remove(key);
+            _contentTypes.Remove(key);
             return Task.CompletedTask;
         }
     }
@@ -232,17 +240,20 @@ public sealed class PostgresFixture : IAsyncLifetime
         await context.Database.ExecuteSqlRawAsync(
 
             "TRUNCATE approval_delegations, approval_attachments, approval_events, approval_step_instances, approval_instances, approval_template_steps, approval_templates, offboarding_clearance_items, offboarding_records, joiner_documents, guarantors, starter_tax_records, onboarding_records, "
+            + "internal_applications, "
             + "interviews, candidate_offers, candidate_scorecards, candidates, job_requisitions, "
             + "announcement_views, announcement_acknowledgements, announcements, "
-            + "calendar_event_attendees, calendar_events, sickness_records, headcount_plans, "
+            + "calendar_event_attendees, calendar_events, "
+            + "sickness_scheme_enrolments, sickness_schemes, sickness_records, headcount_plans, "
             + "diversity_declarations, workforce_requests, employment_type_configs, positions, "
-            + "benefit_plans, benefit_coverage_levels, loan_repayments, employee_loans, "
+            + "benefit_enrolments, benefit_plans, benefit_coverage_levels, "
+            + "loan_repayments, employee_loans, "
             + "checklist_completions, checklist_items, task_items, "
             + "kudos_reactions, kudos_comments, kudos_posts, "
             + "suggestion_votes, suggestion_comments, suggestions, "
             + "article_reads, article_feedback, knowledge_articles, "
             + "survey_answers, survey_responses, survey_questions, surveys, "
-            + "ticket_messages, helpdesk_tickets, "
+            + "ticket_messages, helpdesk_tickets, helpdesk_faqs, "
             + "post_poll_votes, post_poll_options, post_reactions, post_comments, "
             + "community_posts, "
             + "go_live_completions, project_documents, project_risks, project_time_entries, "
@@ -259,11 +270,15 @@ public sealed class PostgresFixture : IAsyncLifetime
             + "document_acknowledgements, document_shares, document_versions, "
             + "hr_documents, document_folders, "
             + "performance_feedback, feedback_requests, performance_reviews, performance_goals, "
+            + "presence_prompts, presence_check_settings, attendance_deduction_policies, "
             + "attendance_corrections, timesheets, attendance_records, work_schedules, "
             + "leave_requests, leave_adjustments, leave_carry_overs, leave_blackouts, "
             + "leave_scheme_enrolments, leave_schemes, "
             + "leave_policies, leave_types, public_holidays, audit_entries, user_access_levels, access_levels, branches, business_units, "
             + "asset_assignments, assets, stored_files, export_jobs, employee_invitations, "
+            + "subscription_invoices, saved_reports, "
+            + "employee_skills, position_skills, skills, "
+            + "employee_qualifications, employee_background_checks, employee_preferences, "
             + "employee_bank_details, employee_identity_documents, employee_medical, "
             + "employees, departments, users, tenants RESTART IDENTITY CASCADE;");
     }

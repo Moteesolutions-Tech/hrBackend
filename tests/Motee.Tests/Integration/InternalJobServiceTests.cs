@@ -1,0 +1,407 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Auth;
+using Motee.Application.Organisation;
+using Motee.Application.Recruitment;
+using Motee.Domain.Authorization;
+using Motee.Domain.Employees;
+using Motee.Domain.Organisation;
+using Motee.Domain.Recruitment;
+using Motee.Infrastructure.Persistence;
+using Motee.Tests.Alerts;
+
+namespace Motee.Tests.Integration;
+
+// Internal mobility: the roles staff may apply for, and the applications they make.
+//
+// Two rules carry the weight. A role has to be both flagged internal and still open —
+// offering a filled vacancy wastes somebody's hope, and the flag alone would do that
+// the moment recruitment closed it. And who applied for what is narrowed to the
+// viewer's reach: an employee quietly applying for another team's role is not something
+// their current manager is owed.
+[Collection(PostgresCollection.Name)]
+public class InternalJobServiceTests(PostgresFixture fixture)
+{
+    private readonly MovableClock _clock = new(
+        new DateTimeOffset(new DateTime(2026, 6, 30, 9, 0, 0, DateTimeKind.Utc)));
+
+    private Guid _tenantId;
+    private Guid _engineeringId;
+    private Guid _salesId;
+    private Guid _adaId;
+    private Guid _salesPersonId;
+
+    private async Task<ServiceProvider> ArrangeAsync()
+    {
+        await fixture.ResetAsync();
+
+        RegisterTenantResult registration = await fixture.RegisterAsync(new RegisterTenantRequest
+        {
+            FirstName = "Owner",
+            LastName = "Okafor",
+            Email = "owner@acme.com",
+            CompanyName = "Acme Corporation",
+            Password = "correct-horse",
+            CountryCode = "GB",
+        });
+
+        Assert.True(registration.Succeeded, string.Join("; ", registration.Errors));
+
+        _tenantId = registration.TenantId;
+
+        ServiceProvider provider = fixture.BuildProvider(
+            services => services.AddSingleton<TimeProvider>(_clock));
+
+        provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = _tenantId;
+
+        _engineeringId = (await Resolve<IDepartmentService>(provider)
+            .CreateAsync(new DepartmentRequest { Name = "Engineering", Code = "ENG" }))
+            .Department!.Id;
+
+        _salesId = (await Resolve<IDepartmentService>(provider)
+            .CreateAsync(new DepartmentRequest { Name = "Sales", Code = "SAL" }))
+            .Department!.Id;
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            _adaId = Add(seed, "Ada", _engineeringId);
+            _salesPersonId = Add(seed, "Chidi", _salesId);
+
+            await seed.SaveChangesAsync();
+        }
+
+        return provider;
+    }
+
+    private Guid Add(MoteeDbContext seed, string first, Guid departmentId)
+    {
+        Guid id = Guid.NewGuid();
+
+        seed.Employees.Add(new Employee
+        {
+            Id = id,
+            TenantId = _tenantId,
+            FirstName = first,
+            LastName = "Okafor",
+            Email = $"{first.ToLowerInvariant()}@acme.com",
+            DepartmentId = departmentId,
+            Status = EmployeeStatus.Active,
+            StartDate = new DateOnly(2021, 1, 4),
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        return id;
+    }
+
+    private static T Resolve<T>(ServiceProvider provider) where T : notnull =>
+        provider.CreateScope().ServiceProvider.GetRequiredService<T>();
+
+    private static IInternalJobService Jobs(ServiceProvider provider) =>
+        Resolve<IInternalJobService>(provider);
+
+    private async Task<Guid> RequisitionAsync(
+        string title = "Staff Engineer",
+        bool internalOpen = true,
+        RequisitionStatus status = RequisitionStatus.Approved,
+        Guid? departmentId = null)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.JobRequisitions.Add(new JobRequisition
+        {
+            Id = id,
+            TenantId = _tenantId,
+            Reference = "REQ-001",
+            PositionTitle = title,
+            DepartmentId = departmentId ?? _engineeringId,
+            EmploymentType = EmploymentType.FullTime,
+            Status = status,
+            Openings = 1,
+            Location = "Lagos",
+            JobDescription = "Build the thing.",
+            RequiredSkills = ["C#", "Postgres"],
+
+            // The salary band is set deliberately, so the test below can prove it never
+            // reaches the board.
+            SalaryMin = 9_000_000m,
+            SalaryMax = 12_000_000m,
+            Currency = "NGN",
+            OpenToInternalApplicants = internalOpen,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return id;
+    }
+
+    // ── the board ───────────────────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task AnApprovedRoleFlaggedInternalIsOnTheBoard()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        await RequisitionAsync();
+
+        InternalJobDto opening = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+
+        Assert.Equal("Staff Engineer", opening.Title);
+        Assert.Equal("Engineering", opening.DepartmentName);
+        Assert.Equal(["C#", "Postgres"], opening.RequiredSkills);
+        Assert.False(opening.AlreadyApplied);
+    }
+
+    // The salary band never reaches the board. It is read by the colleagues of whoever
+    // currently holds the role, and the band is close enough to their pay to be a
+    // disclosure nobody authorised.
+    [SkippableFact]
+    public async Task TheBoardDoesNotCarryTheSalaryBand()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        await RequisitionAsync();
+
+        InternalJobDto opening = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+
+        // The DTO has no salary member at all, which is the strongest form of this
+        // guarantee: there is nothing to forget to redact. Pinned by reflection so
+        // adding one later fails here rather than leaking quietly.
+        Assert.DoesNotContain(
+            "salary",
+            string.Join(
+                ",",
+                typeof(InternalJobDto).GetProperties().Select(property => property.Name)),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    // A role not flagged internal is not on the board, however open it is.
+    [SkippableFact]
+    public async Task ARoleNotFlaggedInternalIsNotOnTheBoard()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        await RequisitionAsync(internalOpen: false);
+
+        Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+    }
+
+    // And one flagged internal but no longer approved is not either. The flag alone
+    // would keep offering a vacancy that has been filled.
+    [SkippableFact]
+    public async Task ARoleNoLongerApprovedIsNotOnTheBoard()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        await RequisitionAsync(status: RequisitionStatus.Draft);
+
+        Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+    }
+
+    // ── applying ────────────────────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task AnEmployeeAppliesForARole()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(requisitionId, _adaId, "I have run this team's on-call for a year.");
+
+        Assert.True(applied.Succeeded, applied.Refusal.ToString());
+        Assert.Equal(InternalApplicationStatus.Submitted, applied.Application!.Status);
+        Assert.Equal("Staff Engineer", applied.Application.Title);
+        Assert.True(applied.Application.IsOpen);
+    }
+
+    // Once applied, the board says so rather than offering a button that fails.
+    [SkippableFact]
+    public async Task TheBoardSaysWhenSomebodyHasAlreadyApplied()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+
+        InternalJobDto opening = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+
+        Assert.True(opening.AlreadyApplied);
+        Assert.Equal(InternalApplicationStatus.Submitted, opening.MyStatus);
+
+        // And it says nothing of the sort to a colleague who has not applied.
+        InternalJobDto theirs = Assert.Single(
+            await Jobs(provider).OpeningsAsync(_salesPersonId));
+
+        Assert.False(theirs.AlreadyApplied);
+    }
+
+    // Applying twice is not two applications, and a second row would show the same
+    // person twice on the shortlist.
+    [SkippableFact]
+    public async Task ApplyingTwiceIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        Assert.True((await Jobs(provider).ApplyAsync(requisitionId, _adaId, null)).Succeeded);
+
+        InternalApplicationResult again =
+            await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+
+        Assert.Equal(InternalApplicationRefusal.AlreadyApplied, again.Refusal);
+    }
+
+    [SkippableFact]
+    public async Task ApplyingForARoleNotOpenInternallyIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync(internalOpen: false);
+
+        InternalApplicationResult applied =
+            await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+
+        Assert.Equal(InternalApplicationRefusal.NotOpen, applied.Refusal);
+    }
+
+    [SkippableFact]
+    public async Task ApplyingForARoleThatDoesNotExistIsNotFound()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            InternalJobOutcome.NotFound,
+            (await Jobs(provider).ApplyAsync(Guid.NewGuid(), _adaId, null)).Outcome);
+    }
+
+    // ── withdrawing ─────────────────────────────────────────────────────────
+
+    // Withdrawn rather than deleted: that they applied and pulled out is a fact, and
+    // deleting it would let a third application through with nothing to explain it.
+    [SkippableFact]
+    public async Task WithdrawingClosesTheApplicationWithoutDeletingIt()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+            .Application!.Id;
+
+        InternalApplicationResult withdrawn =
+            await Jobs(provider).WithdrawAsync(applicationId, _adaId);
+
+        Assert.True(withdrawn.Succeeded, withdrawn.Refusal.ToString());
+        Assert.Equal(InternalApplicationStatus.Withdrawn, withdrawn.Application!.Status);
+        Assert.False(withdrawn.Application.IsOpen);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(1, await read.InternalApplications.CountAsync());
+    }
+
+    // And having withdrawn, they may apply again — a change of mind is not barred.
+    [SkippableFact]
+    public async Task SomebodyWhoWithdrewMayApplyAgain()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+            .Application!.Id;
+
+        await Jobs(provider).WithdrawAsync(applicationId, _adaId);
+
+        InternalApplicationResult again =
+            await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+
+        Assert.True(again.Succeeded, again.Refusal.ToString());
+    }
+
+    // A withdrawal somebody else made on their behalf is not a withdrawal.
+    [SkippableFact]
+    public async Task WithdrawingSomebodyElsesApplicationIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+            .Application!.Id;
+
+        InternalApplicationResult refused =
+            await Jobs(provider).WithdrawAsync(applicationId, _salesPersonId);
+
+        Assert.Equal(InternalApplicationRefusal.NotYours, refused.Refusal);
+    }
+
+    [SkippableFact]
+    public async Task WithdrawingTwiceIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+            .Application!.Id;
+
+        Assert.True((await Jobs(provider).WithdrawAsync(applicationId, _adaId)).Succeeded);
+
+        Assert.Equal(
+            InternalApplicationRefusal.AlreadyClosed,
+            (await Jobs(provider).WithdrawAsync(applicationId, _adaId)).Refusal);
+    }
+
+    // ── reading somebody's applications ─────────────────────────────────────
+
+    [SkippableFact]
+    public async Task AnEmployeeReadsTheirOwnApplications()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        await Jobs(provider).ApplyAsync(requisitionId, _adaId, "Keen.");
+
+        IReadOnlyList<InternalApplicationDto>? theirs = await Jobs(provider)
+            .ForEmployeeAsync(Viewer.Themselves(_adaId), _adaId);
+
+        InternalApplicationDto application = Assert.Single(theirs!);
+
+        Assert.Equal("Keen.", application.Statement);
+        Assert.Equal("Staff Engineer", application.Title);
+    }
+
+    // An employee quietly applying for another team's role is not something a colleague
+    // is owed.
+    [SkippableFact]
+    public async Task AnEmployeeCannotReadAColleaguesApplications()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid requisitionId = await RequisitionAsync();
+
+        await Jobs(provider).ApplyAsync(requisitionId, _salesPersonId, null);
+
+        Assert.Null(await Jobs(provider)
+            .ForEmployeeAsync(Viewer.Themselves(_adaId), _salesPersonId));
+    }
+
+    [SkippableFact]
+    public async Task AnUnknownEmployeeIsNotFound()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Null(
+            await Jobs(provider).ForEmployeeAsync(Viewer.Everything, Guid.NewGuid()));
+    }
+}

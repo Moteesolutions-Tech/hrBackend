@@ -251,22 +251,36 @@ internal sealed class AttendanceService(
     }
 
     public async Task<IReadOnlyList<AttendanceDayDto>> CompanyDayAsync(
+        Viewer viewer,
         DateOnly? date = null,
         CancellationToken cancellationToken = default)
     {
         DateOnly day = date ?? await TodayAsync(cancellationToken);
 
-        List<Guid> inPost = await dbContext.Employees
+        IQueryable<Employee> people = dbContext.Employees
             .AsNoTracking()
             .Where(employee => employee.Status == EmployeeStatus.Active
                 || employee.Status == EmployeeStatus.Probation
-                || employee.Status == EmployeeStatus.OnLeave)
+                || employee.Status == EmployeeStatus.OnLeave);
+
+        // The same three lines every other register narrows itself with, and as a
+        // subquery rather than a materialised id list — see EmployeeReach.
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            people = people.Where(employee => reachable.Contains(employee.Id));
+        }
+
+        List<Guid> inPost = await people
             .Select(employee => employee.Id)
             .ToListAsync(cancellationToken);
 
+        // Narrowed by the roster above rather than by a second reach subquery: a record
+        // belonging to somebody out of reach has no row in inPost to be matched against,
+        // and filtering here as well would be the same rule written twice.
         Dictionary<Guid, AttendanceRecord> byEmployee = await dbContext.AttendanceRecords
             .AsNoTracking()
-            .Where(record => record.Date == day)
+            .Where(record => record.Date == day && inPost.Contains(record.EmployeeId))
             .ToDictionaryAsync(record => record.EmployeeId, cancellationToken);
 
         // The people with nothing recorded are synthesised the same way a single
@@ -290,6 +304,7 @@ internal sealed class AttendanceService(
     }
 
     public async Task<IReadOnlyList<AttendanceDayDto>> CompanyBetweenAsync(
+        Viewer viewer,
         DateOnly from,
         DateOnly to,
         CancellationToken cancellationToken = default)
@@ -299,12 +314,17 @@ internal sealed class AttendanceService(
             return [];
         }
 
-        List<AttendanceRecord> stored = await dbContext.AttendanceRecords
+        IQueryable<AttendanceRecord> records = dbContext.AttendanceRecords
             .AsNoTracking()
-            .Where(record => record.Date >= from && record.Date <= to)
-            .ToListAsync(cancellationToken);
+            .Where(record => record.Date >= from && record.Date <= to);
 
-        return await DescribeAsync(stored, cancellationToken);
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            records = records.Where(record => reachable.Contains(record.EmployeeId));
+        }
+
+        return await DescribeAsync(await records.ToListAsync(cancellationToken), cancellationToken);
     }
 
     public async Task<AttendanceResult> LogAsync(

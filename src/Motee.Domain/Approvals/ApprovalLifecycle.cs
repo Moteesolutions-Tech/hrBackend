@@ -17,11 +17,16 @@ public static class ApprovalDocumentTypes
     public const string ExpenseClaim = "expense_claim";
     public const string LoanRequest = "loan_request";
 
+    // A reported absence somebody has to accept. Unlike the rest of these it is not a
+    // request — the person is already off — so the chain confirms a fact rather than
+    // granting permission, and a company with no chain configured accepts it outright.
+    public const string SicknessAbsence = "sickness_absence";
+
     public static readonly IReadOnlyList<string> BuiltIn =
     [
         WorkforceRequest, LeaveRequest, JobRequisition, Contract, Onboarding,
         OffboardingClearance, PromotionRequest, TrainingRequest, AssetRequest, ExpenseClaim,
-        LoanRequest,
+        LoanRequest, SicknessAbsence,
     ];
 }
 

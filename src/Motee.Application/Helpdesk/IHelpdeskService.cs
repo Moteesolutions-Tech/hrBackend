@@ -58,6 +58,85 @@ public interface IHelpdeskService
         CancellationToken cancellationToken = default);
 
     Task<TicketResult> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // ── FAQs ────────────────────────────────────────────────────────────────
+
+    // The answers that stop a ticket being raised. Drafts are excluded unless asked
+    // for, so somebody can write one and have it reviewed before the company reads it.
+    Task<IReadOnlyList<FaqDto>> FaqsAsync(
+        TicketCategory? category = null,
+        bool includeDrafts = false,
+        CancellationToken cancellationToken = default);
+
+    Task<FaqResult> SaveFaqAsync(
+        Guid? id,
+        FaqRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<TicketOutcome> RemoveFaqAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // Somebody saying it answered them. The only signal there is about whether an FAQ
+    // is doing its job, and the reason the view count is kept beside it.
+    Task<FaqResult> MarkFaqHelpfulAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // Reading one, which counts as a view. Separate from the list because listing ten
+    // FAQs is not ten people reading them.
+    Task<FaqDto?> ReadFaqAsync(Guid id, CancellationToken cancellationToken = default);
+}
+
+public sealed record FaqRequest
+{
+    public TicketCategory Category { get; init; } = TicketCategory.Other;
+
+    public required string Question { get; init; }
+
+    public required string Answer { get; init; }
+
+    public int Sequence { get; init; }
+
+    public bool IsPublished { get; init; } = true;
+}
+
+public sealed record FaqDto
+{
+    public required Guid Id { get; init; }
+
+    public required TicketCategory Category { get; init; }
+
+    public required string Question { get; init; }
+
+    public required string Answer { get; init; }
+
+    public required int Sequence { get; init; }
+
+    public required bool IsPublished { get; init; }
+
+    public required int Views { get; init; }
+
+    public required int HelpfulCount { get; init; }
+
+    // Whether it has earned its place: read often enough to matter, and said to help by
+    // enough of the people who read it. Derived, because both counters move.
+    public required bool IsEffective { get; init; }
+}
+
+public sealed record FaqResult
+{
+    public required TicketOutcome Outcome { get; init; }
+
+    public FaqDto? Faq { get; init; }
+
+    public FaqRefusal Refusal { get; init; }
+
+    public bool Succeeded => Outcome == TicketOutcome.Succeeded;
+
+    public static FaqResult Failed(TicketOutcome outcome) => new() { Outcome = outcome };
+
+    public static FaqResult Refused(FaqRefusal refusal) =>
+        new() { Outcome = TicketOutcome.Refused, Refusal = refusal };
+
+    public static FaqResult Ok(FaqDto faq) =>
+        new() { Outcome = TicketOutcome.Succeeded, Faq = faq };
 }
 
 public sealed record TicketDto

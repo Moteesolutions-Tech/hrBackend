@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using ClosedXML.Excel;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
 using Motee.Application.Employees;
@@ -127,6 +128,34 @@ public class ReportExportTests(PostgresFixture fixture)
 
     private static string[] LinesOf(string csv) =>
         csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+
+    // The same file as bytes, for a format that is not text.
+    private static async Task<(byte[] Bytes, string ContentType)> ReadFileAsync(
+        ServiceProvider provider,
+        Guid exportId)
+    {
+        Guid tenantId = provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId!.Value;
+        PostgresFixture.InMemoryFileStorage storage =
+            provider.GetRequiredService<PostgresFixture.InMemoryFileStorage>();
+
+        string key = storage.Keys.Single(candidate =>
+            candidate.StartsWith($"exports/{tenantId:N}/{exportId:N}/", StringComparison.Ordinal));
+
+        await using Stream content = (await storage.OpenReadAsync(key))!;
+        using MemoryStream buffer = new();
+        await content.CopyToAsync(buffer);
+
+        return (buffer.ToArray(), storage.ContentTypes[key]);
+    }
+
+    private static async Task<IXLWorksheet> ReadSheetAsync(
+        ServiceProvider provider,
+        Guid exportId)
+    {
+        (byte[] bytes, _) = await ReadFileAsync(provider, exportId);
+
+        return new XLWorkbook(new MemoryStream(bytes)).Worksheets.First();
+    }
 
     // A user holding one custom level, so a scope narrower than the owner's can be
     // tested end to end rather than asserted on in isolation.
@@ -450,6 +479,165 @@ public class ReportExportTests(PostgresFixture fixture)
         ExportJobDto finished = (await Exports(provider).GetAsync(export.Job!.Id))!;
 
         Assert.EndsWith(".csv", finished.FileName!, StringComparison.Ordinal);
+    }
+
+    // ── the workbook ────────────────────────────────────────────────────────
+
+    // Excel, which is what people meant when they asked for xlsx. CSV already opens in
+    // it; what a real workbook adds is types, and the whole worth of this format is that
+    // the numbers sum and the dates sort. ReportWorkbookTests pins the conversion; these
+    // pin that the export path actually uses it.
+    [SkippableFact]
+    public async Task AnXlsxExportIsNamedAndServedAsAWorkbook()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Ben", _salesId);
+
+        ReportExportResult export = await ExportAsync(
+            provider,
+            "employees",
+            columns: ["fullName", "department"],
+            format: ReportExportFormat.Xlsx);
+
+        ExportJobDto finished = (await Exports(provider).GetAsync(export.Job!.Id))!;
+
+        Assert.EndsWith(".xlsx", finished.FileName!, StringComparison.Ordinal);
+        Assert.Equal(2, finished.RowCount);
+
+        (_, string contentType) = await ReadFileAsync(provider, export.Job!.Id);
+
+        // A workbook served as text/csv downloads as a file the browser mislabels and
+        // Excel then refuses to open.
+        Assert.Equal(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            contentType);
+    }
+
+    [SkippableFact]
+    public async Task TheWorkbookHasAHeaderAndOneRowPerRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Ben", _salesId);
+
+        ReportExportResult export = await ExportAsync(
+            provider,
+            "employees",
+            columns: ["department", "fullName"],
+            format: ReportExportFormat.Xlsx);
+
+        IXLWorksheet sheet = await ReadSheetAsync(provider, export.Job!.Id);
+
+        Assert.Equal("Department", sheet.Cell(1, 1).GetString());
+        Assert.Equal("Name", sheet.Cell(1, 2).GetString());
+        Assert.Equal(3, sheet.LastRowUsed()!.RowNumber());
+
+        string[] names =
+        [
+            .. sheet.Column(2).CellsUsed()
+                .Skip(1)
+                .Select(cell => cell.GetString()),
+        ];
+
+        Assert.Contains("Ada Adeyemi", names);
+        Assert.Contains("Ben Adeyemi", names);
+    }
+
+    // The reason to ship this format at all. A headcount column that lands as text sums
+    // to zero, and the reports screen's charts are built on exactly these figures.
+    [SkippableFact]
+    public async Task NumbersAndDatesAreTypedInTheWorkbook()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+
+        ReportExportResult export = await ExportAsync(
+            provider,
+            "employees",
+            columns: ["directReports", "startDate", "fullName"],
+            format: ReportExportFormat.Xlsx);
+
+        IXLWorksheet sheet = await ReadSheetAsync(provider, export.Job!.Id);
+
+        Assert.Equal(XLDataType.Number, sheet.Cell(2, 1).DataType);
+        Assert.Equal(0d, sheet.Cell(2, 1).GetDouble());
+
+        Assert.Equal(XLDataType.DateTime, sheet.Cell(2, 2).DataType);
+        Assert.Equal(new DateTime(2021, 1, 10), sheet.Cell(2, 2).GetDateTime());
+
+        Assert.Equal(XLDataType.Text, sheet.Cell(2, 3).DataType);
+    }
+
+    // The sheet is named after the report, not Sheet1 — and the employees dataset is
+    // labelled "Employees / Headcount", whose slash Excel forbids in a sheet name. An
+    // unsanitised name does not make an odd tab; it throws, and the export fails for the
+    // dataset people use most.
+    [SkippableFact]
+    public async Task TheSheetIsNamedAfterTheReport()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+
+        ReportExportResult export = await ExportAsync(
+            provider, "employees", columns: ["fullName"], format: ReportExportFormat.Xlsx);
+
+        Assert.Equal(
+            "Employees - Headcount",
+            (await ReadSheetAsync(provider, export.Job!.Id)).Name);
+    }
+
+    // An empty cell stays empty. No contract on file means no pay, and a zero there
+    // would read as earning nothing — in a column somebody totals.
+    [SkippableFact]
+    public async Task AnAbsentFigureIsAnEmptyCellRatherThanZero()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+
+        ReportExportResult export = await ExportAsync(
+            provider, "employees", columns: ["salary"], format: ReportExportFormat.Xlsx);
+
+        Assert.True((await ReadSheetAsync(provider, export.Job!.Id)).Cell(2, 1).IsEmpty());
+    }
+
+    // A format is a choice about the last step, not a second reader — so everything the
+    // other formats are checked for still holds. The scope round trip is the one that
+    // matters: a worker writing a workbook has no more right to the whole company than
+    // one writing a CSV.
+    [SkippableFact]
+    public async Task AWorkbookHoldsOnlyTheRowsTheRequestersScopeReaches()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Ben", _salesId);
+
+        await ActAsync(
+            provider,
+            adaId,
+            "ada",
+            new DataScope { Kind = DataScopeKind.Department, DepartmentIds = [_engineeringId] },
+            "organization.employees");
+
+        ReportExportResult export = await ExportAsync(
+            provider, "employees", columns: ["fullName"], format: ReportExportFormat.Xlsx);
+
+        IXLWorksheet sheet = await ReadSheetAsync(provider, export.Job!.Id);
+
+        Assert.Equal(2, sheet.LastRowUsed()!.RowNumber());
+        Assert.Equal("Ada Adeyemi", sheet.Cell(2, 1).GetString());
     }
 
     // ── the scope round trip ────────────────────────────────────────────────

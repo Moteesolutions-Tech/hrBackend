@@ -194,6 +194,90 @@ public class BenefitPlansController(IBenefitPlanService benefits) : ApiControlle
                 StatusFor(result.Outcome, result.Refusal), MessageFor(result.Outcome, result.Refusal));
     }
 
+    // ── enrolment in an optional plan ───────────────────────────────────────
+
+    // Core cover is automatic and derived from eligibility, so there is nothing to
+    // enrol in. These are the elections: until they existed, the Optional list on the
+    // entitlement screen was a menu nobody could order from.
+    [HttpGet("{id:guid}/enrolments")]
+    [ProducesResponseType<IReadOnlyList<BenefitEnrolmentDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
+    public async Task<IActionResult> Enrolments(Guid id, CancellationToken cancellationToken) =>
+        Ok(await benefits.EnrolmentsAsync(id, Caller(), cancellationToken));
+
+    [HttpPost("{id:guid}/enrolments")]
+    [ProducesResponseType<BenefitEnrolmentDto>(StatusCodes.Status201Created)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> Enrol(
+        Guid id,
+        BenefitEnrolmentRequest request,
+        CancellationToken cancellationToken)
+    {
+        BenefitEnrolmentResult result =
+            await benefits.EnrolAsync(id, request, Caller(), cancellationToken);
+
+        return result.Succeeded
+            ? CreatedEnvelope(result.Enrolment!, "Enrolled on the benefit plan.")
+            : Failure<BenefitEnrolmentDto>(
+                EnrolmentStatusFor(result.Outcome, result.Refusal),
+                EnrolmentMessageFor(result.Outcome, result.Refusal));
+    }
+
+    // Ended rather than deleted, which is why this DELETE does not delete: "cover from
+    // April to October" is the fact payroll needs, and a removed row is cover somebody
+    // had and cannot evidence.
+    [HttpDelete("{id:guid}/enrolments/{employeeId:guid}")]
+    [ProducesResponseType<BenefitEnrolmentDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> EndEnrolment(
+        Guid id,
+        Guid employeeId,
+        [FromQuery] DateOnly? endOn,
+        CancellationToken cancellationToken)
+    {
+        BenefitEnrolmentResult result =
+            await benefits.EndEnrolmentAsync(id, employeeId, endOn, Caller(), cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Enrolment!, "Benefit enrolment ended.")
+            : Failure<BenefitEnrolmentDto>(
+                EnrolmentStatusFor(result.Outcome, result.Refusal),
+                EnrolmentMessageFor(result.Outcome, result.Refusal));
+    }
+
+    private static string EnrolmentStatusFor(
+        BenefitPlanOutcome outcome,
+        BenefitEnrolmentRefusal refusal) => outcome switch
+        {
+            BenefitPlanOutcome.NotFound => MoteeStatusCodes.NotFound,
+            BenefitPlanOutcome.Refused when refusal
+                is BenefitEnrolmentRefusal.AlreadyEnrolled
+                or BenefitEnrolmentRefusal.PlanIsAutomatic => MoteeStatusCodes.Conflict,
+            _ => MoteeStatusCodes.InvalidRequest,
+        };
+
+    private static string EnrolmentMessageFor(
+        BenefitPlanOutcome outcome,
+        BenefitEnrolmentRefusal refusal) => outcome switch
+        {
+            BenefitPlanOutcome.NotFound => "Plan or employee not found.",
+            BenefitPlanOutcome.Refused => refusal switch
+            {
+                BenefitEnrolmentRefusal.PlanIsAutomatic =>
+                    "This is core cover, which everybody eligible already has. There is "
+                    + "nothing to enrol in.",
+                BenefitEnrolmentRefusal.NotEligible =>
+                    "This plan is not offered to that employee.",
+                BenefitEnrolmentRefusal.AlreadyEnrolled => "They are already on this plan.",
+                BenefitEnrolmentRefusal.WrongCoverageLevel =>
+                    "That level of cover does not exist.",
+                BenefitEnrolmentRefusal.EndsBeforeItStarts =>
+                    "Cover cannot end before it started.",
+                _ => "Could not change the enrolment.",
+            },
+            _ => "Could not change the enrolment.",
+        };
+
     private IActionResult Respond(BenefitPlanResult result, string message) =>
         result.Succeeded
             ? Ok(result.Plan!, message)

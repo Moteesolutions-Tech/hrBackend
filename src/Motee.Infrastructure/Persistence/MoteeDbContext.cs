@@ -44,6 +44,7 @@ using Motee.Domain.Recognition;
 using Motee.Domain.Recruitment;
 using Motee.Domain.Settings;
 using Motee.Domain.Sickness;
+using Motee.Domain.Skills;
 using Motee.Domain.Workforce;
 using Motee.Domain.Suggestions;
 using Motee.Domain.Surveys;
@@ -109,6 +110,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<JobRequisition> JobRequisitions => Set<JobRequisition>();
 
+    public DbSet<InternalApplication> InternalApplications => Set<InternalApplication>();
+
     public DbSet<Candidate> Candidates => Set<Candidate>();
 
     public DbSet<Scorecard> Scorecards => Set<Scorecard>();
@@ -130,6 +133,35 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<SicknessRecord> SicknessRecords => Set<SicknessRecord>();
 
+    public DbSet<Domain.Reports.SavedReport> SavedReports => Set<Domain.Reports.SavedReport>();
+
+    public DbSet<SubscriptionInvoice> SubscriptionInvoices => Set<SubscriptionInvoice>();
+
+    public DbSet<AttendanceDeductionPolicy> AttendanceDeductionPolicies =>
+        Set<AttendanceDeductionPolicy>();
+
+    public DbSet<PresenceCheckSettings> PresenceCheckSettings => Set<PresenceCheckSettings>();
+
+    public DbSet<PresencePrompt> PresencePrompts => Set<PresencePrompt>();
+
+    public DbSet<Skill> Skills => Set<Skill>();
+
+    public DbSet<EmployeeSkill> EmployeeSkills => Set<EmployeeSkill>();
+
+    public DbSet<PositionSkill> PositionSkills => Set<PositionSkill>();
+
+    public DbSet<EmployeeQualification> EmployeeQualifications => Set<EmployeeQualification>();
+
+    public DbSet<EmployeeBackgroundCheck> EmployeeBackgroundChecks =>
+        Set<EmployeeBackgroundCheck>();
+
+    public DbSet<EmployeePreferences> EmployeePreferences => Set<EmployeePreferences>();
+
+    public DbSet<SicknessScheme> SicknessSchemes => Set<SicknessScheme>();
+
+    public DbSet<SicknessSchemeEnrolment> SicknessSchemeEnrolments =>
+        Set<SicknessSchemeEnrolment>();
+
     public DbSet<HeadcountPlan> HeadcountPlans => Set<HeadcountPlan>();
 
     public DbSet<DiversityDeclaration> DiversityDeclarations => Set<DiversityDeclaration>();
@@ -143,6 +175,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<BenefitPlan> BenefitPlans => Set<BenefitPlan>();
 
     public DbSet<BenefitCoverageLevel> BenefitCoverageLevels => Set<BenefitCoverageLevel>();
+
+    public DbSet<BenefitEnrolment> BenefitEnrolments => Set<BenefitEnrolment>();
 
     public DbSet<EmployeeLoan> EmployeeLoans => Set<EmployeeLoan>();
 
@@ -219,6 +253,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<GoLiveCompletion> GoLiveCompletions => Set<GoLiveCompletion>();
 
     public DbSet<HelpdeskTicket> HelpdeskTickets => Set<HelpdeskTicket>();
+
+    public DbSet<HelpdeskFaq> HelpdeskFaqs => Set<HelpdeskFaq>();
 
     public DbSet<TicketMessage> TicketMessages => Set<TicketMessage>();
 

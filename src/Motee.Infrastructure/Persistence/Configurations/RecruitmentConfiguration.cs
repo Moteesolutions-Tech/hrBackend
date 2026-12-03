@@ -221,3 +221,45 @@ internal sealed class InterviewConfiguration : IEntityTypeConfiguration<Intervie
         builder.HasIndex(interview => new { interview.TenantId, interview.ScheduledAt });
     }
 }
+
+internal sealed class InternalApplicationConfiguration
+    : IEntityTypeConfiguration<InternalApplication>
+{
+    public void Configure(EntityTypeBuilder<InternalApplication> builder)
+    {
+        builder.ToTable("internal_applications");
+
+        builder.HasKey(application => application.Id);
+
+        builder.Property(application => application.Status)
+            .HasConversion<string>()
+            .HasMaxLength(20);
+
+        // Cascaded: an application to a withdrawn requisition is an application to
+        // nothing.
+        builder.HasOne<JobRequisition>()
+            .WithMany()
+            .HasForeignKey(application => application.RequisitionId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Set null rather than cascaded: recruitment may prune a candidate record, and
+        // that must not take the fact that somebody applied with it.
+        builder.HasOne<Candidate>()
+            .WithMany()
+            .HasForeignKey(application => application.CandidateId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasIndex(application => new
+        {
+            application.TenantId,
+            application.EmployeeId,
+            application.SubmittedAt,
+        });
+
+        builder.HasIndex(application => new
+        {
+            application.TenantId,
+            application.RequisitionId,
+        });
+    }
+}

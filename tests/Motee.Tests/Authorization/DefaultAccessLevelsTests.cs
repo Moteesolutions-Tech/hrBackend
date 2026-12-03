@@ -16,7 +16,11 @@ public class DefaultAccessLevelsTests
         //
         // 51 to 54: occupational health and shifts, which had no key at all, and
         // workforce-lens, whose screen existed with no way to grant it.
-        Assert.Equal(54, ModuleCatalogue.All.Count);
+        //
+        // 55: employee.pay, which has no screen of its own. Pay figures used to ride on
+        // operations.contracts, so every HR Manager who could file a contract could read
+        // the whole company's salaries off the reports screen.
+        Assert.Equal(55, ModuleCatalogue.All.Count);
 
         // The check that actually matters: a module with no entry here is one the
         // permission handler denies to everybody except the owner, which presents
@@ -80,6 +84,45 @@ public class DefaultAccessLevelsTests
     public void SensitiveEmployeeSectionsStayWithHrAdmin(string module, Role role, bool expected)
     {
         Assert.Equal(expected, HasAccess(role, module));
+    }
+
+    // Who may read the whole company's pay.
+    //
+    // Finance by its own description — "payroll, benefits, compensation and finance-side
+    // reporting" — and Executive, because the payroll cost of a department is an
+    // executive figure. Auditor, because a pay-equity audit is the question this answers,
+    // and an auditor cannot change anything.
+    //
+    // Not HR Manager, which is the whole point of the key. An HR Manager runs day-to-day
+    // people operations and holds contracts organisation-wide, and while pay rode on
+    // operations.contracts that gave them everybody's salary as a side effect. Not
+    // Read-only either, which held contracts for the same reason and is reference access
+    // rather than compensation.
+    [Theory]
+    [InlineData(Role.SuperAdmin, true)]
+    [InlineData(Role.HrAdmin, true)]
+    [InlineData(Role.Finance, true)]
+    [InlineData(Role.Executive, true)]
+    [InlineData(Role.Auditor, true)]
+    [InlineData(Role.HrManager, false)]
+    [InlineData(Role.LineManager, false)]
+    [InlineData(Role.Recruiter, false)]
+    [InlineData(Role.ItAdmin, false)]
+    [InlineData(Role.ReadOnly, false)]
+    public void PayIsNarrowerThanContracts(Role role, bool expected) =>
+        Assert.Equal(expected, HasAccess(role, "employee.pay"));
+
+    // The case the key exists for, stated on its own. HR Manager and Read-only both hold
+    // contracts organisation-wide and neither holds pay — so while the two were one key,
+    // being able to file somebody's contract carried reading everybody's salary, and
+    // view-only reference access carried it too.
+    [Theory]
+    [InlineData(Role.HrManager)]
+    [InlineData(Role.ReadOnly)]
+    public void ARoleThatHoldsContractsNeedNotHoldPay(Role role)
+    {
+        Assert.True(HasAccess(role, "operations.contracts"));
+        Assert.False(HasAccess(role, "employee.pay"));
     }
 
     [Theory]

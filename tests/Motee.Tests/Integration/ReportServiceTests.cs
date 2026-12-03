@@ -34,6 +34,22 @@ namespace Motee.Tests.Integration;
 [Collection(PostgresCollection.Name)]
 public class ReportServiceTests(PostgresFixture fixture)
 {
+    // Pinned, and mid-year on purpose.
+    //
+    // Several of these tests book or record something a few weeks out and then expect
+    // to read it back. Measured from the real clock, that date crossed into the next
+    // leave year once the calendar reached December — where the monthly-accruing annual
+    // policy has nothing accrued yet, so the booking was refused for an insufficient
+    // balance and a test about *reports* failed for a reason that had nothing to do
+    // with them. The same hazard LeaveBlackoutTests already guards against.
+    //
+    // June keeps every window inside one leave year with most of the entitlement
+    // accrued, and keeps "today" far from both a month boundary and midnight.
+    private static readonly DateOnly Pinned = new(2026, 6, 30);
+
+    private readonly MovableClock _clock = new(
+        new DateTimeOffset(Pinned.ToDateTime(new TimeOnly(8, 0)), TimeSpan.Zero));
+
     private Guid _tenantId;
     private Guid _ownerUserId;
     private Guid _engineeringId;
@@ -58,7 +74,8 @@ public class ReportServiceTests(PostgresFixture fixture)
         _tenantId = registration.TenantId;
         _ownerUserId = registration.UserId;
 
-        ServiceProvider provider = fixture.BuildProvider();
+        ServiceProvider provider = fixture.BuildProvider(
+            services => services.AddSingleton<TimeProvider>(_clock));
 
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = _tenantId;
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
@@ -211,11 +228,12 @@ public class ReportServiceTests(PostgresFixture fixture)
 
         // The tenant's own day, not UTC's. This company is Nigerian, so for the hour
         // before midnight UTC it is already tomorrow in Lagos — and a report headed
-        // with yesterday's date is wrong for everybody reading it. Compared against UTC
-        // this failed once an hour a day, which looked like flakiness rather than the
-        // timezone question it is.
+        // with yesterday's date is wrong for everybody reading it. Read from the pinned
+        // instant through the same clock the service uses, so neither the hour nor the
+        // zone can make this disagree.
         Assert.Equal(
-            TenantClock.DayOf(DateTimeOffset.UtcNow, TenantClock.DefaultFor(CountryCode.Nigeria)),
+            TenantClock.DayOf(
+                _clock.GetUtcNow(), TenantClock.DefaultFor(CountryCode.Nigeria)),
             run.Table!.AsOf);
     }
 
@@ -345,7 +363,9 @@ public class ReportServiceTests(PostgresFixture fixture)
                 .FirstAsync();
         }
 
-        DateOnly start = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30);
+        // Thirty days out from the pinned day: clear of the seeded 14-day notice rule,
+        // and inside the same leave year so the entitlement has accrued.
+        DateOnly start = Pinned.AddDays(30);
 
         Assert.True((await Resolve<ILeaveRequestService>(provider).SubmitAsync(
             new LeaveRequestSubmission
@@ -411,7 +431,7 @@ public class ReportServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DateOnly today = Pinned;
 
         await HireAsync(
             provider,
@@ -522,7 +542,14 @@ public class ReportServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
-        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+        // The tenant's own day, because that is the day the report asks for. This
+        // company is Nigerian, so for the hour before midnight UTC it is already
+        // tomorrow in Lagos — and a record filed under the UTC day then falls outside
+        // the report's window and the row is simply not there. Read from the pinned
+        // instant through the same clock the service uses.
+        DateOnly today = TenantClock.DayOf(
+            _clock.GetUtcNow(), TenantClock.DefaultFor(CountryCode.Nigeria));
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
@@ -836,7 +863,7 @@ public class ReportServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DateOnly today = Pinned;
 
         await HireAsync(
             provider, "Ada", _engineeringId, startDate: today.AddMonths(-3), grade: "G7");
@@ -911,6 +938,365 @@ public class ReportServiceTests(PostgresFixture fixture)
             UpdatedAt = DateTimeOffset.UtcNow,
         });
 
+    // ── filters that were declared and never applied ────────────────────────
+
+    // Six columns across five datasets carried Filterable = true and no provider read
+    // them. UnfilterableColumn let them through on the strength of that flag, the
+    // provider ignored them, and the whole table came back — so filtering the roster by
+    // gender answered a different question from the one asked and looked right doing it.
+    //
+    // That is the exact failure UnfilterableColumn exists to prevent, arriving by the
+    // other door: the catalogue's promise and the provider's behaviour have to agree, and
+    // only a test that watches a filter actually narrow can tell.
+    //
+    // Each of these sends a value that matches nothing. If the filter is ignored the rows
+    // come back and the test fails; a refusal would fail too, and would at least have
+    // been honest.
+
+    [SkippableFact]
+    public async Task AGenderFilterNarrowsTheRoster()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, gender: "Female");
+        await HireAsync(provider, "Ben", _engineeringId, gender: "Male");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["gender"] = "Female" },
+            ["fullName", "gender"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("Ada Adeyemi", Assert.Single(run.Table!.Rows.Items)["fullName"]);
+
+        // TotalItems too, not only the page. A filter applied after paging would leave
+        // one row on the page and a count of two above it.
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    [SkippableFact]
+    public async Task AGenderNobodyRecordedReturnsNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, gender: "Female");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["gender"] = "Nonbinary" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
+    }
+
+    // Case-insensitive, like every other filter here, because it carries what somebody
+    // typed and gender is free text on the employee record.
+    [SkippableFact]
+    public async Task AGenderFilterIgnoresCase()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // Two people, so a filter that is ignored comes back with both and the test
+        // fails. One row would pass either way and pin nothing.
+        await HireAsync(provider, "Ada", _engineeringId, gender: "Female");
+        await HireAsync(provider, "Ben", _engineeringId, gender: "Male");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["gender"] = "female" });
+
+        Assert.Equal(1, run.Table!.Rows.TotalItems);
+    }
+
+    [SkippableFact]
+    public async Task AGradeFilterNarrowsTheRoster()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, grade: "L5");
+        await HireAsync(provider, "Ben", _engineeringId, grade: "L3");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["grade"] = "L5" },
+            ["fullName", "grade"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("Ada Adeyemi", Assert.Single(run.Table!.Rows.Items)["fullName"]);
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    // The joiner report declares grade too, and reads the same roster. Two datasets, one
+    // omission each — fixing only the one somebody noticed would have left the other.
+    [SkippableFact]
+    public async Task AGradeFilterNarrowsTheJoinerReport()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(
+            provider, "Ada", _engineeringId, grade: "L5", startDate: Pinned.AddMonths(-2));
+        await HireAsync(
+            provider, "Ben", _engineeringId, grade: "L3", startDate: Pinned.AddMonths(-2));
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "onboarding",
+            new Dictionary<string, string?> { ["grade"] = "L5" },
+            ["employee", "grade"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("Ada Adeyemi", Assert.Single(run.Table!.Rows.Items)["employee"]);
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    [SkippableFact]
+    public async Task ACycleFilterNarrowsThePerformanceReport()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.PerformanceReviews.Add(new PerformanceReview
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                EmployeeId = adaId,
+                Period = "H1 2026",
+                Status = ReviewStatus.Completed,
+                DueDate = new DateOnly(2026, 6, 30),
+            });
+
+            seed.PerformanceReviews.Add(new PerformanceReview
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                EmployeeId = adaId,
+                Period = "H2 2025",
+                Status = ReviewStatus.Completed,
+                DueDate = new DateOnly(2025, 12, 31),
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "performance",
+            new Dictionary<string, string?> { ["cycle"] = "H1 2026" },
+            ["employee", "cycle"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("H1 2026", Assert.Single(run.Table!.Rows.Items)["cycle"]);
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    [SkippableFact]
+    public async Task ACycleNobodyRanReturnsNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.PerformanceReviews.Add(new PerformanceReview
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                EmployeeId = adaId,
+                Period = "H1 2026",
+                Status = ReviewStatus.Completed,
+                DueDate = new DateOnly(2026, 6, 30),
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "performance",
+            new Dictionary<string, string?> { ["cycle"] = "H1 2030" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
+    }
+
+    // The case number, under both of the names the two reports give it: the ER register
+    // calls it caseNumber and the grievance report calls it id. Same column, same
+    // register, two keys — so both have to narrow or one of them lies.
+    [SkippableTheory]
+    [InlineData("er-cases", "caseNumber")]
+    [InlineData("grievance", "id")]
+    public async Task ACaseNumberFilterNarrowsTheCaseRegister(string dataset, string key)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.ErCases.Add(new ErCase
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                CaseNumber = "ER-0007",
+                ComplaintType = CaseComplaintType.Grievance,
+                SubjectEmployeeId = adaId,
+                RaisedOn = new DateOnly(2026, 2, 10),
+                Description = "Raised about shift allocation.",
+                Stage = CaseStage.Investigation,
+                Priority = CasePriority.High,
+            });
+
+            seed.ErCases.Add(new ErCase
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                CaseNumber = "ER-0008",
+                ComplaintType = CaseComplaintType.Grievance,
+                SubjectEmployeeId = adaId,
+                RaisedOn = new DateOnly(2026, 3, 1),
+                Description = "Raised about rota notice.",
+                Stage = CaseStage.Investigation,
+                Priority = CasePriority.Low,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportRunResult run = await RunAsync(
+            provider, dataset, new Dictionary<string, string?> { [key] = "ER-0007" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(1, run.Table!.Rows.TotalItems);
+        Assert.Equal("ER-0007", Assert.Single(run.Table.Rows.Items)[key]);
+    }
+
+    [SkippableTheory]
+    [InlineData("er-cases", "caseNumber")]
+    [InlineData("grievance", "id")]
+    public async Task ACaseNumberThatDoesNotExistReturnsNothing(string dataset, string key)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.ErCases.Add(new ErCase
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                CaseNumber = "ER-0007",
+                ComplaintType = CaseComplaintType.Grievance,
+                SubjectEmployeeId = adaId,
+                RaisedOn = new DateOnly(2026, 2, 10),
+                Description = "Raised about shift allocation.",
+                Stage = CaseStage.Investigation,
+                Priority = CasePriority.High,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportRunResult run = await RunAsync(
+            provider, dataset, new Dictionary<string, string?> { [key] = "ER-9999" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
+    }
+
+    // The exit-interview answer is three-state — Yes, No, and empty for an interview not
+    // yet held — so it is parsed rather than matched against an enum. That left one
+    // value meaning two things: null stood for both "nothing was asked" and "something
+    // was asked that could not be read", so a filter of "Perhaps" came back as the whole
+    // leaver register. It now gives no rows, like every other filter here.
+    // Three leavers, one of each answer, so an ignored filter comes back with all three
+    // and a refused one with none. With no leavers seeded this test would pass whatever
+    // the provider did, which is the trap it is written to avoid.
+    private async Task ThreeLeaversAsync(ServiceProvider provider)
+    {
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid benId = await HireAsync(provider, "Ben", _engineeringId);
+        Guid caraId = await HireAsync(provider, "Cara", _engineeringId);
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Leaving(seed, adaId, wouldRecommend: true);
+        Leaving(seed, benId, wouldRecommend: false);
+        Leaving(seed, caraId, wouldRecommend: null);
+
+        await seed.SaveChangesAsync();
+    }
+
+    [SkippableFact]
+    public async Task AnUnreadableRecommendFilterReturnsNothingRatherThanEverything()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ThreeLeaversAsync(provider);
+
+        // Three in the register, so "the whole thing came back" is distinguishable from
+        // "the filter was honoured".
+        Assert.Equal(3, (await RunAsync(provider, "offboarding")).Table!.Rows.TotalItems);
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "offboarding",
+            new Dictionary<string, string?> { ["recommend"] = "Perhaps" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
+    }
+
+    // And the two it does understand still narrow, in either spelling and whatever the
+    // case — the register writes "Yes" on screen and a client may well send "true". The
+    // refusal above must not swallow these.
+    [SkippableTheory]
+    [InlineData("Yes", "Ada Adeyemi")]
+    [InlineData("yes", "Ada Adeyemi")]
+    [InlineData("true", "Ada Adeyemi")]
+    [InlineData("No", "Ben Adeyemi")]
+    [InlineData("false", "Ben Adeyemi")]
+    public async Task ARecommendFilterTheProviderUnderstandsNarrows(
+        string value,
+        string expected)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ThreeLeaversAsync(provider);
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "offboarding",
+            new Dictionary<string, string?> { ["recommend"] = value },
+            ["employee", "recommend"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        // One of the three, and the right one. Cara, who was never asked, is in neither
+        // answer — "not asked" is not "no".
+        Assert.Equal(1, run.Table!.Rows.TotalItems);
+        Assert.Equal(expected, Assert.Single(run.Table.Rows.Items)["employee"]);
+    }
+
     // ── pay ─────────────────────────────────────────────────────────────────
 
     [SkippableFact]
@@ -980,12 +1366,12 @@ public class ReportServiceTests(PostgresFixture fixture)
 
     // The reason the per-column gate exists. The reports screen declares Annual Salary
     // on a report gated by organization.employees, so as specified anybody who can open
-    // the staff list reads everyone's pay. Salary is recorded on the contract, so the
-    // permission that governs it is operations.contracts.
+    // the staff list reads everyone's pay. The permission that governs it is
+    // employee.pay, which exists for this and nothing else.
     //
     // The column goes and the rows stay: this manager still gets the roster.
     [SkippableFact]
-    public async Task PayIsNotInTheTableForSomebodyWhoCannotReadContracts()
+    public async Task PayIsNotInTheTableForSomebodyWithoutThePayPermission()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -1016,7 +1402,7 @@ public class ReportServiceTests(PostgresFixture fixture)
 
     // Named explicitly, to be sure the gate is not only a default.
     [SkippableFact]
-    public async Task AskingForPayWithoutContractAccessDoesNotProduceIt()
+    public async Task AskingForPayWithoutThePermissionDoesNotProduceIt()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -1036,7 +1422,7 @@ public class ReportServiceTests(PostgresFixture fixture)
     // And a filter on it is refused rather than honoured, because filtering a hidden
     // column leaks it by halves: narrow above 5,000,000, count the rows, repeat.
     [SkippableFact]
-    public async Task FilteringOnPayWithoutContractAccessIsRefused()
+    public async Task FilteringOnPayWithoutThePermissionIsRefused()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -1055,7 +1441,33 @@ public class ReportServiceTests(PostgresFixture fixture)
     }
 
     [SkippableFact]
-    public async Task PayIsInTheTableForSomebodyWhoCanReadContracts()
+    public async Task PayIsInTheTableForSomebodyHoldingThePayPermission()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await ContractAsync(adaId, 4_200_000m, ContractStatus.Active, new DateOnly(2021, 1, 10));
+
+        await ActWithLevelAsync(
+            provider, adaId, "ada", "organization.employees", "employee.pay");
+
+        ReportRunResult run = await RunAsync(provider, "employees", columns: ["salary"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("4200000", Assert.Single(run.Table!.Rows.Items)["salary"]);
+    }
+
+    // The gate this replaced, pinned end to end. Salary is recorded on the contract, so
+    // the column used to ride on operations.contracts — the permission for managing
+    // employment paperwork, which every HR Manager holds organisation-wide by default.
+    //
+    // Managing somebody's contract is not the same standing as reading the whole
+    // company's pay, and while the two were the same key the pay-gap report was open to
+    // anybody who could file a contract. Contract access is not enough any more.
+    [SkippableFact]
+    public async Task ContractAccessAloneDoesNotPutPayInTheTable()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -1067,10 +1479,14 @@ public class ReportServiceTests(PostgresFixture fixture)
         await ActWithLevelAsync(
             provider, adaId, "ada", "organization.employees", "operations.contracts");
 
-        ReportRunResult run = await RunAsync(provider, "employees", columns: ["salary"]);
+        ReportRunResult run = await RunAsync(provider, "employees");
 
         Assert.True(run.Succeeded, run.Outcome.ToString());
-        Assert.Equal("4200000", Assert.Single(run.Table!.Rows.Items)["salary"]);
+
+        Assert.DoesNotContain(
+            "salary",
+            run.Table!.Columns.Select(column => column.Key),
+            StringComparer.Ordinal);
     }
 
     private async Task ContractAsync(

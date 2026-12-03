@@ -57,6 +57,16 @@ public class UntakenLeaveDashboardTests(PostgresFixture fixture)
 
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = _tenantId;
 
+        // Signed in as the tenant owner, who reaches everything.
+        //
+        // Needed since the panels began resolving a data scope per panel. Before that
+        // they counted the whole company for anybody, so these tests ran against a stub
+        // user that matched no account and still saw every figure — which is exactly the
+        // gap the scoping closed. An unresolvable caller now reaches nobody, correctly,
+        // so the tests say who is asking.
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            registration.UserId.ToString();
+
         _departmentId = (await Resolve<IDepartmentService>(provider)
             .CreateAsync(new DepartmentRequest { Name = "Engineering", Code = "ENG" }))
             .Department!.Id;

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Motee.Api.Contracts;
 using Motee.Application.Exports;
 using Motee.Application.Reports;
+using Motee.Domain.Reports;
 
 namespace Motee.Api.Controllers;
 
@@ -106,4 +107,87 @@ public class ReportsController(IReportService reports) : ApiControllerBase
                 MoteeStatusCodes.InvalidRequest, "That report could not be exported."),
         };
     }
+
+    // ── saved definitions ───────────────────────────────────────────────────
+
+    // A report somebody asked for once and wants to ask again — the definition, never
+    // the rows. No permission attribute beyond being signed in, for the same reason the
+    // catalogue has none: the service decides which datasets this caller may read and
+    // leaves the rest out, and it narrows every row when the report actually runs.
+    [HttpGet("saved")]
+    [ProducesResponseType<IReadOnlyList<SavedReportDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Saved(CancellationToken cancellationToken) =>
+        Ok(await reports.SavedAsync(cancellationToken));
+
+    [HttpPost("saved")]
+    [ProducesResponseType<SavedReportDto>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> Save(
+        SavedReportRequest request,
+        CancellationToken cancellationToken) =>
+        RespondSaved(
+            await reports.SaveAsync(null, request, cancellationToken),
+            "Report saved.",
+            created: true);
+
+    [HttpPut("saved/{id:guid}")]
+    [ProducesResponseType<SavedReportDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> UpdateSaved(
+        Guid id,
+        SavedReportRequest request,
+        CancellationToken cancellationToken) =>
+        RespondSaved(
+            await reports.SaveAsync(id, request, cancellationToken), "Report updated.");
+
+    [HttpDelete("saved/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> RemoveSaved(Guid id, CancellationToken cancellationToken)
+    {
+        SavedReportResult result = await reports.RemoveSavedAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok<object?>(null, "Report removed.")
+            : Failure<object?>(SavedStatusFor(result), SavedMessageFor(result));
+    }
+
+    private IActionResult RespondSaved(
+        SavedReportResult result,
+        string message,
+        bool created = false)
+    {
+        if (!result.Succeeded)
+        {
+            return Failure<SavedReportDto>(SavedStatusFor(result), SavedMessageFor(result));
+        }
+
+        return created
+            ? CreatedEnvelope(result.Report!, message)
+            : Ok(result.Report!, message);
+    }
+
+    private static string SavedStatusFor(SavedReportResult result) => result.Outcome switch
+    {
+        SavedReportOutcome.NotFound => MoteeStatusCodes.NotFound,
+        SavedReportOutcome.Refused when result.Refusal == SavedReportRefusal.DuplicateName =>
+            MoteeStatusCodes.Conflict,
+        SavedReportOutcome.Refused when result.Refusal == SavedReportRefusal.NotYours =>
+            MoteeStatusCodes.Forbidden,
+        _ => MoteeStatusCodes.InvalidRequest,
+    };
+
+    private static string SavedMessageFor(SavedReportResult result) => result.Outcome switch
+    {
+        SavedReportOutcome.NotFound => "Saved report not found.",
+        SavedReportOutcome.Refused => result.Refusal switch
+        {
+            SavedReportRefusal.NameRequired => "A saved report needs a name.",
+            SavedReportRefusal.DuplicateName =>
+                $"A report called \"{result.Offending}\" already exists.",
+            SavedReportRefusal.UnknownDataset => "There is no report by that name.",
+            SavedReportRefusal.UnknownColumn =>
+                $"This report cannot be filtered by '{result.Offending}'.",
+            SavedReportRefusal.NotYours => "That is somebody else's draft.",
+            _ => "Could not save the report.",
+        },
+        _ => "Could not save the report.",
+    };
 }

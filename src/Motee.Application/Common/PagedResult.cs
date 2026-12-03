@@ -28,6 +28,7 @@ public record PagedQuery
 
     private readonly int _page = 1;
     private readonly int _pageSize = DefaultPageSize;
+    private readonly int _requestedPageSize = DefaultPageSize;
 
     public int Page
     {
@@ -38,13 +39,33 @@ public record PagedQuery
     public int PageSize
     {
         get => _pageSize;
-        init => _pageSize = value switch
+        init
         {
-            < 1 => DefaultPageSize,
-            > MaxPageSize => MaxPageSize,
-            _ => value,
-        };
+            _requestedPageSize = value;
+
+            _pageSize = value switch
+            {
+                < 1 => DefaultPageSize,
+                > MaxPageSize => MaxPageSize,
+                _ => value,
+            };
+        }
     }
+
+    // What the caller actually asked for, before the clamp above.
+    //
+    // Here because the clamp used to be the whole story, and it was quietly wrong at the
+    // wire. The reports screen asks for 500 rows; it got 200, a 200 OK, and no sign that
+    // 300 rows were missing. A short answer labelled as the whole answer is worse than
+    // either a refusal or a smaller page, because only the first two are visible.
+    //
+    // The clamp stays, as a floor under internal callers that page from code —
+    // DashboardService and LeaveYearEndService both set MaxPageSize deliberately and
+    // never cross an HTTP boundary. What this adds is enough for that boundary to refuse
+    // a request it cannot honour, and to name the figure that was asked for when it does.
+    public int RequestedPageSize => _requestedPageSize;
+
+    public bool ExceedsPageSizeCap => _requestedPageSize > MaxPageSize;
 
     public int Skip => (Page - 1) * PageSize;
 }

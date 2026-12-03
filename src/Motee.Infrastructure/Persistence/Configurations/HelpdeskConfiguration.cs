@@ -68,3 +68,25 @@ internal sealed class TicketMessageConfiguration : IEntityTypeConfiguration<Tick
             .HasDatabaseName("ix_ticket_messages_ticket_created_at");
     }
 }
+
+internal sealed class HelpdeskFaqConfiguration : IEntityTypeConfiguration<HelpdeskFaq>
+{
+    public void Configure(EntityTypeBuilder<HelpdeskFaq> builder)
+    {
+        builder.ToTable("helpdesk_faqs");
+
+        builder.HasKey(faq => faq.Id);
+
+        builder.Property(faq => faq.Category).HasConversion<string>().HasMaxLength(20);
+
+        builder.Property(faq => faq.Question)
+            .HasMaxLength(HelpdeskFaqs.LongestQuestion)
+            .IsRequired();
+
+        builder.Property(faq => faq.Answer).IsRequired();
+
+        builder
+            .HasIndex(faq => new { faq.TenantId, faq.Category, faq.Sequence })
+            .HasDatabaseName("ix_helpdesk_faqs_category_sequence");
+    }
+}

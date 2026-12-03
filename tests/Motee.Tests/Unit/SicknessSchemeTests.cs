@@ -549,6 +549,227 @@ public class SicknessSchemeTests
         Assert.False(SicknessSchemes.LinksTo(scheme, On("2026-04-10"), On("2026-06-06")));
     }
 
+    // ── what absences consume ───────────────────────────────────────────────
+
+    private static readonly HashSet<DayOfWeek> MondayToFriday =
+    [
+        DayOfWeek.Monday,
+        DayOfWeek.Tuesday,
+        DayOfWeek.Wednesday,
+        DayOfWeek.Thursday,
+        DayOfWeek.Friday,
+    ];
+
+    private static SicknessRecord Absence(
+        string startDate,
+        string? endDate,
+        DayPortion startPortion = DayPortion.Full,
+        DayPortion endPortion = DayPortion.Full) => new()
+        {
+            Id = Guid.NewGuid(),
+            StartDate = On(startDate),
+            EndDate = endDate is null ? null : On(endDate),
+            StartPortion = startPortion,
+            EndPortion = endPortion,
+            ApprovalStatus = SicknessApprovalStatus.Approved,
+            AbsenceState = AbsenceState.Returned,
+        };
+
+    private static SicknessUsage Consume(
+        SicknessScheme scheme,
+        SicknessSchemeEmployee employee,
+        IEnumerable<SicknessRecord> records,
+        string windowStart = "2026-01-01",
+        string windowEnd = "2026-12-31",
+        string asOf = "2026-12-31",
+        IReadOnlySet<DateOnly>? holidays = null) =>
+        SicknessSchemes.Consume(
+            scheme,
+            SicknessSchemes.StepsFor(scheme, employee, On(asOf)),
+            employee,
+            records,
+            On(windowStart),
+            On(windowEnd),
+            On(asOf),
+            MondayToFriday,
+            holidays ?? new HashSet<DateOnly>());
+
+    // A working week off: five days, and the weekend is not charged.
+    [Fact]
+    public void AWeekOffConsumesTheWorkingDaysOnly()
+    {
+        // Monday 1 June 2026 to Sunday 7 June: five working days.
+        SicknessUsage usage = Consume(
+            Enhanced(), Employee(), [Absence("2026-06-01", "2026-06-07")]);
+
+        Assert.Equal(5m, usage.Used);
+        Assert.Equal(5m, usage.PerStep[0]);
+        Assert.Equal(0m, usage.PerStep[1]);
+    }
+
+    // Half days count half. Charging a full day for a morning off is the kind of error
+    // that only shows up when somebody adds their own absences back up.
+    [Fact]
+    public void AHalfDayConsumesHalf()
+    {
+        SicknessUsage usage = Consume(
+            Enhanced(),
+            Employee(),
+            [Absence("2026-06-01", "2026-06-01", startPortion: DayPortion.Am)]);
+
+        Assert.Equal(0.5m, usage.Used);
+    }
+
+    // Spilling past the first step: 22 full-pay days then the rest at half.
+    [Fact]
+    public void AbsenceSpillsFromTheFirstStepIntoTheSecond()
+    {
+        // Six working weeks, which is thirty working days against a 22-day first step.
+        SicknessUsage usage = Consume(
+            Enhanced(), Employee(), [Absence("2026-06-01", "2026-07-12")]);
+
+        Assert.Equal(30m, usage.Used);
+        Assert.Equal(22m, usage.PerStep[0]);
+        Assert.Equal(8m, usage.PerStep[1]);
+    }
+
+    // Past the last step, nothing more is consumed: those days are unpaid for want of
+    // entitlement, and counting them would push "used" above what was ever granted.
+    [Fact]
+    public void DaysBeyondTheLastStepConsumeNothing()
+    {
+        SicknessScheme scheme = Enhanced();
+        scheme.Steps =
+        [
+            new SicknessSchemeStep { Label = "Sick at full pay", Amount = 3, PayPercent = 100 },
+        ];
+
+        SicknessUsage usage = Consume(
+            scheme, Employee(), [Absence("2026-06-01", "2026-06-12")]);
+
+        Assert.Equal(3m, usage.Used);
+        Assert.Equal(3m, usage.PerStep[0]);
+    }
+
+    // A waiting day consumes nothing. It is unpaid by design, so charging it would take
+    // a day of entitlement the scheme deliberately withheld.
+    [Fact]
+    public void WaitingDaysConsumeNothing()
+    {
+        SicknessScheme scheme = Enhanced();
+        scheme.WaitingDays = 3;
+
+        SicknessUsage usage = Consume(
+            scheme, Employee(), [Absence("2026-06-01", "2026-06-05")]);
+
+        Assert.Equal(2m, usage.Used);
+    }
+
+    // And they start again on each new spell, which is what makes them a deterrent to
+    // repeated short absences rather than a one-off charge.
+    [Fact]
+    public void WaitingDaysStartAgainOnEachSpell()
+    {
+        SicknessScheme scheme = Enhanced();
+        scheme.WaitingDays = 2;
+
+        SicknessUsage usage = Consume(
+            scheme,
+            Employee(),
+            [
+                Absence("2026-06-01", "2026-06-05"),
+                Absence("2026-07-06", "2026-07-10"),
+            ]);
+
+        // Five working days each, less two waiting days each.
+        Assert.Equal(6m, usage.Used);
+    }
+
+    // Absences outside the window do not count against it. A rolling scheme asked about
+    // June should not be charged for last year's flu.
+    [Fact]
+    public void AbsencesOutsideTheWindowAreNotCounted()
+    {
+        SicknessUsage usage = Consume(
+            Enhanced(),
+            Employee(),
+            [
+                Absence("2025-06-02", "2025-06-06"),
+                Absence("2026-06-01", "2026-06-05"),
+            ]);
+
+        Assert.Equal(5m, usage.Used);
+    }
+
+    // A bank holiday inside a spell is not a sick day where the holiday takes
+    // precedence — somebody should not spend sick entitlement on a day the office was
+    // shut.
+    [Fact]
+    public void APublicHolidayInsideASpellConsumesNothing()
+    {
+        HashSet<DateOnly> holidays = [On("2026-06-03")];
+
+        SicknessUsage usage = Consume(
+            Enhanced(),
+            Employee(),
+            [Absence("2026-06-01", "2026-06-05")],
+            holidays: holidays);
+
+        Assert.Equal(4m, usage.Used);
+    }
+
+    // And where the scheme says to ignore holidays, the day counts like any other. The
+    // setting has to actually change the figure, or it is a switch that does nothing.
+    [Fact]
+    public void APublicHolidayCountsWhereTheSchemeIgnoresThem()
+    {
+        SicknessScheme scheme = Enhanced();
+        scheme.PublicHolidays = PublicHolidayDuringSickness.Ignore;
+
+        HashSet<DateOnly> holidays = [On("2026-06-03")];
+
+        SicknessUsage usage = Consume(
+            scheme,
+            Employee(),
+            [Absence("2026-06-01", "2026-06-05")],
+            holidays: holidays);
+
+        Assert.Equal(5m, usage.Used);
+    }
+
+    // An ongoing absence runs to the day asked about rather than forever.
+    [Fact]
+    public void AnOngoingAbsenceIsCountedUpToTheDayAsked()
+    {
+        SicknessUsage usage = Consume(
+            Enhanced(),
+            Employee(),
+            [Absence("2026-06-01", null)],
+            asOf: "2026-06-03",
+            windowEnd: "2026-06-03");
+
+        Assert.Equal(3m, usage.Used);
+    }
+
+    // A part-timer's steps are smaller, so the same absence exhausts them sooner. The
+    // consumption has to read the pro-rated steps rather than the scheme's own.
+    [Fact]
+    public void ConsumptionUsesTheProRatedSteps()
+    {
+        SicknessScheme scheme = Enhanced();
+        scheme.Steps =
+        [
+            new SicknessSchemeStep { Label = "Sick at full pay", Amount = 10, PayPercent = 100 },
+        ];
+
+        // Three days a week: ten days becomes six. Twelve working days of absence can
+        // therefore only consume six.
+        SicknessUsage usage = Consume(
+            scheme, Employee(daysPerWeek: 3), [Absence("2026-06-01", "2026-06-16")]);
+
+        Assert.Equal(6m, usage.Used);
+    }
+
     // ── enrolment ───────────────────────────────────────────────────────────
 
     [Fact]

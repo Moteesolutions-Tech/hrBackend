@@ -17,7 +17,13 @@ public interface ILearningService
 
     Task<CourseDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
-    Task<LearningSummaryDto> SummaryAsync(CancellationToken cancellationToken = default);
+    // The enrolment figures cover the people the viewer reaches; the catalogue counts
+    // cover the whole catalogue, because how many courses exist is not a fact about
+    // anybody. The viewer is required rather than optional for the reason the dashboard
+    // panels needed scoping at all: a default of Everything is the omission.
+    Task<LearningSummaryDto> SummaryAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Where the company is on the training it has made compulsory.
     Task<MandatoryTally> ComplianceAsync(CancellationToken cancellationToken = default);

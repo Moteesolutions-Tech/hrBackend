@@ -34,6 +34,28 @@ public interface ICompanyService
     // notice would be a second notice, and the screen would show whichever it
     // happened to read.
     Task<PinnedNoticeDto?> PinnedNoticeAsync(CancellationToken cancellationToken = default);
+
+    // Setting or clearing the notice, through the announcement it already is.
+    //
+    // The notice could be read and not changed, so the screen held its text in
+    // component state and nothing survived a refresh. This writes the pinned
+    // announcement rather than storing a notice of its own — for the same reason the
+    // read does not: two places to keep one notice is two notices, and the screen shows
+    // whichever it happens to read.
+    //
+    // An empty body clears it, which unpins the announcement rather than deleting it.
+    // The company said this once and the fact that they did is worth keeping.
+    Task<CompanyResult<PinnedNoticeDto?>> SavePinnedNoticeAsync(
+        PinnedNoticeRequest request,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record PinnedNoticeRequest
+{
+    public string? Title { get; init; }
+
+    // Empty clears the notice.
+    public string? Body { get; init; }
 }
 
 // Registration and tax verification. Separate because its two halves are

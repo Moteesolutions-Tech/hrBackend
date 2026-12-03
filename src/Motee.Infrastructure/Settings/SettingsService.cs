@@ -269,7 +269,63 @@ internal sealed class SettingsService(
             TrialEndsAt = tenant.TrialEndsAt,
             BillingEmail = tenant.BillingEmail,
             UsedSeats = seats,
+
+            // Counted rather than asserted. This was a hard-coded false with a comment
+            // saying there was no invoice table; there is one now, so the screen starts
+            // showing history the day something writes a row.
+            InvoicesAvailable = await dbContext.SubscriptionInvoices
+                .AnyAsync(cancellationToken),
         };
+    }
+
+    public async Task<IReadOnlyList<SubscriptionInvoiceDto>> InvoicesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+
+        List<SubscriptionInvoice> invoices = await dbContext.SubscriptionInvoices
+            .AsNoTracking()
+
+            // Drafts are ours, not the customer's: an invoice we have not issued is one
+            // they have never seen, and showing it invites a question about a charge
+            // that does not exist yet.
+            .Where(invoice => invoice.Status != InvoiceStatus.Draft)
+            .OrderByDescending(invoice => invoice.IssuedOn)
+            .ThenByDescending(invoice => invoice.Number)
+            .ToListAsync(cancellationToken);
+
+        return
+        [
+            .. invoices.Select(invoice => new SubscriptionInvoiceDto
+            {
+                Id = invoice.Id,
+                Number = invoice.Number,
+                PeriodStart = invoice.PeriodStart,
+                PeriodEnd = invoice.PeriodEnd,
+                IssuedOn = invoice.IssuedOn,
+                DueOn = invoice.DueOn,
+                AmountMinor = invoice.AmountMinor,
+                TaxMinor = invoice.TaxMinor,
+                TotalMinor = SubscriptionInvoices.TotalMinor(invoice),
+                Currency = invoice.Currency,
+                Status = invoice.Status,
+                PaidOn = invoice.PaidOn,
+                IsOverdue = SubscriptionInvoices.IsOverdue(invoice, today),
+                HasDocument = SubscriptionInvoices.HasDocument(invoice),
+            }),
+        ];
+    }
+
+    public async Task<Guid?> InvoiceDocumentAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        SubscriptionInvoice? invoice = await dbContext.SubscriptionInvoices
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                row => row.Id == id && row.Status != InvoiceStatus.Draft, cancellationToken);
+
+        return invoice?.DocumentFileId;
     }
 
     // ── shared ─────────────────────────────────────────────────────────────

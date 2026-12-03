@@ -97,6 +97,9 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Attendance.IAttendanceService, Attendance.AttendanceService>();
         services.AddScoped<
+            Application.Attendance.IAttendancePolicyService,
+            Attendance.AttendancePolicyService>();
+        services.AddScoped<
             Application.Attendance.ITimesheetService, Attendance.TimesheetService>();
         services.AddScoped<
             Application.Attendance.IAttendanceCorrectionService,
@@ -128,6 +131,9 @@ public static class DependencyInjection
             Application.Calendar.ICalendarService, Calendar.CalendarService>();
         services.AddScoped<
             Application.Sickness.ISicknessService, Sickness.SicknessService>();
+        services.AddScoped<Sickness.SicknessEntitlementReader>();
+        services.AddScoped<
+            Application.Sickness.ISicknessSchemeService, Sickness.SicknessSchemeService>();
         services.AddScoped<
             Application.Headcount.IHeadcountService, Headcount.HeadcountService>();
         services.AddScoped<
@@ -236,12 +242,19 @@ public static class DependencyInjection
         // and matches on subject type, so a module joins by adding a registration here
         // and nothing in the engine changes.
         services.AddScoped<Application.Approvals.IApprovalObserver, Leave.LeaveApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Sickness.SicknessApprovalObserver>();
         services.AddScoped<Application.Platform.IPlatformService, Platform.PlatformService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
         services.AddScoped<IAssetService, AssetService>();
         services.AddScoped<AvatarLinker>();
         services.AddScoped<IEmployeeService, EmployeeService>();
         services.AddScoped<IChangeRequestService, Employees.ChangeRequestService>();
+        services.AddScoped<
+            IEmployeeProfileRecordService, Employees.EmployeeProfileRecordService>();
+        services.AddScoped<Application.Skills.ISkillService, Skills.SkillService>();
+        services.AddScoped<
+            Application.Recruitment.IInternalJobService, Recruitment.InternalJobService>();
         // The one copy of "which employees does this scope reach", used by every
         // register that narrows.
         services.AddScoped<Authorization.EmployeeReach>();

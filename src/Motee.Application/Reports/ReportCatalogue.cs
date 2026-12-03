@@ -53,12 +53,19 @@ public sealed record ReportColumn
     //
     // Pay is why this exists. The reports screen declares an "Annual Salary" column on
     // a report gated by organization.employees, which as specified means anybody who
-    // can open the staff list can read everyone's pay. Salary is recorded on the
-    // contract, so the permission that governs reading it is operations.contracts.
+    // can open the staff list can read everyone's pay. The permission that governs it
+    // is employee.pay, which exists for this and nothing else.
     //
-    // The column is dropped and the rows are kept. A manager without contract access
-    // should still get their team's roster — refusing the whole report would be worse,
-    // and returning the column blank would read as "everybody earns nothing".
+    // Not operations.contracts, which is where this started. Salary is recorded on the
+    // contract, so the contracts permission looked like the right one — but that is the
+    // permission for managing employment paperwork, held organisation-wide by every HR
+    // Manager. Filing somebody's contract is not the same standing as reading the whole
+    // company's salaries, and while the two were one key the pay-gap report was open to
+    // anybody who could do the first.
+    //
+    // The column is dropped and the rows are kept. A manager without pay access should
+    // still get their team's roster — refusing the whole report would be worse, and
+    // returning the column blank would read as "everybody earns nothing".
     public string? RequiresModule { get; init; }
 }
 
@@ -135,10 +142,11 @@ public static class ReportCatalogue
                 Date("startDate", "Start Date", filterable: true),
                 Text("status", "Status", filterable: true),
 
-                // Recorded on the contract, so gated on reading contracts. Not
-                // filterable even for those who can see it: a filterable hidden column
-                // leaks by halves, and one that is visible has no need of it here.
-                Money("salary", "Annual Salary", "operations.contracts"),
+                // Behind its own permission rather than the contracts one it is recorded
+                // under. Not filterable even for those who can see it: a filterable
+                // hidden column leaks by halves, and one that is visible has no need of
+                // it here.
+                Money("salary", "Annual Salary", "employee.pay"),
             ],
         },
 
@@ -451,8 +459,9 @@ public static class ReportCatalogue
         [.. dataset.Columns.Where(column => CanSee(column, held, isOwner))];
 
     // Same bar as CanRead, for the same reason: the self-service floor grants every
-    // signed-in employee View at Self scope on several modules, operations.contracts
-    // among them. Seeing your own contract is not permission to read the team's pay.
+    // signed-in employee View at Self scope on several modules. A scope that reaches
+    // only yourself is self-service, not reporting — so a gated column needs a grant
+    // wider than Self rather than merely a grant.
     private static bool CanSee(ReportColumn column, AccessLevelPermissions? held, bool isOwner) =>
         column.RequiresModule is not string module
         || isOwner

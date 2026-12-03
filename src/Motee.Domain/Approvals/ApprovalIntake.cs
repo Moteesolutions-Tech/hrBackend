@@ -64,6 +64,7 @@ public static class ApprovalIntake
         ApprovalDocumentTypes.LoanRequest,
         ApprovalDocumentTypes.Onboarding,
         ApprovalDocumentTypes.WorkforceRequest,
+        ApprovalDocumentTypes.SicknessAbsence,
     ];
 
     public static bool IsModuleDriven(string? documentType) =>

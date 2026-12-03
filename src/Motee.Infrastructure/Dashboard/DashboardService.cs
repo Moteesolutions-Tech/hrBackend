@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Attendance;
+using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Dashboard;
 using Motee.Application.Leave;
@@ -39,15 +40,35 @@ namespace Motee.Infrastructure.Dashboard;
 // read off the rows, because the status is derived. Counting "late" here would
 // mean a second definition of late, and the two would part company the first
 // time a grace period changed.
+//
+// How much of the company each panel counts is resolved here, per panel, against
+// that panel's own module — the way ReportService does it, and for the same
+// reason. The scope cannot come from the endpoint: a controller's GrantedScope()
+// returns what the permission handler resolved for the module named on that
+// endpoint, and three of these panels span several modules. Every panel used to
+// count the whole company, so a department-scoped HR user's front page showed
+// them the company's headcount, gender split and absences, plus named lists of
+// people outside their department with things wrong on their records.
 internal sealed class DashboardService(
     MoteeDbContext dbContext,
     IAttendanceService attendance,
     ILeaveBalanceService leaveBalances,
     ITaskService taskList,
+    IUserPermissions permissions,
+    IRequestContext requestContext,
+    Authorization.EmployeeReach reach,
     ICurrentEmployee currentEmployee,
     ICurrentTenant currentTenant,
     TimeProvider timeProvider) : IDashboardService
 {
+    // The modules each panel aggregates, named here rather than inline so a panel
+    // and its gate cannot disagree: these are the same keys the controller's
+    // [RequiresPermission] attributes carry.
+    private const string EmployeesModule = "organization.employees";
+
+    private const string AttendanceModule = "time-payroll.attendance";
+
+    private const string LeaveModule = "time-payroll.leave";
     // The seeded annual type's code. Sick leave is reported rather than booked,
     // so nobody is at risk of failing to use it.
     private const string AnnualLeaveCode = "annual";
@@ -120,12 +141,39 @@ internal sealed class DashboardService(
         DateOnly? DateOfLeaving,
         DateOnly? DateOfBirth);
 
+    // How much of the company this caller may be counted figures about, for one
+    // panel's module.
+    //
+    // The owner reaches everything. Everybody else gets the scope their access
+    // levels resolve to for that module — and nothing, rather than everything,
+    // when there is no signed-in user to resolve it from. A background call with
+    // no request behind it has no business reading a dashboard.
+    private async Task<Viewer> ViewerForAsync(
+        string module,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(requestContext.UserId, out Guid userId))
+        {
+            return Viewer.Of(DataScope.Nothing, null);
+        }
+
+        ResolvedPermissions resolved = await permissions.ForAsync(userId, cancellationToken);
+
+        DataScope scope = resolved.IsOwner
+            ? new DataScope { Kind = DataScopeKind.All }
+            : AccessDecision.Resolve(resolved.Permissions, module, PermissionAction.View);
+
+        return Viewer.Of(scope, await currentEmployee.IdAsync(cancellationToken));
+    }
+
     public async Task<PeopleDashboardDto> PeopleAsync(
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
 
-        List<Head> everybody = await HeadsAsync(cancellationToken);
+        Viewer viewer = await ViewerForAsync(EmployeesModule, cancellationToken);
+
+        List<Head> everybody = await HeadsAsync(viewer, cancellationToken);
 
         List<Head> inPost = [.. everybody.Where(head => InPost.Contains(head.Status))];
 
@@ -173,11 +221,16 @@ internal sealed class DashboardService(
         DateOnly today = await TodayAsync(cancellationToken);
         DateOnly from = today.AddDays(-(DailySeriesDays - 1));
 
+        // Resolved against the attendance module rather than the employee one. A
+        // viewer's reach can differ per module, and the panel's own gate is
+        // time-payroll.attendance.
+        Viewer viewer = await ViewerForAsync(AttendanceModule, cancellationToken);
+
         IReadOnlyList<AttendanceDayDto> day = await attendance.CompanyDayAsync(
-            today, cancellationToken);
+            viewer, today, cancellationToken);
 
         IReadOnlyList<AttendanceDayDto> range = await attendance.CompanyBetweenAsync(
-            from, today, cancellationToken);
+            viewer, from, today, cancellationToken);
 
         return new AttendanceDashboardDto
         {
@@ -206,10 +259,24 @@ internal sealed class DashboardService(
 
     // ── people ──────────────────────────────────────────────────────────────
 
-    private async Task<List<Head>> HeadsAsync(CancellationToken cancellationToken) =>
-        await dbContext.Employees
+    // The one read behind every figure on the people panel, so narrowing it narrows
+    // the headcount, the birthdays, the department and gender splits, the trend and
+    // the turnover rate together — rather than six places to remember.
+    private async Task<List<Head>> HeadsAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        IQueryable<Employee> people = dbContext.Employees
             .AsNoTracking()
-            .Where(employee => employee.Status != EmployeeStatus.Deleted)
+            .Where(employee => employee.Status != EmployeeStatus.Deleted);
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            people = people.Where(employee => reachable.Contains(employee.Id));
+        }
+
+        return await people
             .Select(employee => new Head(
                 employee.Id,
                 employee.FirstName + " " + employee.LastName,
@@ -222,6 +289,7 @@ internal sealed class DashboardService(
                 employee.DateOfLeaving,
                 employee.DateOfBirth))
             .ToListAsync(cancellationToken);
+    }
 
     private static bool InMonth(DateOnly? date, DateOnly today) =>
         date is DateOnly value && value.Year == today.Year && value.Month == today.Month;
@@ -533,17 +601,30 @@ internal sealed class DashboardService(
     {
         DateOnly from = today.AddMonths(-TrendMonths);
 
+        // The leave module, not attendance, although these tiles sit on the
+        // attendance panel. The figures are leave data and the reach that governs
+        // them is leave's — somebody who may read the attendance register is not
+        // thereby entitled to the leave one.
+        Viewer viewer = await ViewerForAsync(LeaveModule, cancellationToken);
+
         Dictionary<Guid, string?> codes = await dbContext.LeaveTypes
             .AsNoTracking()
             .ToDictionaryAsync(type => type.Id, type => type.Code, cancellationToken);
 
-        List<LeaveRequest> requests = await dbContext.LeaveRequests
+        IQueryable<LeaveRequest> source = dbContext.LeaveRequests
             .AsNoTracking()
             .Where(request => request.StartDate >= from
                 && request.StartDate <= today
                 && (request.Status == LeaveRequestStatus.Approved
-                    || request.Status == LeaveRequestStatus.Pending))
-            .ToListAsync(cancellationToken);
+                    || request.Status == LeaveRequestStatus.Pending));
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            source = source.Where(request => reachable.Contains(request.EmployeeId));
+        }
+
+        List<LeaveRequest> requests = await source.ToListAsync(cancellationToken);
 
         return new LeaveBreakdownDto
         {
@@ -590,6 +671,17 @@ internal sealed class DashboardService(
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
+
+        // The four stages about people — pre-employment, onboarding, in post and
+        // offboarding — are narrowed to the employee reach this panel is gated on.
+        //
+        // The four before them are not, and that is a decision rather than an
+        // omission: a requisition count and a candidate count are figures about
+        // vacancies and applicants, which employee reach does not describe. They
+        // have their own departments and their own modules, and narrowing them on
+        // that axis is a separate piece of work. Nothing here carries a name, so
+        // what remains company-wide is a number and never a person.
+        Viewer viewer = await ViewerForAsync(EmployeesModule, cancellationToken);
 
         // Counted in the database, one query per stage, rather than loading five
         // modules' rows to length them here. Each is a COUNT over an indexed
@@ -665,8 +757,21 @@ internal sealed class DashboardService(
         // includes staff imported into a new tenant who have worked there for
         // years. Counting the stage alone would tell a company that migrated
         // 200 people it has 200 in pre-employment.
-        int preBoarding = await dbContext.OnboardingRecords
-            .AsNoTracking()
+        // Three lines each rather than one generic narrower, which is what
+        // EmployeeReach's own note asks for: the branch has to be in C# because a
+        // conditional over a captured IQueryable does not translate, and EF would
+        // either throw or quietly evaluate it client-side.
+        IQueryable<OnboardingRecord> joiners = dbContext.OnboardingRecords.AsNoTracking();
+        IQueryable<Employee> staff = dbContext.Employees.AsNoTracking();
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            joiners = joiners.Where(record => reachable.Contains(record.EmployeeId));
+            staff = staff.Where(employee => reachable.Contains(employee.Id));
+        }
+
+        int preBoarding = await joiners
             .CountAsync(
                 record => record.Stage == OnboardingStage.PreBoarding
                     && dbContext.Employees.Any(employee =>
@@ -676,22 +781,27 @@ internal sealed class DashboardService(
 
         // Underway but not finished. Pre-boarding has not started and is
         // counted by the stage before; completed is no longer onboarding.
-        int onboarding = await dbContext.OnboardingRecords
-            .AsNoTracking()
+        int onboarding = await joiners
             .CountAsync(
                 record => record.Stage != OnboardingStage.PreBoarding
                     && record.Stage != OnboardingStage.Completed,
                 cancellationToken);
 
-        int inPost = await dbContext.Employees
-            .AsNoTracking()
+        int inPost = await staff
             .CountAsync(employee => InPost.Contains(employee.Status), cancellationToken);
 
         // Through OffboardingLifecycle.IsOpen, the same rule the offboarding
         // board uses. Evaluated in memory because it is a domain method and not
         // translatable; a tenant has a handful of leavers in flight at once.
-        List<OffboardingStatus> leaving = await dbContext.OffboardingRecords
-            .AsNoTracking()
+        IQueryable<OffboardingRecord> leavers = dbContext.OffboardingRecords.AsNoTracking();
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            leavers = leavers.Where(record => reachable.Contains(record.EmployeeId));
+        }
+
+        List<OffboardingStatus> leaving = await leavers
             .Select(record => record.Status)
             .ToListAsync(cancellationToken);
 
@@ -726,8 +836,30 @@ internal sealed class DashboardService(
     {
         DateOnly today = await TodayAsync(cancellationToken);
 
-        Dictionary<Guid, string> who = await dbContext.Employees
-            .AsNoTracking()
+        Viewer viewer = await ViewerForAsync(EmployeesModule, cancellationToken);
+
+        // Materialised rather than composed as a subquery, which is the one place in
+        // this codebase that is the right trade: every category is filtered against it
+        // in memory, because the rows are assembled from eleven sources and several
+        // need a domain rule applied before they are rows at all.
+        //
+        // Null means the viewer reaches everyone, kept distinct from an empty set —
+        // which means they reach nobody and must see nothing.
+        HashSet<Guid>? reachable = viewer.ReachesEveryone
+            ? null
+            : [.. await reach.IdsOf(viewer).ToListAsync(cancellationToken)];
+
+        // Narrowed too, so a name cannot arrive through a dictionary lookup even if a
+        // row were to slip past the filter below. Belt and braces on purpose: this is
+        // the widest surface in the product.
+        IQueryable<Employee> named = dbContext.Employees.AsNoTracking();
+
+        if (reachable is not null)
+        {
+            named = named.Where(employee => reachable.Contains(employee.Id));
+        }
+
+        Dictionary<Guid, string> who = await named
             .ToDictionaryAsync(
                 employee => employee.Id,
                 employee => employee.FirstName + " " + employee.LastName,
@@ -735,8 +867,11 @@ internal sealed class DashboardService(
 
         List<HrActionCategoryDto> categories =
         [
-            Category("right_to_work", await ExpiringDocumentsAsync(today, cancellationToken)),
-            Category("compliance", await IncompleteRecordsAsync(cancellationToken)),
+            Category(
+                "right_to_work",
+                await ExpiringDocumentsAsync(today, reachable, cancellationToken),
+                reachable),
+            Category("compliance", await IncompleteRecordsAsync(cancellationToken), reachable),
 
             // Deliberately empty, and present rather than absent so the screen
             // draws the category and says nothing is outstanding. There is no
@@ -744,16 +879,25 @@ internal sealed class DashboardService(
             // details — so every row the demo bundle shows here is a row
             // nothing could ever compute. An empty category is honest; one
             // filled with invented figures is not.
-            Category("payroll", []),
+            Category("payroll", [], reachable),
 
-            Category("recruitment", await StaleVacanciesAsync(today, cancellationToken)),
-            Category("relations", await OpenCasesAsync(today, who, cancellationToken)),
-            Category("performance", await OverdueReviewsAsync(today, who, cancellationToken)),
-            Category("leave", await LeaveAndAttendanceAsync(today, who, cancellationToken)),
-            Category("learning", await LearningAsync(today, who, cancellationToken)),
-            Category("assets", await AssetsWithLeaversAsync(who, cancellationToken)),
-            Category("management", await StuckApprovalsAsync(cancellationToken)),
-            Category("executive", await RiskAsync(today, who, cancellationToken)),
+            // Vacancies and stuck approvals name no person — a position title and a
+            // document type — so employee reach does not describe them and they stay
+            // whole. Everything else here is about somebody.
+            Category("recruitment", await StaleVacanciesAsync(today, cancellationToken), reachable),
+            Category("relations", await OpenCasesAsync(today, who, cancellationToken), reachable),
+            Category(
+                "performance",
+                await OverdueReviewsAsync(today, who, cancellationToken),
+                reachable),
+            Category(
+                "leave",
+                await LeaveAndAttendanceAsync(today, who, cancellationToken),
+                reachable),
+            Category("learning", await LearningAsync(today, who, cancellationToken), reachable),
+            Category("assets", await AssetsWithLeaversAsync(who, cancellationToken), reachable),
+            Category("management", await StuckApprovalsAsync(cancellationToken), reachable),
+            Category("executive", await RiskAsync(today, who, cancellationToken), reachable),
         ];
 
         List<HrActionDto> everything = [.. categories.SelectMany(category => category.Actions)];
@@ -772,16 +916,37 @@ internal sealed class DashboardService(
     // Capped, with the true count beside it. A company with four hundred
     // incomplete records needs to know that; it does not need four hundred rows
     // in a dashboard payload, and the category links out to the full screen.
-    private static HrActionCategoryDto Category(string key, IReadOnlyList<HrActionDto> actions) =>
-        new()
+    //
+    // Narrowing happens here rather than at each of the eleven call sites, keyed on
+    // the EmployeeId every row about a person already carries. One rule in one place:
+    // doing it per query would be eleven chances to spell it differently, and the one
+    // that drifts leaks a name while the screen still looks right.
+    //
+    // The count is taken after the filter, not before. A category that said "14
+    // outstanding" and listed three would be telling a department-scoped viewer how
+    // many rows exist outside their reach.
+    private static HrActionCategoryDto Category(
+        string key,
+        IReadOnlyList<HrActionDto> actions,
+        IReadOnlySet<Guid>? reachable)
+    {
+        // Null is "reaches everyone", which is not the same as an empty set — that
+        // means they reach nobody and every row about a person goes.
+        IReadOnlyList<HrActionDto> mine = reachable is null
+            ? actions
+            : [.. actions.Where(action =>
+                action.EmployeeId is not Guid subject || reachable.Contains(subject))];
+
+        return new HrActionCategoryDto
         {
             Key = key,
-            Count = actions.Count,
-            Actions = [.. actions
+            Count = mine.Count,
+            Actions = [.. mine
                 .OrderBy(action => action.Severity)
                 .ThenBy(action => action.DueInDays ?? int.MaxValue)
                 .Take(ActionsPerCategory)],
         };
+    }
 
     private static HrActionSeverity ByDate(int days) => days switch
     {
@@ -791,16 +956,37 @@ internal sealed class DashboardService(
     };
 
     // Documents with an expiry: right to work, visas, share codes, DBS.
+    //
+    // The only category here whose rows carry no EmployeeId, so Category's filter
+    // cannot narrow them and this has to do it itself. An HrDocument has no owner
+    // field — UploadedByEmployeeId is who filed it, not whose it is — so the person
+    // is the owner of the folder it sits in.
+    //
+    // A document in a company folder has no owner and stays: an expiring policy or
+    // insurance certificate is not about anybody, and dropping it would hide the
+    // compliance item this category exists for. One in somebody's personal drawer is
+    // about them, and its name usually says so — which is why this cannot be left.
     private async Task<IReadOnlyList<HrActionDto>> ExpiringDocumentsAsync(
         DateOnly today,
+        IReadOnlySet<Guid>? reachable,
         CancellationToken cancellationToken)
     {
-        List<Expiring> rows = await dbContext.HrDocuments
+        IQueryable<HrDocument> source = dbContext.HrDocuments
             .AsNoTracking()
             .Where(document => document.ExpiryDate != null
                 && !document.IsArchived
                 && document.TrashedAt == null
-                && document.ExpiryDate <= today.AddDays(SoonDays))
+                && document.ExpiryDate <= today.AddDays(SoonDays));
+
+        if (reachable is not null)
+        {
+            source = source.Where(document => !dbContext.DocumentFolders.Any(folder =>
+                folder.Id == document.FolderId
+                && folder.OwnerEmployeeId != null
+                && !reachable.Contains(folder.OwnerEmployeeId.Value)));
+        }
+
+        List<Expiring> rows = await source
             .Select(document => new Expiring(
                 document.Id, document.Name, document.ExpiryDate!.Value))
             .ToListAsync(cancellationToken);
@@ -1432,14 +1618,11 @@ internal sealed class DashboardService(
                 PageSize = PagedQuery.MaxPageSize,
             },
 
-            // Unnarrowed, and that is a known gap rather than a decision: the
-            // dashboards do not resolve a data scope at all yet, so a
-            // department-scoped HR user's untaken-leave panel still counts the whole
-            // company. Scoping them means resolving a scope per panel against each
-            // panel's own module, the way ReportService does, which is its own piece
-            // of work. Written out here so it is visible rather than implied by a
-            // missing argument.
-            Viewer.Everything,
+            // Narrowed to the leave module's own reach. This is the panel where that
+            // matters most: every row is a named person, their department and how many
+            // days they are carrying, so an unnarrowed read here was the employee list
+            // arriving by another route rather than a count somebody should not have.
+            await ViewerForAsync(LeaveModule, cancellationToken),
             cancellationToken);
 
         List<UntakenLeaveRowDto> atRisk =

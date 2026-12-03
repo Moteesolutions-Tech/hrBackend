@@ -178,11 +178,17 @@ internal sealed class ReportRowProviders(
             })),
             page,
 
-            // Applied here because the service has no work-mode filter. Safe at this
-            // point: the scope and the other filters have already narrowed the set.
-            workMode is null
-                ? null
-                : employee => employee["workMode"] == workMode.Value.ToString());
+            // Applied here because the employee service has no filter for any of these.
+            // Safe at this point and only at this point: the read above is unpaged, so
+            // Page narrows before it slices. Filtering after a paged read would give
+            // short pages under a total that counted the rows it had just dropped.
+            //
+            // Grade and gender were declared filterable in the catalogue and read by
+            // nobody, so a report filtered by either came back as the whole roster.
+            Narrow(
+                ("workMode", workMode?.ToString()),
+                ("grade", Filter(filters, "grade")),
+                ("gender", Filter(filters, "gender"))));
     }
 
     // The fields the roster report needs that the employee list DTO does not carry.
@@ -401,14 +407,11 @@ internal sealed class ReportRowProviders(
                 PageSize = page.PageSize,
             },
 
-            // The report's own scope, which this dataset was not passing before: the
-            // leave register took no viewer, so a department-scoped HR user running the
-            // Leave report got the whole company's absence and reasons with it.
+
             Viewer.Of(scope, viewerEmployeeId),
             cancellationToken);
 
-        // Already paged by the service, so the page is carried through rather than
-        // recomputed — re-paging a page would silently drop rows.
+
         return new PagedResult<IReadOnlyDictionary<string, string?>>
         {
             Items =
@@ -436,11 +439,7 @@ internal sealed class ReportRowProviders(
 
     // ── attendance ──────────────────────────────────────────────────────────
 
-    // One day at a time, which is what the attendance register is: AttendanceQuery
-    // takes a single date and the service defaults it to the tenant's today. The date
-    // column is filterable, so a report can ask for another day, but a range would need
-    // From/To on the module's own query rather than a second reader here — the point of
-    // reading through the module is that the report and the screen cannot disagree.
+
     private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> AttendanceAsync(
         ReportDataset dataset,
         DataScope scope,
@@ -540,6 +539,13 @@ internal sealed class ReportRowProviders(
             {
                 DepartmentId = departmentId,
                 Status = status,
+
+                // The review cycle, declared filterable in the catalogue and read by
+                // nobody until now — so a report narrowed to "H1 2026" came back as
+                // every review ever run. In the query rather than over the page,
+                // because this read is paged.
+                Period = Filter(filters, "cycle"),
+
                 Page = page.Page,
                 PageSize = page.PageSize,
             },
@@ -710,7 +716,10 @@ internal sealed class ReportRowProviders(
                 _ => null,
             })),
             page,
-            narrow: null);
+
+            // The joiner report declares grade as well, over the same unpaged roster
+            // read, and had the same omission. Two datasets, one each.
+            Narrow(("grade", Filter(filters, "grade"))));
     }
 
     // ── offboarding ─────────────────────────────────────────────────────────
@@ -742,12 +751,22 @@ internal sealed class ReportRowProviders(
 
         // Three states, so a tri-state parse rather than a bool: "Yes", "No", or no
         // filter at all.
-        bool? recommends = Filter(filters, "recommend")?.Trim().ToUpperInvariant() switch
+        string? asked = Filter(filters, "recommend");
+
+        bool? recommends = asked?.Trim().ToUpperInvariant() switch
         {
             "YES" or "TRUE" => true,
             "NO" or "FALSE" => false,
             _ => null,
         };
+
+        // A value sent and not understood gives no rows, like every other filter here.
+        // Without this, null meant both "nothing was asked" and "something was asked and
+        // could not be read", so "recommend = Perhaps" came back as the whole register.
+        if (asked is not null && recommends is null)
+        {
+            return Empty(page);
+        }
 
         PagedResult<OffboardingListItemDto> rows = await offboarding.ListAsync(
             new OffboardingQuery
@@ -926,6 +945,23 @@ internal sealed class ReportRowProviders(
                 ComplaintType = type,
                 Stage = stage,
                 Priority = priority,
+
+                // The case number, under both of the names the two reports give it: the
+                // ER register calls it caseNumber and the grievance report calls it id.
+                // Same column, same register — so both narrow, or one of them answers a
+                // question nobody asked. Neither was read before this.
+                //
+                // CaseQuery.Search matches the case number and the description, which is
+                // what somebody typing a case reference wants and is broader than a
+                // column filter implies. Narrower would mean a field of its own.
+                Search = Filter(filters, "caseNumber") ?? Filter(filters, "id"),
+
+                // Pushed into the query rather than applied to the page below.
+                // CaseQuery has carried this field all along; filtering the materialised
+                // page instead dropped rows under a total that still counted them, so
+                // "Outcome = Upheld" gave a short page claiming there were more.
+                Outcome = outcome,
+
                 Page = page.Page,
                 PageSize = page.PageSize,
             },
@@ -936,7 +972,6 @@ internal sealed class ReportRowProviders(
             Items =
             [
                 .. rows.Items
-                    .Where(row => outcome is null || row.Outcome == outcome)
                     .Select(row => Row(dataset, key => key switch
                     {
                         // The case number under both names: the ER report calls it
@@ -1059,6 +1094,38 @@ internal sealed class ReportRowProviders(
         }
 
         return row;
+    }
+
+    // Filters the module's own query cannot express, as a predicate over the built row.
+    //
+    // Only sound where the read above it was unpaged: Page applies this before it slices,
+    // so the page and the total agree. Over a paged read it would drop rows from a page
+    // under a count that still included them — which is how the ER register's outcome
+    // filter used to behave.
+    //
+    // Exact and case-insensitive, matching the filters the services apply in SQL. A
+    // contains would make "L5" match "L50", and these are grades and codes rather than
+    // names somebody half-remembers.
+    private static Func<IReadOnlyDictionary<string, string?>, bool>? Narrow(
+        params (string Key, string? Value)[] wanted)
+    {
+        (string Key, string Value)[] active =
+        [
+            .. wanted
+                .Where(pair => !string.IsNullOrWhiteSpace(pair.Value))
+                .Select(pair => (pair.Key, Value: pair.Value!.Trim())),
+        ];
+
+        if (active.Length == 0)
+        {
+            return null;
+        }
+
+        // A row with nothing recorded in the column does not match a filter asking for
+        // something, rather than matching everything — GetValueOrDefault gives null and
+        // null equals no value anybody asked for.
+        return row => active.All(pair => string.Equals(
+            row.GetValueOrDefault(pair.Key), pair.Value, StringComparison.OrdinalIgnoreCase));
     }
 
     private static string? Filter(IReadOnlyDictionary<string, string?>? filters, string key)

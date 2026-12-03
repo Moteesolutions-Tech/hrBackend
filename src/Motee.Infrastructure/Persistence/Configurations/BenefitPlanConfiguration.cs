@@ -114,3 +114,29 @@ internal sealed class BenefitCoverageLevelConfiguration
             .HasDatabaseName("ix_benefit_coverage_levels_one_per_name");
     }
 }
+
+internal sealed class BenefitEnrolmentConfiguration : IEntityTypeConfiguration<BenefitEnrolment>
+{
+    public void Configure(EntityTypeBuilder<BenefitEnrolment> builder)
+    {
+        builder.ToTable("benefit_enrolments");
+
+        builder.HasKey(enrolment => enrolment.Id);
+
+        // Restricted rather than cascaded: deleting a plan somebody is enrolled on
+        // would erase evidence of cover they had, so the plan is retired instead.
+        builder.HasOne<BenefitPlan>()
+            .WithMany()
+            .HasForeignKey(enrolment => enrolment.PlanId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne<BenefitCoverageLevel>()
+            .WithMany()
+            .HasForeignKey(enrolment => enrolment.CoverageLevelId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        builder.HasIndex(enrolment => new { enrolment.TenantId, enrolment.EmployeeId });
+
+        builder.HasIndex(enrolment => new { enrolment.TenantId, enrolment.PlanId });
+    }
+}

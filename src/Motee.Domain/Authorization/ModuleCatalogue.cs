@@ -28,6 +28,22 @@ public static class ModuleCatalogue
         "employee.disciplinary",
         "employee.grievances",
         "employee.notes",
+
+        // Pay figures about a named person, wherever they are reported. No screen and no
+        // endpoints of its own, like the four sensitive sections above it — those are
+        // gated inside the employee detail page, and this is gated inside the reports
+        // screen's column list.
+        //
+        // Its own key because salary is recorded on the contract, so it used to ride on
+        // operations.contracts — the permission for managing employment paperwork, which
+        // every HR Manager holds organisation-wide by default. Filing somebody's contract
+        // is not the same standing as reading the whole company's salaries, and while the
+        // two were one key the pay-gap report was open to anybody who could do the first.
+        //
+        // The frontend's permissions matrix needs the same row, as it has for
+        // employee.medical, or this is a permission nobody but the account owner can be
+        // granted. Flagged in the handover.
+        "employee.pay",
         "talent.workforce-requests",
         "talent.requisition",
         "talent.recruitment",
@@ -111,6 +127,21 @@ public static class ModuleCatalogue
             ["employee.disciplinary"] = [Role.SuperAdmin, Role.HrAdmin],
             ["employee.grievances"] = [Role.SuperAdmin, Role.HrAdmin],
             ["employee.notes"] = [Role.SuperAdmin, Role.HrAdmin],
+
+            // Wider than the four sections above it, and narrower than contracts.
+            //
+            // Finance by its own description — payroll, benefits, compensation and
+            // finance-side reporting. Executive, because the payroll cost of a department
+            // is an executive figure. Auditor, because a pay-equity audit is the question
+            // this answers and an auditor can read and export but change nothing.
+            //
+            // Not HR Manager, which is the case the key exists for: they run day-to-day
+            // people operations and hold contracts organisation-wide, and that should not
+            // carry everybody's salary. Not Read-only, which held contracts for the same
+            // reason and is reference access rather than compensation. Not Line Manager,
+            // who gets their team's roster — a report of their reports' pay is a
+            // different thing and is not what the module is for.
+            ["employee.pay"] = [Role.SuperAdmin, Role.HrAdmin, Role.Finance, Role.Executive, Role.Auditor],
             ["talent.workforce-requests"] = [Role.SuperAdmin, Role.HrAdmin, Role.HrManager, Role.LineManager, Role.Executive, Role.Finance, Role.Auditor, Role.ReadOnly],
             // Raising a vacancy and running the hiring are different jobs with
             // different grants: a line manager asks and Finance signs off,

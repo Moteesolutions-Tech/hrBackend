@@ -23,9 +23,9 @@ namespace Motee.Application.Reports;
 // without knowing whose department.
 // What file an export produces.
 //
-// Excel is deliberately absent: writing .xlsx needs a third-party library, and adding
-// one to the deployed image is a decision rather than a detail. CSV opens in Excel
-// meanwhile, which is what most people mean when they ask for it.
+// PDF is deliberately absent. A report is a table, and a PDF of a table is a picture of
+// one: page breaks and column widths to settle per dataset, and nothing at the other end
+// that sorts, filters or totals. Whoever wants a report on paper prints the workbook.
 public enum ReportExportFormat
 {
     Csv,
@@ -33,6 +33,12 @@ public enum ReportExportFormat
     // One JSON array, a record per row, keyed by column. For whoever is loading the
     // export into something else rather than reading it.
     Json,
+
+    // A real workbook, which is what people mean when they ask for Excel. CSV already
+    // opens in it; what this adds is types — a number that sums, a date that sorts
+    // chronologically rather than alphabetically, and an employee number that keeps its
+    // leading zeros. See ReportWorkbookWriter.
+    Xlsx,
 }
 
 public sealed record ReportExportFilters

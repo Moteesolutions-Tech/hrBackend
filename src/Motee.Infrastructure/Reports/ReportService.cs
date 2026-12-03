@@ -4,6 +4,7 @@ using Motee.Application.Exports;
 using Motee.Application.Reports;
 using Motee.Application.Tenancy;
 using Motee.Domain.Authorization;
+using Motee.Domain.Reports;
 using Motee.Domain.Tenants;
 using Microsoft.EntityFrameworkCore;
 using Motee.Infrastructure.Persistence;
@@ -283,4 +284,208 @@ internal sealed class ReportService(
 
         return TenantClock.DayOf(timeProvider.GetUtcNow(), settings?.TimeZoneId);
     }
+
+    // ── saved definitions ───────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<SavedReportDto>> SavedAsync(
+        CancellationToken cancellationToken = default)
+    {
+        Guid? me = CurrentUser();
+
+        List<SavedReport> rows = await dbContext.SavedReports
+            .AsNoTracking()
+            .OrderBy(report => report.Name)
+            .ToListAsync(cancellationToken);
+
+        (AccessLevelPermissions? held, bool isOwner) = await HeldAsync(cancellationToken);
+
+        List<SavedReportDto> visible = [];
+
+        foreach (SavedReport row in rows)
+        {
+            // Somebody else's private draft is not theirs to see.
+            if (!SavedReports.CanRead(row, me))
+            {
+                continue;
+            }
+
+            ReportDataset? dataset = ReportCatalogue.Find(row.Dataset);
+
+            // A dataset they may not read, or one the catalogue no longer offers. Left
+            // out rather than listed and refused on use, for the same reason the
+            // catalogue leaves it out: an entry that always comes back forbidden is a
+            // menu item the kitchen will not cook.
+            if (dataset is null || !ReportCatalogue.CanRead(held, isOwner, dataset))
+            {
+                continue;
+            }
+
+            visible.Add(Describe(row, dataset, me));
+        }
+
+        return visible;
+    }
+
+    public async Task<SavedReportResult> SaveAsync(
+        Guid? id,
+        SavedReportRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (SavedReports.Refusal(request.Name) is SavedReportRefusal bad
+            && bad != SavedReportRefusal.None)
+        {
+            return SavedReportResult.Refused(bad);
+        }
+
+        Guid? me = CurrentUser();
+
+        // Checked through the same path a run takes, so a saved report is never one
+        // nobody can run. An export path that validated differently is how you get a
+        // queued report nobody can open; a save path that did is how you get a list
+        // full of reports that fail when clicked.
+        Resolution resolved = await ResolveAsync(
+            request.Dataset, request.Filters, cancellationToken);
+
+        if (resolved.Outcome == ReportOutcome.UnknownDataset)
+        {
+            return SavedReportResult.Refused(
+                SavedReportRefusal.UnknownDataset, request.Dataset);
+        }
+
+        if (resolved.Outcome == ReportOutcome.NotFilterable)
+        {
+            return SavedReportResult.Refused(
+                SavedReportRefusal.UnknownColumn, resolved.Column);
+        }
+
+        // The columns they actually asked for, narrowed to the ones they may read. An
+        // empty list means every visible column, which is what a run already does.
+        List<string> columns =
+        [
+            .. ReportCatalogue.Resolve(resolved.Visible, request.Columns)
+                .Select(column => column.Key),
+        ];
+
+        string name = request.Name.Trim();
+
+        bool duplicate = await dbContext.SavedReports
+            .AnyAsync(
+                report => report.Id != id
+                    && EF.Functions.ILike(report.Name, EscapedLiteral(name), "\\"),
+                cancellationToken);
+
+        if (duplicate)
+        {
+            return SavedReportResult.Refused(SavedReportRefusal.DuplicateName, name);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        SavedReport row;
+
+        if (id is Guid existing)
+        {
+            SavedReport? found = await dbContext.SavedReports
+                .FirstOrDefaultAsync(report => report.Id == existing, cancellationToken);
+
+            if (found is null)
+            {
+                return SavedReportResult.NotFound();
+            }
+
+            if (!SavedReports.CanWrite(found, me))
+            {
+                return SavedReportResult.Refused(SavedReportRefusal.NotYours);
+            }
+
+            row = found;
+        }
+        else
+        {
+            row = new SavedReport
+            {
+                Id = Guid.NewGuid(),
+                Name = name,
+                Dataset = request.Dataset,
+                CreatedByUserId = me,
+                CreatedAt = now,
+            };
+
+            dbContext.SavedReports.Add(row);
+        }
+
+        row.Name = name;
+        row.Description = string.IsNullOrWhiteSpace(request.Description)
+            ? null
+            : request.Description.Trim();
+        row.Dataset = request.Dataset;
+
+        // Replaced rather than mutated, which is this codebase's rule for a jsonb
+        // collection: the value comparer serialises, so a replacement registers as a
+        // change where an in-place edit does not.
+        row.Columns = columns;
+        row.Filters = request.Filters is null
+            ? []
+            : new Dictionary<string, string?>(request.Filters);
+        row.IsShared = request.IsShared;
+        row.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return SavedReportResult.Ok(Describe(row, resolved.Dataset, me));
+    }
+
+    public async Task<SavedReportResult> RemoveSavedAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        SavedReport? row = await dbContext.SavedReports
+            .FirstOrDefaultAsync(report => report.Id == id, cancellationToken);
+
+        if (row is null)
+        {
+            return SavedReportResult.NotFound();
+        }
+
+        Guid? me = CurrentUser();
+
+        if (!SavedReports.CanWrite(row, me))
+        {
+            return SavedReportResult.Refused(SavedReportRefusal.NotYours);
+        }
+
+        // Deleted outright: a saved report holds no record of anybody, nothing points
+        // at it, and a soft-deleted one would clutter a picker for ever.
+        dbContext.SavedReports.Remove(row);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return SavedReportResult.Ok(Describe(row, ReportCatalogue.Find(row.Dataset), me));
+    }
+
+    private static SavedReportDto Describe(
+        SavedReport row,
+        ReportDataset? dataset,
+        Guid? viewerUserId) => new()
+        {
+            Id = row.Id,
+            Name = row.Name,
+            Description = row.Description,
+            Dataset = row.Dataset,
+            DatasetLabel = dataset?.Label,
+            Columns = [.. row.Columns],
+            Filters = new Dictionary<string, string?>(row.Filters),
+            IsShared = row.IsShared,
+            IsMine = viewerUserId is Guid me && row.CreatedByUserId == me,
+            CreatedAt = row.CreatedAt,
+            UpdatedAt = row.UpdatedAt == row.CreatedAt ? null : row.UpdatedAt,
+        };
+
+    private Guid? CurrentUser() =>
+        Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
+
+    // A literal, not a pattern: a report called "Q1_2026" must not match "Q1x2026".
+    private static string EscapedLiteral(string value) =>
+        value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 }
