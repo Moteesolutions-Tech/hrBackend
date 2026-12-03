@@ -82,6 +82,87 @@ public interface IBenefitPlanService
         Guid employeeId,
         Viewer viewer,
         CancellationToken cancellationToken = default);
+
+    // Electing an optional plan.
+    //
+    // Core cover stays derived from eligibility — automatic, and needing no row to
+    // prove it. An optional plan is a choice, and until this existed the Optional list
+    // was a menu nobody could order from.
+    Task<BenefitEnrolmentResult> EnrolAsync(
+        Guid planId,
+        BenefitEnrolmentRequest request,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+
+    // Ending an election. Ended rather than deleted, because "cover from April to
+    // October" is the fact payroll needs and a deleted row is cover somebody had and
+    // cannot evidence.
+    Task<BenefitEnrolmentResult> EndEnrolmentAsync(
+        Guid planId,
+        Guid employeeId,
+        DateOnly? endOn,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+
+    // Who is on a plan, for the plan screen.
+    Task<IReadOnlyList<BenefitEnrolmentDto>> EnrolmentsAsync(
+        Guid planId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record BenefitEnrolmentRequest
+{
+    public required Guid EmployeeId { get; init; }
+
+    public Guid? CoverageLevelId { get; init; }
+
+    // Defaults to today in the tenant's own zone, which is what "enrol them" means
+    // without a date picker.
+    public DateOnly? StartDate { get; init; }
+}
+
+public sealed record BenefitEnrolmentDto
+{
+    public required Guid Id { get; init; }
+
+    public required Guid EmployeeId { get; init; }
+
+    public string? EmployeeName { get; init; }
+
+    public required Guid PlanId { get; init; }
+
+    public required string PlanName { get; init; }
+
+    public Guid? CoverageLevelId { get; init; }
+
+    public string? CoverageLevel { get; init; }
+
+    public required DateOnly StartDate { get; init; }
+
+    public DateOnly? EndDate { get; init; }
+
+    public required bool IsOpen { get; init; }
+}
+
+public sealed record BenefitEnrolmentResult
+{
+    public required BenefitPlanOutcome Outcome { get; init; }
+
+    public BenefitEnrolmentDto? Enrolment { get; init; }
+
+    public BenefitEnrolmentRefusal Refusal { get; init; }
+
+    public bool Succeeded => Outcome == BenefitPlanOutcome.Succeeded;
+
+    public static BenefitEnrolmentResult Failed(BenefitPlanOutcome outcome) =>
+        new() { Outcome = outcome };
+
+    public static BenefitEnrolmentResult Refused(BenefitEnrolmentRefusal refusal) =>
+        new() { Outcome = BenefitPlanOutcome.Refused, Refusal = refusal };
+
+    public static BenefitEnrolmentResult Ok(BenefitEnrolmentDto enrolment) =>
+        new() { Outcome = BenefitPlanOutcome.Succeeded, Enrolment = enrolment };
 }
 
 public sealed record BenefitPlanDto

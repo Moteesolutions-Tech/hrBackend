@@ -182,6 +182,12 @@ public sealed record ReviewQuery : PagedQuery
 
     public ReviewType? ReviewType { get; init; }
 
+    // One cycle, matched exactly and case-insensitively against the review's own period
+    // label — "H1 2026", "FY 2026". Exact rather than a contains, because "H1 2026" as a
+    // contains would also match "H1 2026 probation" if a company ever labelled one that
+    // way, and a cycle is a name somebody picks from a list.
+    public string? Period { get; init; }
+
     public bool? OverdueOnly { get; init; }
 }
 

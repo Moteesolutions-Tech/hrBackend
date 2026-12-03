@@ -184,6 +184,120 @@ public class HelpdeskController(
                 .Kind != DataScopeKind.None;
     }
 
+    // ── FAQs ────────────────────────────────────────────────────────────────
+
+    // The answers that stop a ticket being raised. Readable by anybody signed in: an
+    // FAQ names nobody, and the whole point is that somebody finds it before they
+    // raise a ticket. Drafts need the edit permission, so an unfinished answer is not
+    // published by accident.
+    [HttpGet("faqs")]
+    [ProducesResponseType<IReadOnlyList<FaqDto>>(StatusCodes.Status200OK)]
+    [RequiresEmployee]
+    public async Task<IActionResult> Faqs(
+        [FromQuery] TicketCategory? category,
+        [FromQuery] bool includeDrafts,
+        CancellationToken cancellationToken)
+    {
+        // The same check the ticket routes use for "is this somebody on the team": a
+        // draft is an unfinished answer, and only the people who write them should see
+        // one.
+        bool mayEdit = await IsAgentAsync(cancellationToken);
+
+        return Ok(await helpdesk.FaqsAsync(
+            category, includeDrafts && mayEdit, cancellationToken));
+    }
+
+    // Reading one, which counts as a view. Separate from the list because listing ten
+    // FAQs is not ten people reading them.
+    [HttpGet("faqs/{id:guid}")]
+    [ProducesResponseType<FaqDto>(StatusCodes.Status200OK)]
+    [RequiresEmployee]
+    public async Task<IActionResult> Faq(Guid id, CancellationToken cancellationToken)
+    {
+        FaqDto? faq = await helpdesk.ReadFaqAsync(id, cancellationToken);
+
+        return faq is null
+            ? Failure<FaqDto>(MoteeStatusCodes.NotFound, "FAQ not found.")
+            : Ok(faq);
+    }
+
+    [HttpPost("faqs")]
+    [ProducesResponseType<FaqDto>(StatusCodes.Status201Created)]
+    [RequiresPermission(Module, PermissionAction.Create)]
+    public async Task<IActionResult> AddFaq(
+        FaqRequest request,
+        CancellationToken cancellationToken) =>
+        RespondFaq(
+            await helpdesk.SaveFaqAsync(null, request, cancellationToken),
+            "FAQ added.",
+            created: true);
+
+    [HttpPut("faqs/{id:guid}")]
+    [ProducesResponseType<FaqDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> UpdateFaq(
+        Guid id,
+        FaqRequest request,
+        CancellationToken cancellationToken) =>
+        RespondFaq(await helpdesk.SaveFaqAsync(id, request, cancellationToken), "FAQ updated.");
+
+    [HttpDelete("faqs/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> RemoveFaq(Guid id, CancellationToken cancellationToken)
+    {
+        TicketOutcome outcome = await helpdesk.RemoveFaqAsync(id, cancellationToken);
+
+        return outcome == TicketOutcome.Succeeded
+            ? Ok<object?>(null, "FAQ removed.")
+            : Failure<object?>(MoteeStatusCodes.NotFound, "FAQ not found.");
+    }
+
+    // Anybody signed in can say an answer helped them — that is the only signal there
+    // is about whether an FAQ is doing its job, and requiring a permission to give it
+    // would mean only HR ever did.
+    [HttpPost("faqs/{id:guid}/helpful")]
+    [ProducesResponseType<FaqDto>(StatusCodes.Status200OK)]
+    [RequiresEmployee]
+    public async Task<IActionResult> MarkFaqHelpful(Guid id, CancellationToken cancellationToken) =>
+        RespondFaq(
+            await helpdesk.MarkFaqHelpfulAsync(id, cancellationToken), "Thanks for saying so.");
+
+    private IActionResult RespondFaq(FaqResult result, string message, bool created = false)
+    {
+        if (!result.Succeeded)
+        {
+            return Failure<FaqDto>(
+                result.Outcome == TicketOutcome.NotFound
+                    ? MoteeStatusCodes.NotFound
+                    : result.Refusal == FaqRefusal.DuplicateQuestion
+                        ? MoteeStatusCodes.Conflict
+                        : MoteeStatusCodes.InvalidRequest,
+                FaqMessageFor(result));
+        }
+
+        return created
+            ? CreatedEnvelope(result.Faq!, message)
+            : Ok(result.Faq!, message);
+    }
+
+    private static string FaqMessageFor(FaqResult result) => result.Outcome switch
+    {
+        TicketOutcome.NotFound => "FAQ not found.",
+        TicketOutcome.Refused => result.Refusal switch
+        {
+            FaqRefusal.QuestionRequired => "An FAQ needs a question.",
+            FaqRefusal.AnswerRequired =>
+                "An FAQ needs an answer. A question with none is what the help desk is for.",
+            FaqRefusal.DuplicateQuestion =>
+                "That question is already answered in this category.",
+            FaqRefusal.QuestionTooLong =>
+                $"A question has to be {HelpdeskFaqs.LongestQuestion} characters or fewer.",
+            _ => "Could not save the FAQ.",
+        },
+        _ => "Could not save the FAQ.",
+    };
+
     private static string StatusFor(TicketResult result) => result.Outcome switch
     {
         TicketOutcome.NotFound or TicketOutcome.EmployeeNotFound => MoteeStatusCodes.NotFound,

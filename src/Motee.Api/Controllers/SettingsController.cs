@@ -85,6 +85,40 @@ public class SettingsController(ISettingsService settings) : ApiControllerBase
     public async Task<IActionResult> Subscription(CancellationToken cancellationToken) =>
         Ok(await settings.SubscriptionAsync(cancellationToken));
 
+    // The billing history. Empty until a payment provider writes a row, which is the
+    // honest state rather than a missing endpoint — the account screen was blurred for
+    // want of this, and SubscriptionView.InvoicesAvailable says which it is.
+    [HttpGet("subscription/invoices")]
+    [ProducesResponseType<IReadOnlyList<SubscriptionInvoiceDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Invoices(CancellationToken cancellationToken) =>
+        Ok(await settings.InvoicesAsync(cancellationToken));
+
+    // The rendered invoice.
+    //
+    // Answers with the stored file's id rather than the bytes, so an invoice is served
+    // by the same path and the same checks as every other stored file instead of this
+    // controller growing a second way to stream one.
+    [HttpGet("subscription/invoices/{id:guid}/download")]
+    [ProducesResponseType<InvoiceDownloadDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> InvoiceDownload(Guid id, CancellationToken cancellationToken)
+    {
+        Guid? fileId = await settings.InvoiceDocumentAsync(id, cancellationToken);
+
+        // The same answer for "no such invoice" and "nothing has rendered one yet" would
+        // be wrong here: the first is a mistake, the second is a state the screen should
+        // explain. So they differ.
+        if (fileId is not Guid file)
+        {
+            return Failure<InvoiceDownloadDto>(
+                MoteeStatusCodes.NotFound,
+                "There is no document for that invoice yet.");
+        }
+
+        return Ok(new InvoiceDownloadDto { FileId = file });
+    }
+
     private IActionResult Respond<T>(SettingsResult<T> result, string message) =>
         result.Succeeded
             ? Ok(result.Value!, message)
@@ -110,4 +144,12 @@ public class SettingsController(ISettingsService settings) : ApiControllerBase
             _ => "That change was not accepted.",
         },
     };
+}
+
+// The stored file holding an invoice, for the client to fetch through the files
+// endpoint. A redirect would be simpler and worse: the file endpoint applies its own
+// checks, and a redirect that skipped them would be a second way to reach a file.
+public sealed record InvoiceDownloadDto
+{
+    public required Guid FileId { get; init; }
 }

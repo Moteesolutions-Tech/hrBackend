@@ -87,17 +87,26 @@ public interface IAttendanceService
     // derived. A caller that queried the records itself would have to decide
     // again what counts as late, and two definitions of late is one too many.
 
-    // Today for everybody in post, including those with nothing recorded. The
-    // gaps are the point: a day with no punch is what "absent" and "not clocked
-    // in" are made of, and they do not exist as rows.
+    // Today for everybody in post the viewer reaches, including those with
+    // nothing recorded. The gaps are the point: a day with no punch is what
+    // "absent" and "not clocked in" are made of, and they do not exist as rows.
+    //
+    // "Company" is the shape — everybody rather than one person — not the reach.
+    // The viewer is a required argument and not an optional one, like
+    // ILeaveRequestService.ListAsync, because the only caller is the dashboard
+    // and it spent its whole life counting the entire company for a
+    // department-scoped HR user. A default of Everything here is precisely the
+    // omission that caused that, so there is none to forget.
     Task<IReadOnlyList<AttendanceDayDto>> CompanyDayAsync(
+        Viewer viewer,
         DateOnly? date = null,
         CancellationToken cancellationToken = default);
 
-    // Recorded days across a range, company-wide. No gap filling, so the cost
-    // is proportional to what actually happened rather than to people times
-    // days — a trend line is drawn from the days that exist.
+    // Recorded days across a range for everybody the viewer reaches. No gap
+    // filling, so the cost is proportional to what actually happened rather than
+    // to people times days — a trend line is drawn from the days that exist.
     Task<IReadOnlyList<AttendanceDayDto>> CompanyBetweenAsync(
+        Viewer viewer,
         DateOnly from,
         DateOnly to,
         CancellationToken cancellationToken = default);

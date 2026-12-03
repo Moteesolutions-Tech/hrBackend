@@ -74,6 +74,33 @@ public class SelfServiceReadGateTests
         ["AssetsController.List"] = "AssetQuery.Scope narrows this.",
         ["AssetsController.Get"] = "AssetQuery.Scope narrows this.",
 
+        // The profile record sets. Narrowed by Viewer rather than gated because these
+        // are also how an employee reads their own qualifications, checks, preferences
+        // and history — requiring more than the floor would take that away, and the
+        // service answers null for anybody out of reach.
+        ["EmployeeProfileRecordsController.Qualifications"] =
+            "Narrowed by Viewer in EmployeeProfileRecordService.QualificationsAsync.",
+        ["EmployeeProfileRecordsController.BackgroundChecks"] =
+            "Narrowed by Viewer in EmployeeProfileRecordService.BackgroundChecksAsync.",
+        ["EmployeeProfileRecordsController.Preferences"] =
+            "Narrowed by Viewer in EmployeeProfileRecordService.PreferencesAsync.",
+        ["EmployeeProfileRecordsController.Timeline"] =
+            "Narrowed by Viewer in EmployeeProfileRecordService.TimelineAsync.",
+
+        // The skill catalogue names nobody — it is the company's own list, and an
+        // employee has to read it to record their own skills against it. One person's
+        // skills are narrowed by Viewer; the gap is gated, because it is arithmetic
+        // over people.
+        ["SkillsController.List"] = "A skill catalogue is not personal data.",
+        ["SkillsController.ForEmployee"] =
+            "Narrowed by Viewer in SkillService.ForEmployeeAsync.",
+
+        // Who has applied for what is a fact about them, and one their current manager
+        // has no automatic business knowing. Narrowed by Viewer rather than gated,
+        // because this is also how somebody reads their own applications.
+        ["InternalJobsController.ForEmployee"] =
+            "Narrowed by Viewer in InternalJobService.ForEmployeeAsync.",
+
         // Narrowed by the viewer rather than gated, because there is no
         // benefit-plans/mine route: this is how an employee reads their own
         // entitlement, so refusing everybody below HR would take that away.

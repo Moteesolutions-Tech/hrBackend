@@ -77,6 +77,29 @@ public class CompanyController(
         return Ok(notice);
     }
 
+    // Setting or clearing it. Until this existed the notice could be read and not
+    // changed, so the screen held its text in component state and nothing survived a
+    // refresh. An empty body clears it.
+    [HttpPut("notice")]
+    [ProducesResponseType<PinnedNoticeDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SaveNotice(
+        PinnedNoticeRequest request,
+        CancellationToken cancellationToken)
+    {
+        CompanyResult<PinnedNoticeDto?> result =
+            await company.SavePinnedNoticeAsync(request, cancellationToken);
+
+        if (!result.Succeeded)
+        {
+            return Failure<PinnedNoticeDto?>(MoteeStatusCodes.NotFound, "Company not found.");
+        }
+
+        return Ok(
+            result.Value,
+            result.Value is null ? "Company notice cleared." : "Company notice saved.");
+    }
+
     // ── verification ───────────────────────────────────────────────────────
 
     [HttpGet("verification")]

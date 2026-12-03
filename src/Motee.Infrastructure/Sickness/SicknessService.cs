@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Motee.Application.Approvals;
 using Motee.Application.Common;
 using Motee.Application.Sickness;
 using Motee.Application.Tenancy;
+using Motee.Domain.Approvals;
 using Motee.Domain.Attendance;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
@@ -20,6 +22,7 @@ namespace Motee.Infrastructure.Sickness;
 // appeared on the list of notes to chase.
 internal sealed class SicknessService(
     MoteeDbContext dbContext,
+    IApprovalService approvals,
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     TimeProvider timeProvider) : ISicknessService
@@ -417,8 +420,58 @@ internal sealed class SicknessService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        await StartChainAsync(record, cancellationToken);
+
         return await OkAsync(record, today, cancellationToken);
     }
+
+    // Hands the absence to whatever chain the company configured for sickness.
+    //
+    // Where no chain exists the record is left exactly as before: AwaitingApproval, for
+    // somebody to accept through the module's own approve and reject endpoints. That is
+    // the flow the sickness screens already use, and this must not quietly replace it —
+    // the chain is an addition for companies that want one, not a new requirement.
+    //
+    // A chain that exists but cannot run is treated the same way rather than unwinding
+    // the record. Leave withdraws a booking in that case because the days are the point;
+    // here the person is already off, and deleting the only record of it to punish a
+    // misconfigured workflow would lose the fact entirely.
+    private async Task StartChainAsync(
+        SicknessRecord record,
+        CancellationToken cancellationToken)
+    {
+        ApprovalResult chain = await approvals.StartAsync(
+            new StartApprovalRequest
+            {
+                DocumentType = ApprovalDocumentTypes.SicknessAbsence,
+                SubjectType = SicknessSubject.Type,
+                SubjectId = record.Id,
+                SubjectEmployeeId = record.EmployeeId,
+
+                // The reason category, never the detail. "Sickness absence" is what
+                // every other screen shows deliberately, and an approval register is
+                // read by people who have no business knowing the diagnosis.
+                Title = "Sickness absence",
+                Summary = Describe(record),
+            },
+            cancellationToken);
+
+        if (!chain.Succeeded)
+        {
+            return;
+        }
+
+        record.ApprovalInstanceId = chain.Approval!.Id;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    // Dates and length only. The reason is deliberately absent: an approver decides
+    // whether the absence is accepted, which does not require knowing what was wrong.
+    private static string Describe(SicknessRecord record) =>
+        record.EndDate is DateOnly end
+            ? $"{record.StartDate:dd MMM yyyy} to {end:dd MMM yyyy}"
+            : $"From {record.StartDate:dd MMM yyyy}, ongoing";
 
     public async Task<SicknessResult> UpdateAsync(
         Guid id,

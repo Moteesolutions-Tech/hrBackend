@@ -19,9 +19,13 @@ internal sealed class HelpdeskService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
+    IRequestContext requestContext,
     TimeProvider timeProvider) : IHelpdeskService
 {
     private const int MineTake = 100;
+
+    private Guid? CurrentUser() =>
+        Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
 
     public async Task<PagedResult<TicketDto>> ListAsync(
         TicketQuery query,
@@ -622,6 +626,173 @@ internal sealed class HelpdeskService(
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal);
+
+    // ── FAQs ────────────────────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<FaqDto>> FaqsAsync(
+        TicketCategory? category = null,
+        bool includeDrafts = false,
+        CancellationToken cancellationToken = default)
+    {
+        List<HelpdeskFaq> faqs = await dbContext.HelpdeskFaqs
+            .AsNoTracking()
+            .Where(faq => includeDrafts || faq.IsPublished)
+            .Where(faq => category == null || faq.Category == category)
+            .OrderBy(faq => faq.Category)
+            .ThenBy(faq => faq.Sequence)
+            .ThenBy(faq => faq.Question)
+            .ToListAsync(cancellationToken);
+
+        return [.. faqs.Select(Describe)];
+    }
+
+    public async Task<FaqResult> SaveFaqAsync(
+        Guid? id,
+        FaqRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (HelpdeskFaqs.Refusal(request.Question, request.Answer) is FaqRefusal refusal
+            && refusal != FaqRefusal.None)
+        {
+            return FaqResult.Refused(refusal);
+        }
+
+        string question = request.Question.Trim();
+
+        // The same question twice in one category is two answers to it, and whichever
+        // the screen reads first wins.
+        bool duplicate = await dbContext.HelpdeskFaqs
+            .AnyAsync(
+                faq => faq.Id != id
+                    && faq.Category == request.Category
+                    && EF.Functions.ILike(faq.Question, Escaped(question), "\\"),
+                cancellationToken);
+
+        if (duplicate)
+        {
+            return FaqResult.Refused(FaqRefusal.DuplicateQuestion);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        HelpdeskFaq row;
+
+        if (id is Guid existing)
+        {
+            HelpdeskFaq? found = await dbContext.HelpdeskFaqs
+                .FirstOrDefaultAsync(faq => faq.Id == existing, cancellationToken);
+
+            if (found is null)
+            {
+                return FaqResult.Failed(TicketOutcome.NotFound);
+            }
+
+            row = found;
+        }
+        else
+        {
+            row = new HelpdeskFaq
+            {
+                Id = Guid.NewGuid(),
+                Question = question,
+                Answer = request.Answer.Trim(),
+                CreatedByUserId = CurrentUser(),
+                CreatedAt = now,
+            };
+
+            dbContext.HelpdeskFaqs.Add(row);
+        }
+
+        row.Category = request.Category;
+        row.Question = question;
+        row.Answer = request.Answer.Trim();
+        row.Sequence = Math.Max(0, request.Sequence);
+        row.IsPublished = request.IsPublished;
+        row.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return FaqResult.Ok(Describe(row));
+    }
+
+    public async Task<TicketOutcome> RemoveFaqAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        HelpdeskFaq? faq = await dbContext.HelpdeskFaqs
+            .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+
+        if (faq is null)
+        {
+            return TicketOutcome.NotFound;
+        }
+
+        // Deleted outright, unlike most things here. An FAQ holds no record of anybody
+        // and nothing points at it, so there is nothing to orphan — and leaving stale
+        // answers published is worse than losing a view count.
+        dbContext.HelpdeskFaqs.Remove(faq);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return TicketOutcome.Succeeded;
+    }
+
+    public async Task<FaqResult> MarkFaqHelpfulAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        HelpdeskFaq? faq = await dbContext.HelpdeskFaqs
+            .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+
+        if (faq is null)
+        {
+            return FaqResult.Failed(TicketOutcome.NotFound);
+        }
+
+        // Not recorded per person. Deliberate: an FAQ vote is not a fact about anybody
+        // worth keeping, and a table of who found what helpful is a table nobody asked
+        // for holding something mildly revealing about what people do not know.
+        faq.HelpfulCount++;
+        faq.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return FaqResult.Ok(Describe(faq));
+    }
+
+    public async Task<FaqDto?> ReadFaqAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        HelpdeskFaq? faq = await dbContext.HelpdeskFaqs
+            .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+
+        if (faq is null)
+        {
+            return null;
+        }
+
+        // Reading one counts as a view. Listing ten is not ten people reading them,
+        // which is why this is a separate call rather than a side effect of the list.
+        faq.Views++;
+        faq.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return Describe(faq);
+    }
+
+    private static FaqDto Describe(HelpdeskFaq faq) => new()
+    {
+        Id = faq.Id,
+        Category = faq.Category,
+        Question = faq.Question,
+        Answer = faq.Answer,
+        Sequence = faq.Sequence,
+        IsPublished = faq.IsPublished,
+        Views = faq.Views,
+        HelpfulCount = faq.HelpfulCount,
+        IsEffective = HelpdeskFaqs.IsEffective(faq.Views, faq.HelpfulCount),
+    };
 
     private sealed record Person(string Name, string? DepartmentName);
 }

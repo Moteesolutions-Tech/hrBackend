@@ -23,14 +23,20 @@ namespace Motee.Api.Controllers;
 [Route("api/v{version:apiVersion}/dashboard")]
 public class DashboardController(IDashboardService dashboard) : ApiControllerBase
 {
-    // Every panel here reports on the whole company, so none of them is a self-service
-    // read: the employee's own dashboard is /dashboard/mine, which takes its figures
-    // from the caller's own records.
+    // Every panel here reports on more than one person, so none of them is a
+    // self-service read: the employee's own dashboard is /dashboard/mine, which takes
+    // its figures from the caller's own records.
     //
-    // Gated rather than narrowed. These panels still count everybody, so a
-    // department-scoped HR user sees company-wide figures — the remaining half of the
-    // gap, which needs a scope resolved per panel against that panel's own module the
-    // way ReportService does. Named here so it is visible rather than implied.
+    // Gated here and narrowed in the service, which is the part that is easy to get
+    // wrong. The attribute decides whether the caller may open the panel at all; how
+    // much of the company it counts is resolved per panel against that panel's own
+    // module, inside DashboardService, the way ReportService does it.
+    //
+    // Not from GrantedScope(). That returns what the handler resolved for the module
+    // named on *this* endpoint, and three of these panels span several modules — so the
+    // lifecycle panel would get the employee scope for its requisition counts and the
+    // attendance panel's leave tiles would get the attendance scope for leave data.
+    // Reading it here would put the wrong answer somewhere convenient to reach for.
     [HttpGet("people")]
     [ProducesResponseType<PeopleDashboardDto>(StatusCodes.Status200OK)]
     [RequiresPermission(

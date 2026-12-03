@@ -169,6 +169,15 @@ internal sealed class PerformanceReviewService(
             source = source.Where(review => review.ReviewType == type);
         }
 
+        if (!string.IsNullOrWhiteSpace(query.Period))
+        {
+            // ILike with no wildcards: a case-insensitive exact match, which is what the
+            // rest of this codebase uses for the same job. The escape stops a period
+            // label containing % or _ from becoming a pattern.
+            source = source.Where(review =>
+                EF.Functions.ILike(review.Period, Escaped(query.Period.Trim()), "\\"));
+        }
+
         if (query.OverdueOnly == true)
         {
             source = source.Where(review => review.DueDate < today
@@ -476,6 +485,13 @@ internal sealed class PerformanceReviewService(
 
         return TenantClock.DayOf(timeProvider.GetUtcNow(), settings?.TimeZoneId);
     }
+
+    // A literal, not a pattern. Without this a period called "H1_2026" would match
+    // "H1x2026" too, because _ is a single-character wildcard.
+    private static string Escaped(string value) =>
+        value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
 
     private sealed record Person
     {

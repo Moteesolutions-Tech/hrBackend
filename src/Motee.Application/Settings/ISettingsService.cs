@@ -46,6 +46,18 @@ public interface ISettingsService
         CancellationToken cancellationToken = default);
 
     Task<SubscriptionView> SubscriptionAsync(CancellationToken cancellationToken = default);
+
+    // The billing history. Empty until a payment provider writes a row, which is the
+    // honest state rather than a missing endpoint — the account screen was blurred for
+    // want of this.
+    Task<IReadOnlyList<SubscriptionInvoiceDto>> InvoicesAsync(
+        CancellationToken cancellationToken = default);
+
+    // The stored file id for one invoice's rendered document, or null where the invoice
+    // does not exist or nothing has rendered it yet. The controller turns that into a
+    // download through the files endpoint, so invoices are served by the same path and
+    // the same checks as every other stored file.
+    Task<Guid?> InvoiceDocumentAsync(Guid id, CancellationToken cancellationToken = default);
 }
 
 public sealed record SettingsResult<T>
@@ -208,9 +220,50 @@ public sealed record SubscriptionView
     // it.
     public int? SeatLimit { get; init; }
 
-    // False, because there is no payment provider, no invoice table and nothing
-    // that could produce a line of billing history. Sent so the screen can say
-    // where invoices come from instead of rendering an empty table that reads
-    // as a fault.
-    public bool InvoicesAvailable => false;
+    // Whether there is any billing history to show.
+    //
+    // Was a hard-coded false, with a comment saying there was no invoice table. There
+    // is one now, and the endpoints to read it — but nothing writes a row yet, because
+    // no payment provider is wired in. So this is counted rather than asserted: the
+    // screen can say where invoices come from instead of rendering an empty table that
+    // reads as a fault, and it starts showing them the day billing lands without
+    // another change here.
+    public bool InvoicesAvailable { get; init; }
+}
+
+public sealed record SubscriptionInvoiceDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Number { get; init; }
+
+    public required DateOnly PeriodStart { get; init; }
+
+    public required DateOnly PeriodEnd { get; init; }
+
+    public required DateOnly IssuedOn { get; init; }
+
+    public DateOnly? DueOn { get; init; }
+
+    // Minor units, like every other money figure here: 1250 pence, not 12.50. A client
+    // that wants 12.50 divides by the currency's own exponent, which it knows.
+    public required long AmountMinor { get; init; }
+
+    public required long TaxMinor { get; init; }
+
+    public required long TotalMinor { get; init; }
+
+    public required string Currency { get; init; }
+
+    public required InvoiceStatus Status { get; init; }
+
+    public DateOnly? PaidOn { get; init; }
+
+    // Derived, because both halves move: an invoice falls overdue with the calendar,
+    // and a stored flag would be true for ever once set.
+    public required bool IsOverdue { get; init; }
+
+    // Whether there is a document to download, so the screen can grey the button rather
+    // than offer one that answers not found.
+    public required bool HasDocument { get; init; }
 }

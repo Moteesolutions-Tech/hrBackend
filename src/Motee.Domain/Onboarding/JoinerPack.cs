@@ -32,7 +32,15 @@ public class Guarantor : ITenantScoped
 
     public Guid TenantId { get; set; }
 
-    public Guid OnboardingRecordId { get; set; }
+    // Where they were captured, kept for provenance. Nullable because a guarantor can
+    // now be recorded against somebody who was never onboarded through the product —
+    // an import, or anybody hired before it.
+    public Guid? OnboardingRecordId { get; set; }
+
+    // Who they vouch for, and the one source of truth for reading them back. They hung
+    // off the onboarding record alone, which meant they could be read for somebody
+    // onboarded here and written for nobody at all.
+    public Guid? EmployeeId { get; set; }
 
     // 1 or 2. Ordered because their ID documents are filed against the same numbers, and
     // a guarantor whose ID cannot be matched to them is not evidence of anything.

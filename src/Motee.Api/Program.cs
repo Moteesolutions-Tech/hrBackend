@@ -25,7 +25,11 @@ builder.AddMoteeLogging();
 
 // Add services to the container.
 
-builder.Services.AddControllers()
+builder.Services.AddControllers(options =>
+        // Applied to every action rather than to the paged ones, because there are sixty
+        // of those and the endpoint that was silently truncating is not special. See
+        // PageSizeCapFilter.
+        options.Filters.Add<PageSizeCapFilter>())
     .AddJsonOptions(options =>
         // Enums travel as their lowercase name, not an ordinal. Without this a
         // reordered enum would silently change the meaning of stored and sent data.

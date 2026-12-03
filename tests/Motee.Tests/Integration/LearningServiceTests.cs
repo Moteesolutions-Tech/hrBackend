@@ -5,6 +5,7 @@ using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Learning;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Learning;
 using Motee.Domain.Organisation;
@@ -688,7 +689,7 @@ public class LearningServiceTests(PostgresFixture fixture)
         await Learning(provider).SetProgressAsync(
             enrolled.Enrolled[0].Id, new ProgressRequest { Progress = 100 });
 
-        LearningSummaryDto summary = await Learning(provider).SummaryAsync();
+        LearningSummaryDto summary = await Learning(provider).SummaryAsync(Viewer.Everything);
 
         Assert.Equal(1, summary.Courses);
         Assert.Equal(1, summary.MandatoryCourses);
@@ -731,7 +732,7 @@ public class LearningServiceTests(PostgresFixture fixture)
             other.TenantId;
 
         Assert.Empty((await Learning(provider).ListAsync(new CourseQuery())).Items);
-        Assert.Equal(0, (await Learning(provider).SummaryAsync()).Courses);
+        Assert.Equal(0, (await Learning(provider).SummaryAsync(Viewer.Everything)).Courses);
     }
 
     // ── arrange ─────────────────────────────────────────────────────────────

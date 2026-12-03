@@ -394,9 +394,8 @@ public class ReportCatalogueTests
     // "Annual Salary" column on a report gated by organization.employees, so as
     // specified, anybody who can open the staff list reads everyone's pay.
     //
-    // Salary is recorded on the contract, so the permission for reading it is
-    // operations.contracts. The column is dropped and the rows are kept: a manager
-    // without contract access should still get their team's roster.
+    // The column is dropped and the rows are kept: a manager without pay access should
+    // still get their team's roster.
     [Fact]
     public void PayIsNotOfferedToSomebodyWhoCanOnlySeeTheStaffList()
     {
@@ -413,7 +412,27 @@ public class ReportCatalogueTests
     }
 
     [Fact]
-    public void PayIsOfferedToSomebodyWhoCanReadContracts()
+    public void PayIsOfferedToSomebodyHoldingThePayPermission()
+    {
+        ReportDataset employees = ReportCatalogue.Find("employees")!;
+
+        IReadOnlyList<ReportColumn> visible = ReportCatalogue.Visible(
+            employees,
+            Holding(employees.Module, "employee.pay"),
+            isOwner: false);
+
+        Assert.Contains("salary", visible.Select(column => column.Key), StringComparer.Ordinal);
+    }
+
+    // The gate this replaced. Salary is recorded on the contract, so the column used to
+    // ride on operations.contracts — which is the permission for managing employment
+    // paperwork, held by every HR Manager. Managing somebody's contract is not the same
+    // standing as reading the whole company's pay, and conflating them meant the pay-gap
+    // report was open to anybody who could file a contract.
+    //
+    // So pay has its own key, and contract access no longer carries it.
+    [Fact]
+    public void ContractAccessAloneDoesNotOfferPay()
     {
         ReportDataset employees = ReportCatalogue.Find("employees")!;
 
@@ -422,14 +441,16 @@ public class ReportCatalogueTests
             Holding(employees.Module, "operations.contracts"),
             isOwner: false);
 
-        Assert.Contains("salary", visible.Select(column => column.Key), StringComparer.Ordinal);
+        Assert.DoesNotContain(
+            "salary", visible.Select(column => column.Key), StringComparer.Ordinal);
     }
 
-    // The self-service floor reaches operations.contracts at Self scope, so "holds the
-    // module at all" would hand everybody the pay column. Same bar as CanRead: seeing
-    // your own contract is not permission to see the team's pay.
+    // The self-service floor grants several modules at Self scope to every signed-in
+    // employee, so "holds the module at all" is never the right bar on a gated column.
+    // Same test as CanRead applies: a scope that reaches only yourself is self-service,
+    // not reporting.
     [Fact]
-    public void PayIsNotOfferedOnContractsHeldOnlyAtSelfScope()
+    public void PayIsNotOfferedOnAPermissionHeldOnlyAtSelfScope()
     {
         ReportDataset employees = ReportCatalogue.Find("employees")!;
 
@@ -445,7 +466,7 @@ public class ReportCatalogueTests
                 },
                 new ModulePermission
                 {
-                    Module = "operations.contracts",
+                    Module = "employee.pay",
                     Access = true,
                     Actions = [PermissionAction.View],
                 },
@@ -459,6 +480,20 @@ public class ReportCatalogueTests
                 .Select(column => column.Key),
             StringComparer.Ordinal);
     }
+
+    // Every module a column names has to be one the permissions matrix can grant.
+    // A RequiresModule naming a key outside the catalogue is a column nobody but the
+    // account owner can ever see, and it fails silently — the column simply never
+    // appears, for everybody, with no error anywhere.
+    [Fact]
+    public void EveryGatedColumnNamesARealModule() =>
+        Assert.All(
+            ReportCatalogue.All
+                .SelectMany(dataset => dataset.Columns)
+                .Select(column => column.RequiresModule)
+                .OfType<string>()
+                .Distinct(StringComparer.Ordinal),
+            module => Assert.Contains(module, ModuleCatalogue.All));
 
     [Fact]
     public void TheOwnerIsOfferedEveryColumn() =>

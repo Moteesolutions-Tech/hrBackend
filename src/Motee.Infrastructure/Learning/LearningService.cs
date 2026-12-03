@@ -101,15 +101,27 @@ internal sealed class LearningService(
     }
 
     public async Task<LearningSummaryDto> SummaryAsync(
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        // The catalogue, unnarrowed: a course is not about a person, and hiding half of
+        // it from a department-scoped viewer would make "3 mandatory courses" mean
+        // something different on every screen it appears on.
         List<Course> courses = await dbContext.Courses
             .AsNoTracking()
             .ToListAsync(cancellationToken);
 
-        List<CourseEnrollment> enrollments = await dbContext.CourseEnrollments
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        IQueryable<CourseEnrollment> taken = dbContext.CourseEnrollments.AsNoTracking();
+
+        // The enrolments are about people, so they narrow. Every figure below except the
+        // three course counts is derived from this list.
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            taken = taken.Where(row => reachable.Contains(row.EmployeeId));
+        }
+
+        List<CourseEnrollment> enrollments = await taken.ToListAsync(cancellationToken);
 
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
 

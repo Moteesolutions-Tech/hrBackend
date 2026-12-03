@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Approvals;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Application.Sickness;
+using Motee.Domain.Approvals;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
 using Motee.Domain.Organisation;
@@ -877,6 +879,143 @@ public class SicknessServiceTests(PostgresFixture fixture)
         PagedResult<SicknessRecordDto> all = await Sickness(provider).ListAsync(new SicknessQuery());
 
         Assert.Equal(new DateOnly(2026, 6, 1), all.Items[0].StartDate);
+    }
+
+    // ── the configured approval chain ───────────────────────────────────────
+
+    // HR could configure an approval chain for sickness absences and nothing read it:
+    // the module's own approve and reject endpoints flipped the status directly, so a
+    // company that set up a chain got a screen of settings with no effect.
+    //
+    // These two pin both halves of the fix — the chain drives the status when one
+    // exists, and nothing changes for the companies that have none.
+    [SkippableFact]
+    public async Task AConfiguredChainDecidesAReportedAbsence()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerUserId = await SicknessChainAsync(provider);
+
+        SicknessRecordDto reported = await ReportedAsync(
+            provider, Illness(start: "2026-06-22", end: "2026-06-24"));
+
+        Assert.Equal(SicknessApprovalStatus.AwaitingApproval, reported.ApprovalStatus);
+
+        // The record now points at the chain rather than waiting for somebody to use
+        // the module's own endpoint.
+        await using (MoteeDbContext read = fixture.CreateContext(_tenantId))
+        {
+            SicknessRecord row = await read.SicknessRecords
+                .FirstAsync(candidate => candidate.Id == reported.Id);
+
+            Assert.NotNull(row.ApprovalInstanceId);
+        }
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            managerUserId.ToString();
+
+        Guid approvalId;
+
+        await using (MoteeDbContext read = fixture.CreateContext(_tenantId))
+        {
+            approvalId = (await read.SicknessRecords
+                .FirstAsync(candidate => candidate.Id == reported.Id))
+                .ApprovalInstanceId!.Value;
+        }
+
+        ApprovalResult decided = await Resolve<IApprovalService>(provider)
+            .DecideAsync(approvalId, ApprovalStepStatus.Rejected, "Not accepted as sickness");
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+
+        SicknessRecordDto? after = await ReadAsync(provider, reported.Id);
+
+        Assert.Equal(SicknessApprovalStatus.Rejected, after!.ApprovalStatus);
+
+        // Nobody owes a return-to-work for an absence that did not happen, and a chain
+        // deciding it has to leave the record in the same shape the module's own path
+        // would.
+        Assert.Equal(RtwStatus.NotDue, after.ReturnToWork.Status);
+    }
+
+    // No chain configured: exactly as before, awaiting somebody's decision through the
+    // module's own endpoints. The chain is an addition for companies that want one, not
+    // a new requirement, and this is the test that stops it becoming one.
+    [SkippableFact]
+    public async Task WithNoChainAnAbsenceStillAwaitsTheModulesOwnDecision()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto reported = await ReportedAsync(
+            provider, Illness(start: "2026-06-22", end: "2026-06-24"));
+
+        Assert.Equal(SicknessApprovalStatus.AwaitingApproval, reported.ApprovalStatus);
+
+        await using (MoteeDbContext read = fixture.CreateContext(_tenantId))
+        {
+            SicknessRecord row = await read.SicknessRecords
+                .FirstAsync(candidate => candidate.Id == reported.Id);
+
+            Assert.Null(row.ApprovalInstanceId);
+        }
+
+        Assert.True((await Sickness(provider).ApproveAsync(reported.Id)).Succeeded);
+
+        Assert.Equal(
+            SicknessApprovalStatus.Approved,
+            (await ReadAsync(provider, reported.Id))!.ApprovalStatus);
+    }
+
+    // A sickness chain with a line manager who can actually act. Bola reports to Cara,
+    // so a LineManager step lands on her. Returns her user id so a test can decide as
+    // her.
+    private async Task<Guid> SicknessChainAsync(ServiceProvider provider)
+    {
+        Guid managerUserId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            // The user is what links a decision to a person; the employee is what the
+            // LineManager resolver lands on. Both, or the step resolves to somebody who
+            // cannot sign in.
+            seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+            {
+                Id = managerUserId,
+                TenantId = _tenantId,
+                EmployeeId = _caraId,
+                FirstName = "Cara",
+                LastName = "Approver",
+                Email = "cara-approver@acme.com",
+                NormalizedEmail = "CARA-APPROVER@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ApprovalTemplateResult created = await Resolve<IApprovalTemplateService>(provider)
+            .CreateAsync(new ApprovalTemplateRequest
+            {
+                DocumentType = ApprovalDocumentTypes.SicknessAbsence,
+                Name = "Sickness approval",
+                IsDefault = true,
+                Steps =
+                [
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "Manager review",
+                        Approver = ApproverResolver.LineManager,
+                        Required = true,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        return managerUserId;
     }
 
     private async Task SeedAsync<T>(T row) where T : class

@@ -186,6 +186,11 @@ public class SicknessRecord : ITenantScoped
 
     public AbsenceState AbsenceState { get; set; } = AbsenceState.Ongoing;
 
+    // The chain deciding it, where the company has configured one. Null when no
+    // sickness chain exists, which is the ordinary case and means the absence was
+    // accepted on reporting rather than left pending for a queue nobody owns.
+    public Guid? ApprovalInstanceId { get; set; }
+
     public List<SicknessDocument> Documents { get; set; } = [];
 
     // The same illness returning inside the scheme's linking window — one

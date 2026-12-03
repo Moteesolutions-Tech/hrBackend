@@ -47,14 +47,19 @@ public class LearningController(ILearningService learning) : ApiControllerBase
             : Ok(found);
     }
 
-    // Company-wide figures, so more than your own records. Named here rather than
-    // narrowed: an aggregate still counts everybody, which is the lower-severity half
-    // of the same gap the dashboards have and is tracked with it.
+    // Figures over more than the caller's own records, so gated above the self-service
+    // floor — and narrowed, which it was not: the enrolment counts covered the whole
+    // company for a department-scoped viewer.
+    //
+    // Caller() is the right scope here, unlike on the dashboard panels: this endpoint is
+    // gated on the one module the figures come from, so what the handler resolved for it
+    // is what the figures need. The dashboard resolves its own because its panels span
+    // several modules and the endpoint's answer would be the wrong one.
     [HttpGet("summary")]
     [ProducesResponseType<LearningSummaryDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Summary(CancellationToken cancellationToken) =>
-        Ok(await learning.SummaryAsync(cancellationToken));
+        Ok(await learning.SummaryAsync(Caller(), cancellationToken));
 
     // Where the company is on the training it has made compulsory.
     [HttpGet("compliance")]

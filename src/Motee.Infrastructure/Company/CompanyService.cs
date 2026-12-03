@@ -213,6 +213,83 @@ internal sealed class CompanyService(
         };
     }
 
+    public async Task<CompanyResult<PinnedNoticeDto?>> SavePinnedNoticeAsync(
+        PinnedNoticeRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentTenant.TenantId is not Guid tenantId)
+        {
+            return CompanyResult<PinnedNoticeDto?>.Failed(CompanyOutcome.NotFound);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        // Whatever is pinned today, tracked so it can be edited or unpinned.
+        Announcement? pinned = await dbContext.Announcements
+            .Where(announcement => announcement.IsPinned)
+            .OrderByDescending(announcement => announcement.PublishedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        // An empty body clears the notice. Unpinned rather than deleted: the company
+        // said this once, and the fact that they did is worth keeping.
+        if (string.IsNullOrWhiteSpace(request.Body))
+        {
+            if (pinned is null)
+            {
+                return CompanyResult<PinnedNoticeDto?>.Ok(null);
+            }
+
+            pinned.IsPinned = false;
+            pinned.UpdatedAt = now;
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            return CompanyResult<PinnedNoticeDto?>.Ok(null);
+        }
+
+        string title = string.IsNullOrWhiteSpace(request.Title)
+            ? "Company notice"
+            : request.Title.Trim();
+
+        if (pinned is not null)
+        {
+            // The same notice, reworded. A new announcement each time would fill the
+            // company's feed with every typo somebody fixed.
+            pinned.Title = title;
+            pinned.Body = request.Body.Trim();
+            pinned.UpdatedAt = now;
+            pinned.PublishedAt ??= now;
+            pinned.Status = AnnouncementStatus.Published;
+        }
+        else
+        {
+            pinned = new Announcement
+            {
+                Id = Guid.NewGuid(),
+
+                // Set explicitly, like every other write that may run before a tenant
+                // is current.
+                TenantId = tenantId,
+                Title = title,
+                Body = request.Body.Trim(),
+                Type = AnnouncementType.General,
+                Status = AnnouncementStatus.Published,
+                Audience = AnnouncementAudience.AllStaff,
+                IsPinned = true,
+                PublishedAt = now,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            dbContext.Announcements.Add(pinned);
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return CompanyResult<PinnedNoticeDto?>.Ok(
+            await PinnedNoticeAsync(cancellationToken));
+    }
+
     private async Task<Tenant?> TenantAsync(bool tracked, CancellationToken cancellationToken)
     {
         if (currentTenant.TenantId is not Guid tenantId)

@@ -765,6 +765,215 @@ internal sealed class BenefitPlanService(
         return _workforce;
     }
 
+    // ── enrolment in an optional plan ───────────────────────────────────────
+
+    public async Task<BenefitEnrolmentResult> EnrolAsync(
+        Guid planId,
+        BenefitEnrolmentRequest request,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        BenefitPlan? plan = await dbContext.BenefitPlans
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == planId, cancellationToken);
+
+        if (plan is null)
+        {
+            return BenefitEnrolmentResult.Failed(BenefitPlanOutcome.NotFound);
+        }
+
+        // Reachable and real. Same answer for both, because telling somebody an id is
+        // real but none of their business is itself a fact about the directory.
+        if (!await reach.ReachesAsync(viewer, request.EmployeeId, cancellationToken)
+            || !await dbContext.Employees.AnyAsync(
+                employee => employee.Id == request.EmployeeId
+                    && employee.Status != EmployeeStatus.Deleted,
+                cancellationToken))
+        {
+            return BenefitEnrolmentResult.Failed(BenefitPlanOutcome.NotFound);
+        }
+
+        // Core cover is automatic. A row for it would change nothing and then disagree
+        // with the eligibility rules the first time they move.
+        if (plan.Enrollment == BenefitEnrollment.Core)
+        {
+            return BenefitEnrolmentResult.Refused(BenefitEnrolmentRefusal.PlanIsAutomatic);
+        }
+
+        // The plan's own eligibility, read through the same path the entitlement screen
+        // uses — so an election cannot be made for cover the screen says they do not
+        // qualify for.
+        EmployeeBenefitsDto? entitlement =
+            await ForEmployeeAsync(request.EmployeeId, Viewer.Everything, cancellationToken);
+
+        if (entitlement is null
+            || !entitlement.Optional.Any(option => option.Plan.Id == planId))
+        {
+            return BenefitEnrolmentResult.Refused(BenefitEnrolmentRefusal.NotEligible);
+        }
+
+        if (request.CoverageLevelId is Guid levelId)
+        {
+            bool known = await dbContext.BenefitCoverageLevels
+                .AnyAsync(level => level.Id == levelId, cancellationToken);
+
+            if (!known)
+            {
+                return BenefitEnrolmentResult.Refused(
+                    BenefitEnrolmentRefusal.WrongCoverageLevel);
+            }
+        }
+
+        bool already = await dbContext.BenefitEnrolments
+            .AnyAsync(
+                row => row.EmployeeId == request.EmployeeId
+                    && row.PlanId == planId
+                    && row.EndDate == null,
+                cancellationToken);
+
+        // Already on it. Refused rather than written twice, because payroll would
+        // deduct twice.
+        if (already)
+        {
+            return BenefitEnrolmentResult.Refused(BenefitEnrolmentRefusal.AlreadyEnrolled);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        TenantFacts tenant = await TenantAsync(cancellationToken);
+
+        BenefitEnrolment enrolment = new()
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = request.EmployeeId,
+            PlanId = planId,
+            CoverageLevelId = request.CoverageLevelId,
+            StartDate = request.StartDate ?? TenantClock.DayOf(now, tenant.TimeZoneId),
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.BenefitEnrolments.Add(enrolment);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return BenefitEnrolmentResult.Ok(
+            await DescribeAsync(enrolment, cancellationToken));
+    }
+
+    public async Task<BenefitEnrolmentResult> EndEnrolmentAsync(
+        Guid planId,
+        Guid employeeId,
+        DateOnly? endOn,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return BenefitEnrolmentResult.Failed(BenefitPlanOutcome.NotFound);
+        }
+
+        BenefitEnrolment? enrolment = await dbContext.BenefitEnrolments
+            .FirstOrDefaultAsync(
+                row => row.EmployeeId == employeeId
+                    && row.PlanId == planId
+                    && row.EndDate == null,
+                cancellationToken);
+
+        if (enrolment is null)
+        {
+            return BenefitEnrolmentResult.Failed(BenefitPlanOutcome.NotFound);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        TenantFacts tenant = await TenantAsync(cancellationToken);
+
+        DateOnly ends = endOn ?? TenantClock.DayOf(now, tenant.TimeZoneId);
+
+        // An end before the start describes nothing real, and the database refuses it
+        // too — checked here so the caller gets a named reason.
+        if (ends < enrolment.StartDate)
+        {
+            return BenefitEnrolmentResult.Refused(BenefitEnrolmentRefusal.EndsBeforeItStarts);
+        }
+
+        // Ended rather than deleted: a leaver's cover stays evidenced for the months
+        // they had it, which is the fact payroll needs.
+        enrolment.EndDate = ends;
+        enrolment.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return BenefitEnrolmentResult.Ok(await DescribeAsync(enrolment, cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<BenefitEnrolmentDto>> EnrolmentsAsync(
+        Guid planId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<BenefitEnrolment> source = dbContext.BenefitEnrolments
+            .AsNoTracking()
+            .Where(row => row.PlanId == planId && row.EndDate == null);
+
+        // Narrowed, because who is on a plan is a list of people — and a
+        // department-scoped viewer may not read the whole company's.
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            source = source.Where(row => reachable.Contains(row.EmployeeId));
+        }
+
+        List<BenefitEnrolment> rows = await source.ToListAsync(cancellationToken);
+
+        List<BenefitEnrolmentDto> described = [];
+
+        foreach (BenefitEnrolment row in rows)
+        {
+            described.Add(await DescribeAsync(row, cancellationToken));
+        }
+
+        return [.. described.OrderBy(row => row.EmployeeName)];
+    }
+
+    private async Task<BenefitEnrolmentDto> DescribeAsync(
+        BenefitEnrolment enrolment,
+        CancellationToken cancellationToken)
+    {
+        string? name = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.Id == enrolment.EmployeeId)
+            .Select(employee => employee.FirstName + " " + employee.LastName)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        string planName = await dbContext.BenefitPlans
+            .AsNoTracking()
+            .Where(plan => plan.Id == enrolment.PlanId)
+            .Select(plan => plan.Name)
+            .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
+
+        string? level = enrolment.CoverageLevelId is Guid levelId
+            ? await dbContext.BenefitCoverageLevels
+                .AsNoTracking()
+                .Where(row => row.Id == levelId)
+                .Select(row => row.Name)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
+        return new BenefitEnrolmentDto
+        {
+            Id = enrolment.Id,
+            EmployeeId = enrolment.EmployeeId,
+            EmployeeName = name,
+            PlanId = enrolment.PlanId,
+            PlanName = planName,
+            CoverageLevelId = enrolment.CoverageLevelId,
+            CoverageLevel = level,
+            StartDate = enrolment.StartDate,
+            EndDate = enrolment.EndDate,
+            IsOpen = BenefitEnrolments.IsOpen(enrolment),
+        };
+    }
+
     // Scoped by id, because tenants are not themselves tenant-scoped — an
     // unfiltered read returns some arbitrary company's row and would file this
     // company's plans under another country.

@@ -109,6 +109,14 @@ public class JobRequisition : ITenantScoped
     // somebody closes it.
     public DateOnly? ExpiryDate { get; set; }
 
+    // Whether staff may apply for it from the internal jobs board.
+    //
+    // A flag here rather than a separate posting record, which would be a second
+    // description of the same vacancy — free to disagree with this one about the title,
+    // the band or whether it is still open, and certain to the first time anybody edited
+    // either.
+    public bool OpenToInternalApplicants { get; set; }
+
     // Which pipeline stages this role uses. Applicants and Hired are always in
     // it; the middle three can be switched off for a role that does not
     // interview or does not make formal offers.

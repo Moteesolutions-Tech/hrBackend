@@ -63,7 +63,7 @@ internal sealed class ExportRunner(
 
             string key = $"exports/{job.TenantId:N}/{job.Id:N}/{fileName}";
 
-            await using (MemoryStream content = new(Encoding.UTF8.GetBytes(built.Body)))
+            await using (MemoryStream content = new(built.Bytes))
             {
                 await storage.SaveAsync(
                     key, content, ContentType(built.Format), cancellationToken);
@@ -113,22 +113,49 @@ internal sealed class ExportRunner(
 
     // One finished export: the bytes, how many rows went into them, what to call the
     // file and which format it actually is.
+    //
+    // Bytes rather than a string, because a workbook is not text. A string body meant
+    // every format had to be something UTF-8 could hold, which is what kept xlsx out.
     private sealed record Built
     {
-        public required string Body { get; init; }
+        public required byte[] Bytes { get; init; }
 
         public required int Rows { get; init; }
 
         public required string Subject { get; init; }
 
         public ReportExportFormat Format { get; init; } = ReportExportFormat.Csv;
+
+        public static Built Text(string body, int rows, string subject, ReportExportFormat format) =>
+            new()
+            {
+                Bytes = Encoding.UTF8.GetBytes(body),
+                Rows = rows,
+                Subject = subject,
+                Format = format,
+            };
     }
 
-    private static string Extension(ReportExportFormat format) =>
-        format == ReportExportFormat.Json ? "json" : "csv";
+    // No discard arm: adding a format breaks the build here rather than quietly producing
+    // a .csv holding something that is not CSV, which opens as one long broken row.
+    // CS8524 — the "somebody cast an int" case — is the only reason a discard would
+    // otherwise be required, and a format only ever arrives through the enum.
+#pragma warning disable CS8524
+    private static string Extension(ReportExportFormat format) => format switch
+    {
+        ReportExportFormat.Json => "json",
+        ReportExportFormat.Xlsx => "xlsx",
+        ReportExportFormat.Csv => "csv",
+    };
 
-    private static string ContentType(ReportExportFormat format) =>
-        format == ReportExportFormat.Json ? "application/json" : "text/csv";
+    private static string ContentType(ReportExportFormat format) => format switch
+    {
+        ReportExportFormat.Json => "application/json",
+        ReportExportFormat.Xlsx =>
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ReportExportFormat.Csv => "text/csv",
+    };
+#pragma warning restore CS8524
 
     private async Task<Built> BuildEmployeesAsync(
         ExportJob job,
@@ -141,7 +168,7 @@ internal sealed class ExportRunner(
 
         // The employee export predates the format option and has no column catalogue
         // behind it, so it stays CSV.
-        return new Built { Body = csv, Rows = rows, Subject = ExportService.EmployeesKind };
+        return Built.Text(csv, rows, ExportService.EmployeesKind, ReportExportFormat.Csv);
     }
 
     // One dataset at a time through the same provider the on-screen report reads, so a
@@ -202,14 +229,26 @@ internal sealed class ExportRunner(
             page++;
         }
 
-        return new Built
+        // The last step, and the only one the format changes. Collecting the rows is the
+        // expensive part and it is the same whichever file comes out, so this is a choice
+        // about how to write them rather than two readers that could disagree.
+        return filters.Format switch
         {
-            Body = filters.Format == ReportExportFormat.Json
-                ? Json(all, columns)
-                : Csv(all, columns),
-            Rows = all.Count,
-            Subject = dataset.Key,
-            Format = filters.Format,
+            ReportExportFormat.Xlsx => new Built
+            {
+                // The dataset's label, not its key: a workbook tab reading "Employees /
+                // Headcount" is the name on the screen it came from, and the writer makes
+                // it legal for Excel.
+                Bytes = ReportWorkbookWriter.Write(dataset.Label, columns, all),
+                Rows = all.Count,
+                Subject = dataset.Key,
+                Format = filters.Format,
+            },
+
+            ReportExportFormat.Json =>
+                Built.Text(Json(all, columns), all.Count, dataset.Key, filters.Format),
+
+            _ => Built.Text(Csv(all, columns), all.Count, dataset.Key, filters.Format),
         };
     }
 

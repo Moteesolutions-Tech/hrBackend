@@ -1,0 +1,106 @@
+using Motee.Domain.Common;
+
+namespace Motee.Domain.Recruitment;
+
+// An employee putting themselves forward for an open role.
+//
+// A different fact from a candidate: the person is already here, their record already
+// says what they do, and the only new thing is that they want the job. CandidateId is
+// left for recruitment to fill when it takes the application into the pipeline, so an
+// internal applicant can be interviewed like any other without this pretending to be a
+// candidate record.
+public enum InternalApplicationStatus
+{
+    Submitted,
+    UnderReview,
+    Shortlisted,
+    Rejected,
+
+    // Pulled by the applicant. Distinct from rejected: nobody turned them down.
+    Withdrawn,
+
+    Appointed,
+}
+
+public class InternalApplication : ITenantScoped
+{
+    public Guid Id { get; set; }
+
+    public Guid TenantId { get; set; }
+
+    public Guid EmployeeId { get; set; }
+
+    public Guid RequisitionId { get; set; }
+
+    public InternalApplicationStatus Status { get; set; } = InternalApplicationStatus.Submitted;
+
+    // Why they want it, in their words — the one part of an internal application that
+    // is theirs rather than already on their record.
+    public string? Statement { get; set; }
+
+    public Guid? CandidateId { get; set; }
+
+    public Guid? DecidedByUserId { get; set; }
+
+    public DateTimeOffset? DecidedAt { get; set; }
+
+    // A rejection with no reason is what makes internal mobility a process people stop
+    // trusting.
+    public string? DecisionNote { get; set; }
+
+    public DateTimeOffset SubmittedAt { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public enum InternalApplicationRefusal
+{
+    None,
+
+    // The role is not open to internal applicants, or is no longer open at all.
+    NotOpen,
+
+    // Applying twice is not two applications, and a second row would show the same
+    // person twice on the shortlist.
+    AlreadyApplied,
+
+    // Deciding one that has already been decided, or withdrawing one that is finished.
+    AlreadyClosed,
+
+    // Somebody else's application.
+    NotYours,
+}
+
+public static class InternalApplications
+{
+    // Whether an application is still live. Rejected and withdrawn are finished;
+    // appointed is finished too, and the happiest kind.
+    public static bool IsOpen(InternalApplicationStatus status) =>
+        status is InternalApplicationStatus.Submitted
+            or InternalApplicationStatus.UnderReview
+            or InternalApplicationStatus.Shortlisted;
+
+    // Whether a requisition may be applied for. Both halves matter: a role can be
+    // flagged for internal applicants and since closed, and showing it would invite
+    // applications to a vacancy that has been filled.
+    public static bool AcceptsInternalApplications(
+        bool openToInternalApplicants,
+        RequisitionStatus status) =>
+        openToInternalApplicants && status == RequisitionStatus.Approved;
+
+    public static InternalApplicationRefusal CanWithdraw(
+        InternalApplication application,
+        Guid employeeId)
+    {
+        if (application.EmployeeId != employeeId)
+        {
+            return InternalApplicationRefusal.NotYours;
+        }
+
+        return IsOpen(application.Status)
+            ? InternalApplicationRefusal.None
+            : InternalApplicationRefusal.AlreadyClosed;
+    }
+}

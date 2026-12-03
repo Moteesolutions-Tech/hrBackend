@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Reports;
 
 namespace Motee.Application.Reports;
 
@@ -40,6 +41,112 @@ public interface IReportService
     Task<ReportExportResult> ExportAsync(
         ReportExportRequest request,
         CancellationToken cancellationToken = default);
+
+    // ── saved definitions ───────────────────────────────────────────────────
+
+    // A report somebody asked for once and wants to ask again — the definition, never
+    // the rows. Storing the answer would mean a report that was true in March still
+    // reads as March in December.
+    //
+    // Datasets the caller may not read are left out, for the same reason the catalogue
+    // leaves them out: a saved report that always comes back forbidden is a menu item
+    // the kitchen will not cook.
+    Task<IReadOnlyList<SavedReportDto>> SavedAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<SavedReportResult> SaveAsync(
+        Guid? id,
+        SavedReportRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<SavedReportResult> RemoveSavedAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record SavedReportRequest
+{
+    public required string Name { get; init; }
+
+    public string? Description { get; init; }
+
+    public required string Dataset { get; init; }
+
+    public IReadOnlyList<string>? Columns { get; init; }
+
+    public IReadOnlyDictionary<string, string?>? Filters { get; init; }
+
+    public bool IsShared { get; init; } = true;
+}
+
+public sealed record SavedReportDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public string? Description { get; init; }
+
+    public required string Dataset { get; init; }
+
+    // The dataset's own label, so the list reads as "Employees" rather than
+    // "employees".
+    public string? DatasetLabel { get; init; }
+
+    public required IReadOnlyList<string> Columns { get; init; }
+
+    public required IReadOnlyDictionary<string, string?> Filters { get; init; }
+
+    public required bool IsShared { get; init; }
+
+    // Whether the caller wrote it, which is what the screen needs to decide between
+    // "your draft" and "shared by somebody".
+    public required bool IsMine { get; init; }
+
+    public required DateTimeOffset CreatedAt { get; init; }
+
+    public DateTimeOffset? UpdatedAt { get; init; }
+}
+
+// Its own outcome rather than ReportOutcome: a saved definition can fail in ways a run
+// cannot — a name already taken, somebody else's private draft — and borrowing
+// NotFilterable to mean "duplicate name" is the kind of reuse that makes a refusal read
+// as the wrong problem.
+public enum SavedReportOutcome
+{
+    Succeeded,
+    NotFound,
+    Refused,
+}
+
+public sealed record SavedReportResult
+{
+    public required SavedReportOutcome Outcome { get; init; }
+
+    public SavedReportDto? Report { get; init; }
+
+    public SavedReportRefusal Refusal { get; init; }
+
+    // Which column or dataset was refused, so the message can name it.
+    public string? Offending { get; init; }
+
+    public bool Succeeded => Outcome == SavedReportOutcome.Succeeded;
+
+    public static SavedReportResult NotFound() =>
+        new() { Outcome = SavedReportOutcome.NotFound };
+
+    public static SavedReportResult Refused(
+        SavedReportRefusal refusal,
+        string? offending = null) =>
+        new()
+        {
+            Outcome = SavedReportOutcome.Refused,
+            Refusal = refusal,
+            Offending = offending,
+        };
+
+    public static SavedReportResult Ok(SavedReportDto report) =>
+        new() { Outcome = SavedReportOutcome.Succeeded, Report = report };
 }
 
 public enum ReportOutcome
