@@ -10,6 +10,7 @@ using Motee.Domain.Attendance;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Contracts;
+using Motee.Domain.Documents;
 using Motee.Domain.Employees;
 using Motee.Domain.Learning;
 using Motee.Domain.Offboarding;
@@ -1557,6 +1558,357 @@ public class ReportServiceTests(PostgresFixture fixture)
                         Access = true,
                         Actions = [PermissionAction.View],
                     }),
+                ],
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.UserAccessLevels.Add(new UserAccessLevel
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                UserId = userId,
+                AccessLevelId = levelId,
+                AssignedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+    }
+
+    // ── document acknowledgement ────────────────────────────────────────────
+    //
+    // The last dataset in the catalogue with no provider. Its own section because it
+    // is the one report whose rows are not a register: there is no table of
+    // "assignments" to page, so the rows are the cross product of a policy and the
+    // people it is assigned to, and the acknowledgements are joined onto that.
+    //
+    // Which is the whole reason it exists. The screen's description is "who has read
+    // and acknowledged assigned company policies — and who hasn't", and the second
+    // half cannot be answered from the acknowledgement table: it holds only the
+    // people who did.
+
+    private async Task<Guid> PolicyAsync(
+        AssignmentScope assignment,
+        string name = "Code of Conduct",
+        IReadOnlyList<Guid>? departmentIds = null,
+        bool requiresAcknowledgement = true)
+    {
+        Guid documentId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid folderId = Guid.NewGuid();
+
+        seed.DocumentFolders.Add(new DocumentFolder
+        {
+            Id = folderId,
+            TenantId = _tenantId,
+            Name = "Policies",
+            CreatedAt = _clock.GetUtcNow(),
+        });
+
+        seed.HrDocuments.Add(new HrDocument
+        {
+            Id = documentId,
+            TenantId = _tenantId,
+            FolderId = folderId,
+            Name = name,
+            Category = DocumentCategory.Policy,
+            Assignment = assignment,
+            AssignedDepartmentIds = [.. departmentIds ?? []],
+            RequiresAcknowledgement = requiresAcknowledgement,
+            CreatedAt = _clock.GetUtcNow().AddDays(-30),
+            UpdatedAt = _clock.GetUtcNow().AddDays(-30),
+        });
+
+        seed.DocumentVersions.Add(new DocumentVersion
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            DocumentId = documentId,
+            Version = 1,
+            StoredFileId = Guid.NewGuid(),
+            SizeBytes = 1024,
+            UploadedAt = _clock.GetUtcNow().AddDays(-30),
+        });
+
+        await seed.SaveChangesAsync();
+
+        return documentId;
+    }
+
+    private async Task AcknowledgeAsync(Guid documentId, Guid employeeId, int version = 1)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid versionId = await seed.DocumentVersions
+            .Where(row => row.DocumentId == documentId && row.Version == version)
+            .Select(row => row.Id)
+            .FirstAsync();
+
+        seed.DocumentAcknowledgements.Add(new DocumentAcknowledgement
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            DocumentId = documentId,
+            VersionId = versionId,
+            EmployeeId = employeeId,
+            AcknowledgedAt = _clock.GetUtcNow().AddDays(-27),
+        });
+
+        await seed.SaveChangesAsync();
+    }
+
+    // The row that cannot come from the acknowledgement table.
+    [SkippableFact]
+    public async Task AGlobalPolicyProducesARowForEverybodyIncludingWhoHasNotAgreed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ada = await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Bem", _salesId);
+
+        Guid policyId = await PolicyAsync(AssignmentScope.Global);
+
+        await AcknowledgeAsync(policyId, ada);
+
+        ReportRunResult run = await RunAsync(provider, "document-acknowledgement");
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(2, run.Table!.Rows.TotalItems);
+
+        IReadOnlyDictionary<string, string?> agreed = run.Table.Rows.Items
+            .Single(row => row["employee"] == "Ada Adeyemi");
+
+        Assert.Equal("Acknowledged", agreed["status"]);
+        Assert.Equal("2026-06-03", agreed["acknowledgedOn"]);
+        Assert.Equal("Code of Conduct", agreed["document"]);
+        Assert.Equal("Engineering", agreed["department"]);
+
+        IReadOnlyDictionary<string, string?> outstanding = run.Table.Rows.Items
+            .Single(row => row["employee"] == "Bem Adeyemi");
+
+        Assert.Equal("Outstanding", outstanding["status"]);
+        Assert.True(string.IsNullOrEmpty(outstanding["acknowledgedOn"]));
+
+        // The policy's own date, there being no per-person assignment for a global one.
+        Assert.Equal("2026-05-31", outstanding["assignedOn"]);
+    }
+
+    [SkippableFact]
+    public async Task ADepartmentPolicyOnlyReachesThatDepartment()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Bem", _salesId);
+
+        await PolicyAsync(
+            AssignmentScope.Department,
+            name: "Engineering Handbook",
+            departmentIds: [_engineeringId]);
+
+        ReportRunResult run = await RunAsync(provider, "document-acknowledgement");
+
+        IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
+
+        Assert.Equal("Ada Adeyemi", row["employee"]);
+    }
+
+    // A share has a date of its own, unlike a global or departmental policy.
+    [SkippableFact]
+    public async Task ASpecificPolicyReachesWhoeverItWasSharedWith()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ada = await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Bem", _salesId);
+
+        Guid policyId = await PolicyAsync(AssignmentScope.Specific, name: "Contract Addendum");
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.DocumentShares.Add(new DocumentShare
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                DocumentId = policyId,
+                EmployeeId = ada,
+                SharedAt = _clock.GetUtcNow().AddDays(-5),
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportRunResult run = await RunAsync(provider, "document-acknowledgement");
+
+        IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
+
+        Assert.Equal("Ada Adeyemi", row["employee"]);
+        Assert.Equal("2026-06-25", row["assignedOn"]);
+    }
+
+    // An acknowledgement is against a version, not the document — one that survived a
+    // reupload would let a company claim their staff agreed to a policy none of them
+    // has seen. So agreeing to version 1 and then having version 2 published reads as
+    // outstanding, which is right: they have not seen what is in force.
+    [SkippableFact]
+    public async Task AgreeingToAnOlderVersionIsStillOutstanding()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ada = await HireAsync(provider, "Ada", _engineeringId);
+
+        Guid policyId = await PolicyAsync(AssignmentScope.Global);
+
+        await AcknowledgeAsync(policyId, ada);
+
+        // Asserted before the reupload, so this cannot pass by the row having been
+        // outstanding all along.
+        ReportRunResult before = await RunAsync(provider, "document-acknowledgement");
+
+        Assert.Equal("Acknowledged", Assert.Single(before.Table!.Rows.Items)["status"]);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.DocumentVersions.Add(new DocumentVersion
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                DocumentId = policyId,
+                Version = 2,
+                StoredFileId = Guid.NewGuid(),
+                SizeBytes = 2048,
+                UploadedAt = _clock.GetUtcNow(),
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportRunResult after = await RunAsync(provider, "document-acknowledgement");
+
+        Assert.Equal("Outstanding", Assert.Single(after.Table!.Rows.Items)["status"]);
+    }
+
+    [SkippableFact]
+    public async Task ADocumentThatNeedsNoAcknowledgementIsNotInTheReport()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+
+        await PolicyAsync(AssignmentScope.Global, requiresAcknowledgement: false);
+
+        ReportRunResult run = await RunAsync(provider, "document-acknowledgement");
+
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
+    }
+
+    [SkippableFact]
+    public async Task TheStatusFilterSeparatesTheChasedFromTheDone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ada = await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Bem", _salesId);
+
+        Guid policyId = await PolicyAsync(AssignmentScope.Global);
+
+        await AcknowledgeAsync(policyId, ada);
+
+        ReportRunResult outstanding = await RunAsync(
+            provider,
+            "document-acknowledgement",
+            new Dictionary<string, string?> { ["status"] = "Outstanding" });
+
+        Assert.Equal("Bem Adeyemi", Assert.Single(outstanding.Table!.Rows.Items)["employee"]);
+
+        ReportRunResult done = await RunAsync(
+            provider,
+            "document-acknowledgement",
+            new Dictionary<string, string?> { ["status"] = "Acknowledged" });
+
+        Assert.Equal("Ada Adeyemi", Assert.Single(done.Table!.Rows.Items)["employee"]);
+    }
+
+    // The same narrowing as every other dataset: a report is the same data in a
+    // different shape, so a department-scoped HR user chasing a company-wide policy
+    // gets their own departments and not the company.
+    [SkippableFact]
+    public async Task ADepartmentScopedViewerSeesOnlyTheirOwnPeople()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId);
+        await HireAsync(provider, "Bem", _salesId);
+
+        await PolicyAsync(AssignmentScope.Global);
+
+        // Asserted as the owner first, so the narrowed count below is a narrowing
+        // rather than an empty report.
+        Assert.Equal(2, (await RunAsync(provider, "document-acknowledgement"))
+            .Table!.Rows.TotalItems);
+
+        await ActScopedToAsync(provider, _engineeringId);
+
+        ReportRunResult run = await RunAsync(provider, "document-acknowledgement");
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        Assert.Equal("Ada Adeyemi", Assert.Single(run.Table!.Rows.Items)["employee"]);
+    }
+
+    // Signs in as somebody holding the documents module scoped to one department.
+    //
+    // Distinct from ActWithLevelAsync above, which grants Everything: a narrowing test
+    // needs a scope that actually narrows, and granting All and then asserting a
+    // narrowed result would pass for the wrong reason.
+    private async Task ActScopedToAsync(ServiceProvider provider, Guid departmentId)
+    {
+        Guid userId = Guid.NewGuid();
+        Guid levelId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Users.Add(new ApplicationUser
+            {
+                Id = userId,
+                TenantId = _tenantId,
+                FirstName = "Scoped",
+                LastName = "Hr",
+                Email = "scoped-hr@acme.com",
+                NormalizedEmail = "SCOPED-HR@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.AccessLevels.Add(new AccessLevel
+            {
+                Id = levelId,
+                TenantId = _tenantId,
+                Name = "Department HR",
+                Kind = AccessLevelKind.Custom,
+                Status = AccessLevelStatus.Active,
+                Scope = DataScope.Departments(departmentId),
+                Permissions =
+                [
+                    new ModulePermission
+                    {
+                        Module = "operations.documents",
+                        Access = true,
+                        Actions = [PermissionAction.View],
+                    },
                 ],
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,

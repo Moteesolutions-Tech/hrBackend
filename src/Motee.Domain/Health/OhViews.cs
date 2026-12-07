@@ -25,9 +25,14 @@ public static class OhNextActions
 
     private const int ReportAfterDays = 14;
 
-    public static OhNextAction? Of(OhReferral referral, DateOnly today)
+    // thresholdDays is the enrolled scheme's occupationalHealthAfterDays, or
+    // null for the statutory four weeks. It changes both the date this chases
+    // towards and the number the prompt quotes — a company that set fourteen
+    // days reading "passed 28 days" would rightly not trust the screen.
+    public static OhNextAction? Of(OhReferral referral, DateOnly today, int? thresholdDays = null)
     {
-        OhStage stage = OhStages.Of(referral, today);
+        OhStage stage = OhStages.Of(referral, today, thresholdDays);
+        int threshold = OhStages.ThresholdOr(thresholdDays);
 
         return stage switch
         {
@@ -35,12 +40,18 @@ public static class OhNextActions
             {
                 Label = "Watch the absence against the referral threshold",
                 Owner = "Line manager",
-                Due = referral.AbsenceStartDate?.AddDays(OhStages.ReferralThresholdDays),
+
+                // No date where the scheme says never. A due date computed from
+                // "never" is some day in the year five million, which a board
+                // sorted by due date puts last and a person reads as a bug.
+                Due = OhStages.EverReached(thresholdDays)
+                    ? referral.AbsenceStartDate?.AddDays(threshold)
+                    : null,
             },
 
             OhStage.ThresholdReached => new OhNextAction
             {
-                Label = $"Absence has passed {OhStages.ReferralThresholdDays} days — alert HR",
+                Label = $"Absence has passed {threshold} days — alert HR",
                 Owner = "Line manager",
                 Due = today,
             },
@@ -166,16 +177,17 @@ public static class OhBoard
         OhReferral referral,
         int adjustmentCount,
         OhBoardTab tab,
-        DateOnly today)
+        DateOnly today,
+        int? thresholdDays = null)
     {
-        OhStage stage = OhStages.Of(referral, today);
+        OhStage stage = OhStages.Of(referral, today, thresholdDays);
 
         return tab switch
         {
             OhBoardTab.All => true,
 
-            OhBoardTab.ActionRequired =>
-                stage != OhStage.Closed && OhNextActions.Of(referral, today) is not null,
+            OhBoardTab.ActionRequired => stage != OhStage.Closed
+                && OhNextActions.Of(referral, today, thresholdDays) is not null,
 
             OhBoardTab.AwaitingProvider => OhStages.AwaitsClinician(stage),
 

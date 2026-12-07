@@ -367,6 +367,9 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
 
     // A level with nobody in it is a queue nobody will ever open. Saying so at submission
     // is the difference between a chain that stalls visibly and one that stalls silently.
+    //
+    // This tenant has no owner, which is why it resolves to nobody at all. A real tenant
+    // always has one, and there the owner catches it — see AnEmptyLevelFallsToTheOwner.
     [SkippableFact]
     public async Task AnEmptyLevelResolvesToNobody()
     {
@@ -394,6 +397,154 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
         await TemplateAsync(provider, emptyRoleId);
 
         Assert.Equal(ApprovalOutcome.Unstartable, (await StartAsync(provider, _outsiderUserId)).Outcome);
+    }
+
+    // ── the owner as the approver of last resort ────────────────────────────
+    //
+    // A new company holds none of its own access levels: the levels are seeded, the jobs
+    // they describe are not given out until somebody is hired into them. Every seeded
+    // chain routing a step to Payroll & Finance or HR Admin therefore pointed at an empty
+    // queue, and the test above is what that does — the request is refused outright, so a
+    // company could not file an expense claim on its first day.
+    //
+    // The owner catches those. Not by holding the level, which would make the registrant
+    // the HR admin by construction and is the thing TenantRegistrationService deliberately
+    // stopped doing — but by the bypass they already have, which exists so that a company
+    // can never be locked out by how its own levels are configured. It applies only while
+    // the level has nobody in it, so it disappears the day somebody is appointed.
+
+    private async Task<Guid> OwnerAsync()
+    {
+        Guid ownerUserId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Users.Add(new ApplicationUser
+        {
+            Id = ownerUserId,
+            TenantId = _tenantId,
+            IsOwner = true,
+
+            // No employee record, and permanently so: ck_users_owner_is_not_an_employee
+            // forbids one. The owner is an account, not a member of staff.
+            EmployeeId = null,
+            FirstName = "Ngozi",
+            LastName = "Balogun",
+            Email = "owner@acme.com",
+            NormalizedEmail = "OWNER@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return ownerUserId;
+    }
+
+    private async Task<Guid> EmptyLevelAsync(string name)
+    {
+        Guid levelId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.AccessLevels.Add(new AccessLevel
+        {
+            Id = levelId,
+            TenantId = _tenantId,
+            Name = name,
+            Status = AccessLevelStatus.Active,
+            Kind = AccessLevelKind.Custom,
+            Scope = DataScope.Everything,
+            Permissions = [],
+        });
+
+        await seed.SaveChangesAsync();
+
+        return levelId;
+    }
+
+    [SkippableFact]
+    public async Task AnEmptyLevelFallsToTheOwner()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ownerUserId = await OwnerAsync();
+        Guid financeId = await EmptyLevelAsync("Payroll & Finance");
+
+        await TemplateAsync(provider, financeId);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+        Assert.False(started.Approval!.IsBlocked);
+
+        // Still a role step. The owner is who may act on it, not what it asks for, so the
+        // screen goes on naming the level rather than naming the owner.
+        Assert.Equal(financeId, started.Approval.CurrentStep!.ResolvedRoleId);
+
+        ApprovalResult decided = await As(provider, ownerUserId)
+            .DecideAsync(started.Approval.Id, ApprovalStepStatus.Approved);
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+        Assert.Equal(ApprovalStatus.Approved, decided.Approval!.Status);
+    }
+
+    // The queue, not only the decision. A fallback the owner cannot see is one they will
+    // never act on, and the request would stall just as surely as before.
+    [SkippableFact]
+    public async Task TheFallbackShowsUpInTheOwnersQueue()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ownerUserId = await OwnerAsync();
+        Guid financeId = await EmptyLevelAsync("Payroll & Finance");
+
+        await TemplateAsync(provider, financeId);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+
+        PagedResult<ApprovalDto> queue = await As(provider, ownerUserId)
+            .MyQueueAsync(new PagedQuery());
+
+        Assert.Equal(started.Approval!.Id, Assert.Single(queue.Items).Id);
+
+        // And not in the queue of somebody who merely works there.
+        Assert.Empty((await As(provider, _outsiderUserId).MyQueueAsync(new PagedQuery())).Items);
+    }
+
+    // The bypass is for a level nobody holds, not for every level. Once the company has
+    // appointed somebody the owner is out of it — otherwise the chain would never stop
+    // being approvable by the one account that answers to nobody.
+    [SkippableFact]
+    public async Task TheOwnerStandsDownOnceSomebodyHoldsTheLevel()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ownerUserId = await OwnerAsync();
+
+        await TemplateAsync(provider);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+
+        // _roleId is held by Ada and Cara, so the owner has no business here.
+        ApprovalResult refused = await As(provider, ownerUserId)
+            .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Approved);
+
+        Assert.Equal(ApprovalOutcome.NotTheApprover, refused.Outcome);
+
+        Assert.Empty((await As(provider, ownerUserId).MyQueueAsync(new PagedQuery())).Items);
+
+        // The people who do hold it are unaffected.
+        Assert.True(
+            (await As(provider, _firstHolderUserId)
+                .DecideAsync(started.Approval.Id, ApprovalStepStatus.Approved)).Succeeded);
     }
 
     // Caught at save rather than left to fail at resolution, where it would present as an

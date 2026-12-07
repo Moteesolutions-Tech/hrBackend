@@ -22,11 +22,35 @@ internal sealed class OhService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
     IAuditTrail audit,
+    Sickness.SicknessRuleResolver rules,
     TimeProvider timeProvider) : IOhService
 {
     private const string Module = "time-payroll.occupational-health";
 
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
+
+    // The referral threshold each of these people is on, read from their sickness
+    // scheme. Resolved for the whole page at once: the board is one row per case and
+    // asking per row would be a query per row.
+    //
+    // Keyed by employee rather than by case because the setting belongs to the person's
+    // scheme, and one person can have several cases on the board.
+    private async Task<Func<Guid, int?>> ThresholdsAsync(
+        IEnumerable<Guid> employeeIds,
+        CancellationToken cancellationToken)
+    {
+        Guid[] ids = [.. employeeIds.Distinct()];
+
+        Sickness.SicknessRuleSet governing = await rules.ForAsync(ids, cancellationToken);
+
+        // Resolved at today rather than at the absence start, unlike the return-to-work
+        // rules. The threshold is a live prompt — "this absence is long enough to ask a
+        // clinician" is advice about now, and a company that shortened it this week
+        // means it to apply to the absence running this week.
+        DateOnly today = await _calendar.TodayAsync(cancellationToken);
+
+        return employeeId => governing.On(employeeId, today).OhThresholdDays;
+    }
 
     // ── the board ──────────────────────────────────────────────────────────
 
@@ -113,11 +137,14 @@ internal sealed class OhService(
 
         List<OhReferral> open = [.. all.Where(OhStages.IsOpen)];
 
+        Func<Guid, int?> threshold = await ThresholdsAsync(
+            open.Select(referral => referral.EmployeeId), cancellationToken);
+
         return new OhTally
         {
             Open = open.Count,
-            AwaitingProvider = open.Count(referral =>
-                OhStages.AwaitsClinician(OhStages.Of(referral, today))),
+            AwaitingProvider = open.Count(referral => OhStages.AwaitsClinician(
+                OhStages.Of(referral, today, threshold(referral.EmployeeId)))),
             WithAdjustments = open.Count(referral =>
                 adjustmentCounts.GetValueOrDefault(referral.Id) > 0),
             ReviewsDue = open.Count(referral => OhRules.ReviewIsDue(referral, today)),
@@ -125,7 +152,8 @@ internal sealed class OhService(
             // The number this whole screen exists to keep at zero: somebody
             // past the threshold whom nobody has referred.
             PastThresholdUnreferred = open.Count(referral =>
-                OhStages.Of(referral, today) is OhStage.ThresholdReached or OhStage.HrAlerted),
+                OhStages.Of(referral, today, threshold(referral.EmployeeId))
+                    is OhStage.ThresholdReached or OhStage.HrAlerted),
 
             Closed = all.Count - open.Count,
         };
@@ -141,7 +169,22 @@ internal sealed class OhService(
     {
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
 
-        DateOnly cutoff = today.AddDays(-OhStages.ReferralThresholdDays);
+        // The widest net any scheme in this tenant could ask for, so the SQL below
+        // cannot filter out somebody a shorter threshold wants to see. The exact
+        // per-person threshold is applied in memory further down — this only decides
+        // how much to fetch.
+        //
+        // Statutory four weeks is the floor whatever the schemes say, because anybody
+        // on no scheme is judged by it, and most people are on no scheme.
+        int shortest = Math.Min(
+            OhStages.ReferralThresholdDays,
+            await dbContext.SicknessSchemes
+                .AsNoTracking()
+                .Where(scheme => scheme.OccupationalHealthAfterDays > 0)
+                .Select(scheme => (int?)scheme.OccupationalHealthAfterDays)
+                .MinAsync(cancellationToken) ?? OhStages.ReferralThresholdDays);
+
+        DateOnly cutoff = today.AddDays(-shortest);
 
         // Anybody already on the board, open or closed. A closed referral still
         // counts: the absence was looked at, and resurfacing it as a candidate
@@ -166,6 +209,9 @@ internal sealed class OhService(
             .ToListAsync(cancellationToken);
 
         List<OhCandidateDto> candidates = [];
+
+        Func<Guid, int?> threshold = await ThresholdsAsync(
+            absences.Select(absence => absence.EmployeeId), cancellationToken);
 
         foreach (var absence in absences)
         {
@@ -192,6 +238,16 @@ internal sealed class OhService(
 
             int days = today.DayNumber - absence.StartDate.DayNumber;
 
+            int? theirs = threshold(absence.EmployeeId);
+
+            // Their own threshold, not the one the query fetched by. Somebody on a
+            // 60-day scheme whose absence has run 30 days was pulled back by the wide
+            // cutoff above and does not belong on this list yet.
+            if (!OhStages.EverReached(theirs) || days < OhStages.ThresholdOr(theirs))
+            {
+                continue;
+            }
+
             candidates.Add(new OhCandidateDto
             {
                 EmployeeId = absence.EmployeeId,
@@ -199,7 +255,7 @@ internal sealed class OhService(
                 SicknessRecordId = absence.Id,
                 AbsenceStartDate = absence.StartDate,
                 AbsenceDays = days,
-                DaysPastThreshold = days - OhStages.ReferralThresholdDays,
+                DaysPastThreshold = days - OhStages.ThresholdOr(theirs),
             });
         }
 
@@ -739,6 +795,9 @@ internal sealed class OhService(
         Dictionary<Guid, int> adjustmentCounts = await AdjustmentCountsAsync(
             [.. all.Select(referral => referral.Id)], cancellationToken);
 
+        Func<Guid, int?> threshold = await ThresholdsAsync(
+            all.Select(referral => referral.EmployeeId), cancellationToken);
+
         // The tab and the stage are both questions about today, so neither can
         // be asked in SQL without writing the threshold rule twice. One row per
         // case is small enough to narrow in memory.
@@ -748,7 +807,8 @@ internal sealed class OhService(
                 referral,
                 adjustmentCounts.GetValueOrDefault(referral.Id),
                 query.Tab,
-                today)),
+                today,
+                threshold(referral.EmployeeId))),
         ];
 
         if (query.ReviewsDue is true)
@@ -864,11 +924,15 @@ internal sealed class OhService(
 
         Dictionary<Guid, Person> people = await PeopleAsync(peopleIds, cancellationToken);
 
+        Func<Guid, int?> threshold = await ThresholdsAsync(
+            referrals.Select(referral => referral.EmployeeId), cancellationToken);
+
         return
         [
             .. referrals.Select(referral =>
             {
                 Person? person = people.GetValueOrDefault(referral.EmployeeId);
+                int? theirs = threshold(referral.EmployeeId);
 
                 return new OhCaseDto
                 {
@@ -883,7 +947,7 @@ internal sealed class OhService(
                     AbsenceDays = OhRules.AbsenceDays(referral, today),
                     ReferralDate = referral.ReferralDate,
                     AssessmentDate = referral.AssessmentDate,
-                    Stage = OhStages.Of(referral, today),
+                    Stage = OhStages.Of(referral, today, theirs),
                     RecordedStage = referral.Stage,
                     Fitness = referral.Fitness,
                     ReasonableAdjustmentsConsidered = referral.ReasonableAdjustmentsConsidered,
@@ -903,8 +967,8 @@ internal sealed class OhService(
                             .Select(adjustment => Describe(adjustment, people, today)),
                     ],
                     LinkedAbsences = linked.GetValueOrDefault(referral.Id) ?? [],
-                    NextAction = OhNextActions.Of(referral, today),
-                    NextStages = OhStages.NextFrom(OhStages.Of(referral, today)),
+                    NextAction = OhNextActions.Of(referral, today, theirs),
+                    NextStages = OhStages.NextFrom(OhStages.Of(referral, today, theirs)),
                 };
             }),
         ];

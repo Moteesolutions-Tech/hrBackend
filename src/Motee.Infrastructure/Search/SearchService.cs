@@ -22,6 +22,8 @@ internal sealed class SearchService(
     IEmployeeService employees,
     IDocumentService documents,
     IAnnouncementService announcements,
+    Application.Knowledge.IKnowledgeService knowledge,
+    Application.Helpdesk.IHelpdeskService helpdesk,
     ICurrentEmployee currentEmployee,
     IUserPermissions permissions,
     IRequestContext requestContext) : ISearchService
@@ -71,6 +73,10 @@ internal sealed class SearchService(
                 SearchKind.Document => await DocumentsAsync(
                     kind, term, limit, viewer, cancellationToken),
                 SearchKind.Announcement => await AnnouncementsAsync(
+                    kind, term, limit, cancellationToken),
+                SearchKind.Knowledge => await KnowledgeAsync(
+                    kind, term, limit, cancellationToken),
+                SearchKind.Ticket => await TicketsAsync(
                     kind, term, limit, cancellationToken),
 
                 // Unreachable through the catalogue, which only declares kinds with a
@@ -195,6 +201,71 @@ internal sealed class SearchService(
                     Id = announcement.Id,
                     Title = announcement.Title,
                     Subtitle = announcement.Type.ToString(),
+                }),
+        ];
+    }
+
+    // Published articles, searched by the module's own query rather than filtered here.
+    //
+    // PublishedAsync already means "what the company can read", which is the narrowing
+    // a search needs — and its KnowledgeQuery carries a Search term that spans title,
+    // summary and body, so the term goes into the query and the database does the work.
+    private async Task<IReadOnlyList<SearchHitDto>> KnowledgeAsync(
+        SearchableKind kind,
+        string term,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        Application.Knowledge.KnowledgeListDto found = await knowledge.PublishedAsync(
+            new Application.Knowledge.KnowledgeQuery { Search = term, PageSize = limit },
+            cancellationToken);
+
+        return
+        [
+            .. found.Articles.Items.Select(article => new SearchHitDto
+            {
+                Type = kind.Key,
+                Group = kind.Group,
+                Id = article.Id,
+                Title = article.Title,
+                Subtitle = article.Category.ToString(),
+            }),
+        ];
+    }
+
+    // The caller's own tickets, filtered in memory.
+    //
+    // MineAsync takes no term, and that is the trade being made deliberately: it is
+    // the one read that already means "mine", and one person's tickets are a short
+    // list. Searching the whole ticket table with a term would mean resolving who may
+    // see which ticket a second time, which is the copy worth avoiding — the same
+    // reasoning as the announcement feed above.
+    private async Task<IReadOnlyList<SearchHitDto>> TicketsAsync(
+        SearchableKind kind,
+        string term,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<Application.Helpdesk.TicketDto> mine =
+            await helpdesk.MineAsync(cancellationToken);
+
+        return
+        [
+            .. mine
+                .Where(ticket =>
+                    ticket.Subject.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || ticket.Reference.Contains(term, StringComparison.OrdinalIgnoreCase))
+                .Take(limit)
+                .Select(ticket => new SearchHitDto
+                {
+                    Type = kind.Key,
+                    Group = kind.Group,
+                    Id = ticket.Id,
+                    Title = ticket.Subject,
+
+                    // The reference is what somebody quotes in a chase-up email, so it
+                    // earns its place next to the status.
+                    Subtitle = Joined(ticket.Reference, ticket.Status.ToString()),
                 }),
         ];
     }

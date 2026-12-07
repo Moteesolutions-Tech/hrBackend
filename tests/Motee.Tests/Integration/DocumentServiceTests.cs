@@ -241,12 +241,23 @@ public class DocumentServiceTests(PostgresFixture fixture)
 
         IDocumentService documents = Resolve<IDocumentService>(provider);
 
-        CreateDocumentRequest request = await DocumentAsync(provider);
-        await documents.CreateAsync(request);
+        // Its own folder, not the shared one AnyFolderAsync reaches for. Registration
+        // seeds Policies as a System folder, and a System folder is refused as
+        // undeletable before emptiness is ever considered — which is the right order and
+        // the wrong refusal to be asserting here.
+        Guid folderId = (await documents.CreateFolderAsync(
+            new FolderRequest { Name = "Q4 board papers" })).Folder!.Id;
+
+        CreateDocumentRequest request = await DocumentAsync(provider) with
+        {
+            FolderId = folderId,
+        };
+
+        Assert.True((await documents.CreateAsync(request)).Succeeded);
 
         Assert.Equal(
             DocumentOutcome.FolderNotEmpty,
-            await documents.DeleteFolderAsync(request.FolderId));
+            await documents.DeleteFolderAsync(folderId));
     }
 
     // ── documents and versions ──────────────────────────────────────────────

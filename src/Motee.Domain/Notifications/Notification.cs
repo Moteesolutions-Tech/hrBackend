@@ -33,6 +33,28 @@ public enum NotificationKind
     // up" is a note to oneself, and sending it to the whole HR team would make
     // people stop setting them.
     NoteReminderDue,
+
+    // The four below are events rather than standing conditions, which makes
+    // them the first of their sort here. Everything above is something that is
+    // still true tomorrow — a contract expiring, a timesheet not handed in —
+    // raised by the nightly sweep and worth re-raising until it is dealt with.
+    // These happened once, at a moment, and the recipients are whoever the
+    // employee's leave or sickness scheme says should hear about them.
+    //
+    // Idempotence still carries: the key is kind, recipient and subject, and
+    // the subject is the record. Reporting the same absence twice tells the
+    // same person once, which is what saves a retried request from doubling
+    // somebody's bell.
+    SicknessReported,
+
+    SicknessReturned,
+
+    LeaveRequested,
+
+    // Approved, rejected or withdrawn. One kind rather than three because a
+    // company silencing "leave decisions" means all of them, and three
+    // switches that are always set together are two switches too many.
+    LeaveDecided,
 }
 
 // How it reads, which is the icon and colour the client picks.

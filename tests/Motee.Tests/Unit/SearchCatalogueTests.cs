@@ -53,11 +53,15 @@ public class SearchCatalogueTests
 
     // Ignored rather than refused: a client asking for a kind we have not built yet
     // should get the kinds that do exist, not a 400 for the whole search.
+    //
+    // "project" is the real example, and the one kind still absent — the projects
+    // register narrows nothing, so a search kind over it would hand back every
+    // project in the tenant.
     [Fact]
     public void AnUnknownKindIsIgnoredRatherThanRefused() =>
         Assert.Equal(
             ["employee"],
-            SearchCatalogue.Resolve(["employee", "knowledge"])
+            SearchCatalogue.Resolve(["employee", "project"])
                 .Select(kind => kind.Key)
                 .ToArray());
 
@@ -85,9 +89,24 @@ public class SearchCatalogueTests
     // with no rule would be a search that returns other people's records, which is the
     // one failure the catalogue exists to prevent — so the list is pinned, and adding to
     // it is a deliberate act rather than a convenience.
+    //
+    // Projects are deliberately not on this list. ProjectService.ListAsync takes no
+    // viewer and applies no reach, so there is nothing to narrow a project search
+    // with; the kind belongs here the day that register narrows itself.
     [Fact]
     public void OnlyTheKindsWithANarrowingRuleAreDeclared() =>
         Assert.Equal(
-            ["announcement", "document", "employee"],
+            ["announcement", "document", "employee", "knowledge", "ticket"],
             SearchCatalogue.All.Select(kind => kind.Key).Order().ToArray());
+
+    // Each declared kind has a reader behind it. The service throws for a kind it does
+    // not handle, deliberately, so that declaring one without a reader fails loudly
+    // rather than quietly returning nothing — and this asserts the enum and the
+    // catalogue have not drifted apart, which is what that throw would catch at
+    // runtime instead.
+    [Fact]
+    public void EveryDeclaredKindMapsToADistinctEnumMember() =>
+        Assert.Equal(
+            SearchCatalogue.All.Count,
+            SearchCatalogue.All.Select(kind => kind.Kind).Distinct().Count());
 }

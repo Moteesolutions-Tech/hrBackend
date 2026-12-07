@@ -87,6 +87,10 @@ public static class DependencyInjection
         services.AddScoped<Attendance.WorkScheduleSeeder>();
         services.AddScoped<Leave.LeaveYearResolver>();
         services.AddScoped<Leave.LeaveSchemeResolver>();
+
+        // Shared by the request service and the approval observer: a request is
+        // submitted in one place and decided in another.
+        services.AddScoped<Leave.LeaveNotices>();
         services.AddScoped<Leave.HolidayLookup>();
         services.AddScoped<Application.Leave.ILeaveBalanceService, Leave.LeaveBalanceService>();
         services.AddScoped<Application.Leave.ILeaveRequestService, Leave.LeaveRequestService>();
@@ -132,6 +136,16 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Sickness.ISicknessService, Sickness.SicknessService>();
         services.AddScoped<Sickness.SicknessEntitlementReader>();
+
+        // The scheme settings that govern a record rather than its pay — the
+        // return-to-work trigger, the self-certification window and the occupational
+        // health threshold. Separate from the entitlement reader because the record
+        // list resolves them a page at a time.
+        services.AddScoped<Sickness.SicknessRuleResolver>();
+
+        // Tells whoever a leave or sickness scheme's notify list names. Shared by both
+        // scheme types: four lists, one shape.
+        services.AddScoped<Notifications.SchemeNotifier>();
         services.AddScoped<
             Application.Sickness.ISicknessSchemeService, Sickness.SicknessSchemeService>();
         services.AddScoped<
@@ -150,6 +164,9 @@ public static class DependencyInjection
             Application.Organisation.IEmploymentTypeService,
             Organisation.EmploymentTypeService>();
         services.AddScoped<Organisation.EmploymentTypeSeeder>();
+        services.AddScoped<Organisation.OrganisationSeeder>();
+        services.AddScoped<Documents.DocumentFolderSeeder>();
+        services.AddScoped<Sickness.SicknessSchemeSeeder>();
         services.AddScoped<
             Application.Organisation.IPositionService, Organisation.PositionService>();
         services.AddScoped<

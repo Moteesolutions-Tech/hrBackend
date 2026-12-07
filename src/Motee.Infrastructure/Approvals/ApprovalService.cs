@@ -296,6 +296,16 @@ internal sealed class ApprovalService(
                 level => level.Id,
                 (assignment, _) => assignment.AccessLevelId);
 
+        // The owner catches a role step routed to a level nobody holds, so their queue has
+        // to show it — a fallback they cannot see is one they will never act on, and the
+        // request stalls exactly as it would have without it. Both halves of the condition
+        // are the ones ApproverResolution.StandsInForAsync decides by, which is what keeps
+        // the queue and the decision from disagreeing.
+        bool amOwner = await dbContext.Users
+            .AnyAsync(user => user.Id == userId && user.IsOwner, cancellationToken);
+
+        IQueryable<Guid> heldLevels = Common.AccessLevelHolders.HeldLevelIds(dbContext);
+
         // Waiting on this person right now: a pending step naming them, or naming a role
         // they hold, on a run that is still live.
         //
@@ -311,7 +321,9 @@ internal sealed class ApprovalService(
                     && step.Status == ApprovalStepStatus.Pending
                     && (step.ResolvedUserId == userId
                         || (step.ResolvedRoleId != null
-                            && myRoles.Contains(step.ResolvedRoleId.Value)))
+                            && (myRoles.Contains(step.ResolvedRoleId.Value)
+                                || (amOwner
+                                    && !heldLevels.Contains(step.ResolvedRoleId.Value)))))
                     && step.Sequence == dbContext.ApprovalStepInstances
                         .Where(pending => pending.InstanceId == instance.Id
                             && pending.Status == ApprovalStepStatus.Pending)

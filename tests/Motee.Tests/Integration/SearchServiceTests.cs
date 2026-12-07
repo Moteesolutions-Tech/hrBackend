@@ -325,7 +325,7 @@ public class SearchServiceTests(PostgresFixture fixture)
         SearchResultDto found = await SearchAsync(provider, "Ada");
 
         Assert.Equal(
-            ["announcement", "document", "employee"],
+            ["announcement", "document", "employee", "knowledge", "ticket"],
             found.Searched.Order().ToArray());
 
         // One of each kind that matched, grouped so a palette can head them.
@@ -348,5 +348,189 @@ public class SearchServiceTests(PostgresFixture fixture)
 
             Assert.Equal([kind.Key], found.Searched.ToArray());
         }
+    }
+
+    // An account for somebody other than Bola, since ActAsOrdinaryEmployeeAsync owns
+    // that one email. Returns the id so a test can switch between the two.
+    private async Task<Guid> AccountForAsync(
+        ServiceProvider provider,
+        Guid employeeId,
+        string handle)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Users.Add(new ApplicationUser
+            {
+                Id = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                FirstName = handle,
+                LastName = "Adeyemi",
+                Email = $"{handle}@acme.com",
+                NormalizedEmail = $"{handle.ToUpperInvariant()}@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        _ = provider;
+
+        return userId;
+    }
+
+    private static void SignIn(ServiceProvider provider, Guid userId) =>
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+
+    // ── the knowledge base ──────────────────────────────────────────────────
+    //
+    // Narrowed by being read through PublishedAsync, which already means "what the
+    // company can read". Not gated on its module, deliberately: knowledge is not on
+    // the self-service floor, so a gate would hide the staff handbook from every
+    // employee holding no access level — the mistake the catalogue's own comment
+    // records.
+
+    [SkippableFact]
+    public async Task ADraftArticleIsNotFoundAndAPublishedOneIs()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // An article needs an author with an employee record; the account owner has
+        // none and is permanently in that state.
+        _bolaId = await HireAsync(provider, "Bola");
+        await ActAsOrdinaryEmployeeAsync(provider, _bolaId);
+
+        Application.Knowledge.IKnowledgeService knowledge =
+            Resolve<Application.Knowledge.IKnowledgeService>(provider);
+
+        Application.Knowledge.KnowledgeResult published = await knowledge.CreateAsync(
+            new Application.Knowledge.KnowledgeArticleRequest
+            {
+                Title = "Expenses policy",
+                // An article body has a floor of KnowledgeArticles.ShortestBody.
+                Body = "Claim within thirty days, attach the receipt, and send it "
+                    + "to your line manager for approval.",
+                Status = Domain.Knowledge.ArticleStatus.Published,
+            });
+
+        Assert.True(
+            published.Outcome == Application.Knowledge.KnowledgeOutcome.Succeeded,
+            $"{published.Outcome} {published.Refusal}");
+
+        Application.Knowledge.KnowledgeResult draft = await knowledge.CreateAsync(
+            new Application.Knowledge.KnowledgeArticleRequest
+            {
+                Title = "Expenses policy rewrite",
+                Body = "Still being written, so nobody outside the authors should "
+                    + "be able to turn it up in a search.",
+                Status = Domain.Knowledge.ArticleStatus.Draft,
+            });
+
+        Assert.True(
+            draft.Outcome == Application.Knowledge.KnowledgeOutcome.Succeeded,
+            draft.Outcome.ToString());
+
+        SearchResultDto found = await SearchAsync(provider, "Expenses", ["knowledge"]);
+
+        SearchHitDto hit = Assert.Single(found.Hits);
+
+        Assert.Equal("Expenses policy", hit.Title);
+        Assert.Equal("Knowledge Base", hit.Group);
+    }
+
+    // ── the help desk ───────────────────────────────────────────────────────
+
+    // Somebody else's ticket is not theirs to find. MineAsync is the narrowing, which
+    // is why the search reads it rather than the ticket table.
+    [SkippableFact]
+    public async Task OnlyTheCallersOwnTicketsAreFound()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid chidi = await HireAsync(provider, "Chidi");
+
+        // Each raises their own. Recording a ticket for somebody else needs the agent
+        // grant, which an ordinary employee does not hold — so two accounts rather
+        // than one acting for both.
+        Guid chidiUserId = await AccountForAsync(provider, chidi, "chidi");
+
+        _bolaId = await HireAsync(provider, "Bola");
+        await ActAsOrdinaryEmployeeAsync(provider, _bolaId);
+
+        Guid bolaUserId = provider
+            .GetRequiredService<PostgresFixture.StubRequestContext>().UserId is string held
+            ? Guid.Parse(held)
+            : Guid.Empty;
+
+        Application.Helpdesk.TicketResult mine =
+            await Resolve<Application.Helpdesk.IHelpdeskService>(provider).RaiseAsync(
+                new Application.Helpdesk.TicketRequest
+                {
+                    Subject = "Laptop keyboard broken",
+                    Description = "The E key sticks.",
+                },
+                asAgent: false);
+
+        Assert.True(mine.Succeeded, mine.Outcome.ToString());
+
+        SignIn(provider, chidiUserId);
+
+        Application.Helpdesk.TicketResult theirs =
+            await Resolve<Application.Helpdesk.IHelpdeskService>(provider).RaiseAsync(
+                new Application.Helpdesk.TicketRequest
+                {
+                    Subject = "Laptop screen broken",
+                    Description = "Cracked in transit.",
+                },
+                asAgent: false);
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+
+        // Back as Bola, who should find one of the two.
+        SignIn(provider, bolaUserId);
+
+        SearchResultDto found = await SearchAsync(provider, "Laptop", ["ticket"]);
+
+        SearchHitDto hit = Assert.Single(found.Hits);
+
+        Assert.Equal("Laptop keyboard broken", hit.Title);
+        Assert.Equal("Help Desk", hit.Group);
+
+        // The reference is what somebody quotes in a chase-up email.
+        Assert.Contains(mine.Ticket!.Reference, hit.Subtitle);
+    }
+
+    // The reference, not only the subject: somebody searching a ticket usually has the
+    // number in front of them.
+    [SkippableFact]
+    public async Task ATicketIsFoundByItsReference()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        _bolaId = await HireAsync(provider, "Bola");
+        await ActAsOrdinaryEmployeeAsync(provider, _bolaId);
+
+        Application.Helpdesk.TicketResult raised =
+            await Resolve<Application.Helpdesk.IHelpdeskService>(provider).RaiseAsync(
+                new Application.Helpdesk.TicketRequest
+                {
+                    Subject = "Payslip missing",
+                    Description = "June is not there.",
+                },
+                asAgent: false);
+
+        Assert.True(raised.Succeeded, raised.Outcome.ToString());
+
+        SearchResultDto found = await SearchAsync(
+            provider, raised.Ticket!.Reference, ["ticket"]);
+
+        Assert.Equal("Payslip missing", Assert.Single(found.Hits).Title);
     }
 }
