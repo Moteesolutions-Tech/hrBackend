@@ -496,9 +496,13 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         IReadOnlyList<HiringRowDto> rows =
             await Workforce(provider).HiringAsync(new HiringQuery());
 
-        Assert.Equal(2, rows.Count);
+        // A row per department, which now includes the General one registration seeds so
+        // a new company can hire at all — reported with nothing open rather than left
+        // out, because "no vacancies here" is an answer the screen wants.
+        Assert.Equal(3, rows.Count);
         Assert.Equal(1, HiringFor(rows, _engineeringId).OpenRequisitions);
         Assert.Equal(1, HiringFor(rows, _salesId).OpenRequisitions);
+        Assert.Equal(2, rows.Sum(row => row.OpenRequisitions));
     }
 
     [SkippableFact]

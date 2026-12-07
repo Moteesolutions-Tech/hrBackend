@@ -37,6 +37,12 @@ public enum SearchKind
 
     // Narrowed to what is published and addressed to them.
     Announcement,
+
+    // Narrowed to what is published, which is what the whole company may read.
+    Knowledge,
+
+    // Narrowed to the caller's own tickets.
+    Ticket,
 }
 
 public sealed record SearchableKind
@@ -63,11 +69,14 @@ public sealed record SearchableKind
 
 public static class SearchCatalogue
 {
-    // Three to begin with, each narrowed by a rule that already exists on its own
-    // module. Knowledge articles, help desk tickets and projects are the next three and
-    // are deliberately absent until each has a narrowing rule of its own — a kind
-    // declared here with no rule behind it would be a search that returns other
-    // people's records, which is the one failure this file exists to prevent.
+    // Five, each narrowed by a rule that already exists on its own module.
+    //
+    // Projects are the one kind still absent, and for the reason this file states
+    // rather than for want of attention: ProjectService.ListAsync narrows nothing at
+    // all — no viewer, no reach — so the register hands back every project in the
+    // tenant. A search kind over that would return other people's work, which is the
+    // one failure this catalogue exists to prevent. Projects belong here the day the
+    // projects register itself narrows, and not before.
     public static readonly IReadOnlyList<SearchableKind> All =
     [
         new SearchableKind
@@ -90,6 +99,29 @@ public static class SearchCatalogue
             Key = "announcement",
             Kind = SearchKind.Announcement,
             Group = "Announcements",
+        },
+
+        // Published articles only, which is what the whole company may read. No
+        // ScopeModule: the knowledge base is deliberately not gated — the module is
+        // not on the self-service floor, so a gate here would hide the staff handbook
+        // from every employee without an access level, which is the mistake the
+        // comment at the top of this file records.
+        new SearchableKind
+        {
+            Key = "knowledge",
+            Kind = SearchKind.Knowledge,
+            Group = "Knowledge Base",
+        },
+
+        // The caller's own tickets. Narrowed by being read through MineAsync rather
+        // than by a scope, for the same reason announcements are read through the
+        // feed: the module already knows what "mine" means, and working it out a
+        // second time here is the copy that drifts.
+        new SearchableKind
+        {
+            Key = "ticket",
+            Kind = SearchKind.Ticket,
+            Group = "Help Desk",
         },
     ];
 

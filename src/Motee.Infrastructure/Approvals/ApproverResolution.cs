@@ -43,7 +43,30 @@ internal sealed class ApproverResolution(
         Guid userId,
         Guid roleId,
         CancellationToken cancellationToken = default) =>
-        await EligibleHolders(roleId).AnyAsync(holder => holder == userId, cancellationToken);
+        await EligibleHolders(roleId).AnyAsync(holder => holder == userId, cancellationToken)
+            || await StandsInForAsync(userId, roleId, cancellationToken);
+
+    // Whether this person is the owner catching a level nobody holds.
+    //
+    // The owner holds no access level by design, so a chain routed to one the company has
+    // not given out yet would otherwise be unactionable by every account that exists —
+    // which on a new tenant is every seeded chain asking for Payroll & Finance or HR
+    // Admin. The bypass that keeps a company from locking itself out of its own levels is
+    // the right thing to answer with, and it is read live, so it lapses the moment the
+    // company appoints somebody.
+    //
+    // Narrow on purpose: only when the level has nobody in it at all. A level whose sole
+    // holder cannot approve this particular request still resolves to nobody, because
+    // somebody does hold it and the gap is about this request rather than the company.
+    private async Task<bool> StandsInForAsync(
+        Guid userId,
+        Guid roleId,
+        CancellationToken cancellationToken) =>
+        !await EligibleHolders(roleId).AnyAsync(cancellationToken)
+            && await Owners().AnyAsync(owner => owner == userId, cancellationToken);
+
+    private IQueryable<Guid> Owners() =>
+        dbContext.Users.Where(user => user.IsOwner).Select(user => user.Id);
 
     private async Task<ResolvedApprover> RoleAsync(
         Guid? roleId,
@@ -75,7 +98,13 @@ internal sealed class ApproverResolution(
 
         if (holders.Count == 0)
         {
-            return ResolvedApprover.Nobody($"Nobody currently holds {level.Name}.");
+            // Unless the company has an owner, who catches a level nobody holds rather
+            // than let the request be refused outright — see StandsInForAsync. It stays a
+            // role step: the owner is who may act on it, not what it asks for, so the
+            // screen goes on naming the level.
+            return await Owners().AnyAsync(cancellationToken)
+                ? ResolvedApprover.ToRole(role, level.Name)
+                : ResolvedApprover.Nobody($"Nobody currently holds {level.Name}.");
         }
 
         // Somebody approving their own request is not an approval, whether they were

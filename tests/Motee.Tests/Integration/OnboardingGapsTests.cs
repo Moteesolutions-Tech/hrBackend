@@ -66,10 +66,19 @@ public class OnboardingGapsTests(PostgresFixture fixture)
         EmploymentType = EmploymentType.FullTime,
     };
 
-    // Nothing is invented for a new tenant. Adding an employee before a department
-    // exists fails with a message that says so, which is the intended behaviour.
+    // A new tenant starts with exactly one department, and this used to assert it
+    // started with none.
+    //
+    // "Nothing is invented for a new tenant" was the rule, and a department is the one
+    // place it had to give: EmployeeRequest.DepartmentId is required and validated, so a
+    // company with no departments could not add its first employee — which is the first
+    // thing anybody does after signing up. The web app team reported it as a hard break
+    // and they were right.
+    //
+    // One neutral department rather than a taxonomy, so the company renames it instead of
+    // deleting four it never wanted. Everything else on this screen is still uninvented.
     [SkippableFact]
-    public async Task ANewTenantStartsWithNoDepartments()
+    public async Task ANewTenantStartsWithOneDepartmentToHireInto()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         (Guid tenantId, _, ServiceProvider provider) = await RegisterAsync();
@@ -77,7 +86,13 @@ public class OnboardingGapsTests(PostgresFixture fixture)
 
         await Resolve<ITenantSetupService>(owned).CompleteAsync(tenantId);
 
-        Assert.Empty(await Resolve<IDepartmentService>(owned).ListAsync());
+        DepartmentDto department = Assert.Single(
+            await Resolve<IDepartmentService>(owned).ListAsync());
+
+        Assert.Equal("General", department.Name);
+
+        // Still nobody's department to head. A company of one has no department head.
+        Assert.Null(department.HeadEmployeeId);
     }
 
     [SkippableFact]

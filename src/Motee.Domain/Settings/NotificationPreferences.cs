@@ -91,6 +91,28 @@ public static class NotificationGroups
             Kinds = [NotificationKind.NoteReminderDue],
             EmailByDefault = true,
         },
+
+        // Absence events, told to whoever the employee's scheme names. One
+        // group for leave and sickness together: a manager who wants to know
+        // when their team is off wants both, and splitting them would make the
+        // panel two switches people set identically.
+        //
+        // Not emailed by default. These fire on a request rather than on a
+        // sweep, so a busy team generates several a day, and an inbox rule is
+        // how the ones that matter get missed. The bell carries them; a company
+        // that wants them in email can say so.
+        new()
+        {
+            Key = "absence",
+            Label = "Leave & Sickness",
+            Kinds =
+            [
+                NotificationKind.LeaveRequested,
+                NotificationKind.LeaveDecided,
+                NotificationKind.SicknessReported,
+                NotificationKind.SicknessReturned,
+            ],
+        },
     ];
 
     private static readonly IReadOnlyDictionary<NotificationKind, string> GroupByKind =

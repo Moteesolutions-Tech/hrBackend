@@ -23,29 +23,23 @@ namespace Motee.Infrastructure.Sickness;
 internal sealed class SicknessService(
     MoteeDbContext dbContext,
     IApprovalService approvals,
+    SicknessRuleResolver rules,
+    Notifications.SchemeNotifier notifier,
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     TimeProvider timeProvider) : ISicknessService
 {
-    // UK self-certification: seven calendar days, a fit note after that. A
-    // setting in the scheme builder the client designed; until schemes exist
-    // this is the statutory default, and it is named rather than inlined so
-    // there is one place to change when they do.
-    private const int SelfCertDays = 7;
-
     // Four calendar weeks off in one stretch. The point at which an absence
     // stops being an illness to cover for and becomes a case to manage.
+    //
+    // Not a scheme setting: the client's builder does not offer one, and this is
+    // the threshold the product uses to decide an absence needs managing rather
+    // than a term a company sets.
     private const int LongTermDays = 28;
 
     // A return-to-work conversation is supposed to happen on the day somebody
     // is back. Three days' grace before it is chased.
     private const int ReturnToWorkGraceDays = 3;
-
-    // Scheme settings, until schemes exist. Named here so the two places that
-    // will read them from an enrolment are already obvious.
-    private const RtwInterviewRule InterviewRule = RtwInterviewRule.Always;
-
-    private const int InterviewAfterDays = 1;
 
     private static readonly DayOfWeek[] WeekdayFallback =
     [
@@ -414,7 +408,7 @@ internal sealed class SicknessService(
         };
 
         Apply(record, request, now);
-        OpenReturnToWork(record, today);
+        await OpenReturnToWorkAsync(record, today, cancellationToken);
 
         dbContext.SicknessRecords.Add(record);
 
@@ -422,7 +416,44 @@ internal sealed class SicknessService(
 
         await StartChainAsync(record, cancellationToken);
 
+        await TellAboutSicknessAsync(record, cancellationToken);
+
         return await OkAsync(record, today, cancellationToken);
+    }
+
+    // Whoever the scheme's notifyOnSick list names.
+    //
+    // After the chain has started, not before, because the list can ask for "the
+    // approver" and until StartChainAsync has run there is no chain to read one from.
+    private async Task TellAboutSicknessAsync(
+        SicknessRecord record,
+        CancellationToken cancellationToken)
+    {
+        SicknessRules governing = await rules.ForAsync(
+            record.EmployeeId, record.StartDate, cancellationToken);
+
+        string name = await notifier.NameOfAsync(record.EmployeeId, cancellationToken);
+
+        await notifier.NotifyAsync(
+            governing.NotifyOnSick,
+            new Notifications.SchemeNotifier.SchemeNotice
+            {
+                Kind = Domain.Notifications.NotificationKind.SicknessReported,
+                Severity = Domain.Notifications.NotificationSeverity.Warning,
+                SubjectEmployeeId = record.EmployeeId,
+                SubjectId = record.Id,
+                SubjectType = SicknessSubject.Type,
+                Title = $"{name} reported sick",
+
+                // The dates and nothing else. The same rule the approval summary
+                // follows: a bell read by a manager, a payroll clerk and an HR admin
+                // is not where somebody's diagnosis belongs.
+                Body = Describe(record),
+                Href = $"/time-payroll/sickness/records/{record.Id}",
+                ApprovalSubjectType = SicknessSubject.Type,
+                ApprovalSubjectId = record.Id,
+            },
+            cancellationToken);
     }
 
     // Hands the absence to whatever chain the company configured for sickness.
@@ -500,7 +531,7 @@ internal sealed class SicknessService(
 
         if (record.RtwStatus == RtwStatus.NotDue)
         {
-            OpenReturnToWork(record, today);
+            await OpenReturnToWorkAsync(record, today, cancellationToken);
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -603,9 +634,35 @@ internal sealed class SicknessService(
         record.RtwReturnDate = request.ReturnDate;
         record.UpdatedAt = timeProvider.GetUtcNow();
 
-        OpenReturnToWork(record, today);
+        await OpenReturnToWorkAsync(record, today, cancellationToken);
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // notifyOnReturn, which the builder describes as "notified after the employee
+        // has returned to work" — so it fires here, where AbsenceState becomes
+        // Returned, and not on CompleteReturnToWorkAsync, which is the interview being
+        // recorded afterwards.
+        SicknessRules governing = await rules.ForAsync(
+            record.EmployeeId, record.StartDate, cancellationToken);
+
+        string name = await notifier.NameOfAsync(record.EmployeeId, cancellationToken);
+
+        await notifier.NotifyAsync(
+            governing.NotifyOnReturn,
+            new Notifications.SchemeNotifier.SchemeNotice
+            {
+                Kind = Domain.Notifications.NotificationKind.SicknessReturned,
+                Severity = Domain.Notifications.NotificationSeverity.Success,
+                SubjectEmployeeId = record.EmployeeId,
+                SubjectId = record.Id,
+                SubjectType = SicknessSubject.Type,
+                Title = $"{name} has returned to work",
+                Body = record.RtwStatus == RtwStatus.Pending
+                    ? "Back at work — return-to-work interview still to be held."
+                    : "Back at work.",
+                Href = $"/time-payroll/sickness/records/{record.Id}",
+            },
+            cancellationToken);
 
         return await OkAsync(record, today, cancellationToken);
     }
@@ -906,14 +963,18 @@ internal sealed class SicknessService(
     }
 
     // A return-to-work is owed the moment somebody is back, and whether it
-    // needs an interview depends on how long they were off.
+    // needs an interview depends on the scheme they are on and how long they
+    // were off.
     //
-    // The rule belongs to the sick-pay scheme, which is not built yet. Until
-    // it is, every absence gets an interview — matching the default scheme
-    // the client specified, and erring towards the conversation happening.
-    // When schemes land, these two values come from the enrolment rather than
-    // from here.
-    private static void OpenReturnToWork(SicknessRecord record, DateOnly today)
+    // The trigger comes from the enrolment covering the day the absence began,
+    // not today's: a company that changed its scheme in May has not changed
+    // what was owed for an absence in March. Somebody on no scheme gets the
+    // statutory default, which is an interview every time — see
+    // SicknessRules.Statutory for why that matters more than it looks.
+    private async Task OpenReturnToWorkAsync(
+        SicknessRecord record,
+        DateOnly today,
+        CancellationToken cancellationToken)
     {
         if (record.AbsenceState != AbsenceState.Returned
             || !SicknessLifecycle.Counts(record.ApprovalStatus))
@@ -921,10 +982,18 @@ internal sealed class SicknessService(
             return;
         }
 
+        SicknessRules governing = await rules.ForAsync(
+            record.EmployeeId, record.StartDate, cancellationToken);
+
+        // Opened whichever way the trigger falls. "No interview required" is not
+        // "no return to work": somebody is still coming back, and this record is
+        // what says they did and when.
         record.RtwStatus = RtwStatus.Pending;
         record.RtwLastSickDay = record.EndDate;
         record.RtwInterviewRequired = SicknessLifecycle.InterviewRequired(
-            InterviewRule, Absences.SpellLength(record, today), InterviewAfterDays);
+            governing.Interview,
+            Absences.SpellLength(record, today),
+            governing.InterviewAfterDays);
     }
 
     // The same person off over the same days twice. Checked against what
@@ -980,6 +1049,13 @@ internal sealed class SicknessService(
         IReadOnlyDictionary<Guid, IReadOnlySet<DayOfWeek>> patterns = await PatternsAsync(cancellationToken);
         IReadOnlySet<DateOnly> holidays = await HolidaysAsync(cancellationToken);
 
+        // Two queries for the whole page, whatever its size — the self-certification
+        // window is a scheme setting and this list is the screen that shows whether a
+        // fit note is owed. Resolved per record against its own start date, because an
+        // enrolment has a date range and a March absence is governed by March's scheme.
+        SicknessRuleSet governing = await rules.ForAsync(
+            [.. records.Select(record => record.EmployeeId).Distinct()], cancellationToken);
+
         return [.. records.Select(record =>
         {
             Person? person = people.GetValueOrDefault(record.EmployeeId);
@@ -1014,7 +1090,10 @@ internal sealed class SicknessService(
                 ReportedAt = record.ReportedAt,
                 ApprovalStatus = record.ApprovalStatus,
                 AbsenceState = record.AbsenceState,
-                FitNoteStatus = FitNotes.StatusOf(record, today, SelfCertDays),
+                FitNoteStatus = FitNotes.StatusOf(
+                    record,
+                    today,
+                    governing.On(record.EmployeeId, record.StartDate).SelfCertDays),
                 Documents =
                 [
                     .. record.Documents.Select(document => new SicknessDocumentDto

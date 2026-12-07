@@ -15,6 +15,7 @@ internal sealed class LeaveRequestService(
     ILeaveBalanceService balances,
     LeaveYearResolver leaveYears,
     HolidayLookup holidays,
+    LeaveNotices notices,
     IRequestContext requestContext,
     Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ILeaveRequestService
@@ -155,6 +156,17 @@ internal sealed class LeaveRequestService(
 
         booking.UpdatedAt = timeProvider.GetUtcNow();
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        await notices.OnRequestedAsync(booking, cancellationToken);
+
+        // A company with no chain configured has its leave approved on submission, in
+        // the branch above. The observer only fires for a chain that settles, so
+        // without this the one case where the answer is immediate is the one case
+        // nobody is told about.
+        if (booking.Status == LeaveRequestStatus.Approved)
+        {
+            await notices.OnDecidedAsync(booking, cancellationToken);
+        }
 
         // Reading back the row this call just wrote, so the narrowing has already
         // happened — whoever reached this line was allowed to change it. Narrowing

@@ -413,6 +413,33 @@ public static class ReportCatalogue
                 Number("value", "Value"),
             ],
         },
+
+        new ReportDataset
+        {
+            Key = "document-acknowledgement",
+            Label = "Document Acknowledgement",
+            Group = Operations,
+            Module = "operations.documents",
+
+            // Keyed to match the reports screen's DocAckRow. One row per document per
+            // person it is assigned to, which is what makes "and who hasn't" — the
+            // second half of the screen's own description — answerable at all: a list
+            // of acknowledgements can only ever show the people who did.
+            Columns =
+            [
+                Text("document", "Document", filterable: true),
+
+                // On the row type but not in the screen's column list. Carried anyway:
+                // this is the report somebody exports to chase people, and a name
+                // without a number is ambiguous in any company with two Sarah Joneses.
+                Text("employeeNumber", "Employee Number"),
+                Text("employee", "Employee"),
+                Text("department", "Department", filterable: true),
+                Date("assignedOn", "Assigned"),
+                Text("status", "Status", filterable: true),
+                Date("acknowledgedOn", "Acknowledged On"),
+            ],
+        },
     ];
 
     public static ReportDataset? Find(string? key) =>

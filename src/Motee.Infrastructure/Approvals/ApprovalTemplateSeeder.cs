@@ -21,7 +21,8 @@ internal sealed class ApprovalTemplateSeeder(MoteeDbContext dbContext, TimeProvi
     public void Seed(
         Guid tenantId,
         Guid? financeAccessLevelId = null,
-        Guid? hrAccessLevelId = null)
+        Guid? hrAccessLevelId = null,
+        Guid? hrManagerAccessLevelId = null)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
 
@@ -29,6 +30,73 @@ internal sealed class ApprovalTemplateSeeder(MoteeDbContext dbContext, TimeProvi
         SeedExpenseClaim(tenantId, now, financeAccessLevelId);
         SeedWorkforceRequest(tenantId, now, financeAccessLevelId);
         SeedLoanRequest(tenantId, now, financeAccessLevelId, hrAccessLevelId);
+        SeedLeaveRequest(tenantId, now, hrManagerAccessLevelId);
+    }
+
+    // The line manager, then HR.
+    //
+    // This one is not a convenience. LeaveRequestService treats "no chain configured" as
+    // "approve it on submission" — the least bad reading of a company that has not set
+    // one up, but with nothing seeded here it was every new company, so every holiday
+    // self-approved and no manager ever saw one. The absence was the bug.
+    //
+    // Line manager first because they are the person who knows whether the team can
+    // spare them, and HR second because they are the ones who know the policy. That is
+    // also the order the frontend's chain builder teaches.
+    private void SeedLeaveRequest(
+        Guid tenantId,
+        DateTimeOffset now,
+        Guid? hrManagerAccessLevelId)
+    {
+        Guid templateId = Guid.NewGuid();
+
+        dbContext.ApprovalTemplates.Add(new ApprovalTemplate
+        {
+            Id = templateId,
+            TenantId = tenantId,
+            DocumentType = ApprovalDocumentTypes.LeaveRequest,
+            Name = "Standard leave request",
+            Description = "The line manager agrees the dates, then HR checks them "
+                + "against the policy.",
+            IsDefault = true,
+            IsSystem = false,
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+
+        // Optional, for the reason the onboarding chain's department-head step is: an
+        // employee with no line manager recorded is ordinary in a young company, and a
+        // required step there leaves every one of their requests stuck behind a person
+        // who does not exist. Required, it would accept the booking and then block it
+        // for ever — visibly, but with nobody able to clear it.
+        //
+        // Skipped rather than stuck means the request falls through to HR, which is the
+        // right answer for somebody who reports to nobody yet.
+        Add(
+            templateId,
+            tenantId,
+            0,
+            "Line manager approval",
+            ApproverResolver.LineManager,
+            required: false);
+
+        // Also optional, unlike the money chains' Finance step. Leave is the
+        // highest-volume request in the product and nothing irreversible happens when it
+        // is granted, so a company with nobody holding HR Manager should still be able to
+        // take a holiday. Required here would hold up every booking behind a job nobody
+        // has yet.
+        if (hrManagerAccessLevelId is Guid hrManager)
+        {
+            Add(
+                templateId,
+                tenantId,
+                1,
+                "HR review",
+                ApproverResolver.Role,
+                required: false,
+                roleId: hrManager);
+        }
     }
 
     // Line manager, HR, then Finance — the chain the loan form tells the

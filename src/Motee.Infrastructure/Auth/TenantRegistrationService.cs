@@ -25,6 +25,9 @@ internal sealed class TenantRegistrationService(
     Leave.LeaveSeeder leave,
     Attendance.WorkScheduleSeeder workSchedules,
     Organisation.EmploymentTypeSeeder employmentTypes,
+    Organisation.OrganisationSeeder organisation,
+    Documents.DocumentFolderSeeder documentFolders,
+    Sickness.SicknessSchemeSeeder sicknessSchemes,
     Benefits.BenefitPlanSeeder benefitPlans,
     Checklists.ChecklistSeeder checklist,
     Workflows.WorkflowSeeder workflows,
@@ -166,14 +169,15 @@ internal sealed class TenantRegistrationService(
             // invites somebody or files a claim on their first day is not stopped by
             // there being no template configured.
             //
-            // The expense chain's second step asks whoever holds Payroll & Finance, and
-            // the loan chain asks HR before it, so those levels' ids are handed over —
-            // they were created a line ago and are not queryable until this transaction
-            // commits.
+            // The expense chain's second step asks whoever holds Payroll & Finance, the
+            // loan chain asks HR before it, and the leave chain asks HR Manager, so those
+            // levels' ids are handed over — they were created a line ago and are not
+            // queryable until this transaction commits.
             approvalTemplates.Seed(
                 tenant.Id,
                 levels.FirstOrDefault(level => level.TemplateSlug == Roles.ToSlug(Role.Finance))?.Id,
-                levels.FirstOrDefault(level => level.TemplateSlug == Roles.ToSlug(Role.HrAdmin))?.Id);
+                levels.FirstOrDefault(level => level.TemplateSlug == Roles.ToSlug(Role.HrAdmin))?.Id,
+                levels.FirstOrDefault(level => level.TemplateSlug == Roles.ToSlug(Role.HrManager))?.Id);
 
             // Leave types, their policies, and three years of public holidays. Country
             // dependent, unlike the seeders above: statutory entitlement and the days a
@@ -193,6 +197,22 @@ internal sealed class TenantRegistrationService(
             // country on read rather than frozen into a seeded row that would
             // be wrong the next time the law moved.
             employmentTypes.Seed(tenant.Id);
+
+            // One department, and no branch — see the seeder for why the branch the web
+            // app team asked for would do harm. The department is the one seeding gap
+            // that stopped a company doing anything at all: EmployeeRequest.DepartmentId
+            // is required, so a tenant with none could not add its first employee.
+            organisation.Seed(tenant.Id);
+
+            // The folders the product files into — Company Documents, and Policies,
+            // Contracts and Certificates under it. System folders, so a company cannot
+            // delete one out from under the screen that reaches it by purpose.
+            documentFolders.Seed(tenant.Id);
+
+            // The sick pay scheme, with nobody enrolled on it. Country dependent, and
+            // written to say exactly what the statutory fallback already says — see the
+            // seeder, where the reasoning for both matters.
+            sicknessSchemes.Seed(tenant.Id, countryCode);
 
             // The benefits catalogue, and the three coverage levels the plan
             // form offers. Country dependent, because a Nigerian HMO means

@@ -11,8 +11,10 @@ namespace Motee.Infrastructure.Leave;
 // Without this the request would stay Pending for ever and its days would sit reserved
 // against a balance long after somebody refused them — the kind of error that shows up
 // as "I have fewer days than I should" months later, with nothing to point at.
-internal sealed class LeaveApprovalObserver(MoteeDbContext dbContext, TimeProvider timeProvider)
-    : IApprovalObserver
+internal sealed class LeaveApprovalObserver(
+    MoteeDbContext dbContext,
+    LeaveNotices notices,
+    TimeProvider timeProvider) : IApprovalObserver
 {
     // The same string LeaveRequestService passes to StartAsync. A constant on both sides
     // rather than a literal, so the two cannot drift apart and leave decisions silently
@@ -56,6 +58,13 @@ internal sealed class LeaveApprovalObserver(MoteeDbContext dbContext, TimeProvid
         request.UpdatedAt = request.DecidedAt.Value;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // notifyOnApproval, which the builder labels "When leave is approved or
+        // rejected". Raised from here rather than from wherever the decision was
+        // clicked, because this is the one place that knows the chain has finished —
+        // an intermediate step approving is not a decision, and the guards above have
+        // already returned for those.
+        await notices.OnDecidedAsync(request, cancellationToken);
     }
 
     private static LeaveRequestStatus StatusFor(ApprovalStatus status) => status switch

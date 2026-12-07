@@ -394,4 +394,123 @@ public class OhStageTests
             Assert.NotNull(OhNextActions.Of(referral, Today));
         }
     }
+
+    // ── the threshold a company set, rather than the statutory one ─────────
+    //
+    // Sickness schemes carry occupationalHealthAfterDays, which the builder
+    // labels "Suggest Occupational Health after (continuous days)" and defaults
+    // to 28. It was stored, returned on a read, and read by nothing: every
+    // company got four weeks whatever they chose.
+    //
+    // Worth being clear about what this setting does and does not do, because
+    // the word "automatically" in the field's own comment invites the wrong
+    // reading. It moves a derived stage and the date on a prompt. Nothing files
+    // a referral on anybody's behalf — a referral names a reason and a reviewer,
+    // and the board exists so that a person decides.
+
+    [Fact]
+    public void ASchemeCanBringTheThresholdForward()
+    {
+        OhReferral referral = At(OhStage.Monitoring, absenceStart: Today.AddDays(-20));
+
+        // Statutory four weeks would still call this Monitoring, which is the
+        // point of asserting both.
+        Assert.Equal(OhStage.Monitoring, OhStages.Of(referral, Today));
+
+        Assert.Equal(
+            OhStage.ThresholdReached,
+            OhStages.Of(referral, Today, thresholdDays: 14));
+    }
+
+    [Fact]
+    public void ASchemeCanPushTheThresholdBack()
+    {
+        OhReferral referral = At(OhStage.Monitoring, absenceStart: Today.AddDays(-40));
+
+        Assert.Equal(OhStage.ThresholdReached, OhStages.Of(referral, Today));
+
+        Assert.Equal(
+            OhStage.Monitoring,
+            OhStages.Of(referral, Today, thresholdDays: 60));
+    }
+
+    // The field comment says zero means never refer automatically, and the
+    // builder's input has min=1, so zero only arrives from a scheme saved
+    // before the field existed or from an API caller who means it.
+    [Fact]
+    public void AThresholdOfZeroNeverReachesIt()
+    {
+        Assert.Equal(
+            OhStage.Monitoring,
+            OhStages.Of(
+                At(OhStage.Monitoring, absenceStart: Today.AddDays(-400)),
+                Today,
+                thresholdDays: 0));
+    }
+
+    // Nobody is enrolled on a sickness scheme in most tenants — there is no
+    // sickness scheme seeder at all, so until somebody builds one there are no
+    // schemes to be on. The statutory 28 has to keep governing.
+    [Fact]
+    public void WithNoSchemeTheStatutoryFourWeeksStillGoverns()
+    {
+        OhReferral referral = At(OhStage.Monitoring, absenceStart: Today.AddDays(-28));
+
+        Assert.Equal(OhStage.ThresholdReached, OhStages.Of(referral, Today));
+        Assert.Equal(OhStage.ThresholdReached, OhStages.Of(referral, Today, thresholdDays: null));
+    }
+
+    // A company that set 14 days should not read "passed 28 days" on the prompt,
+    // and the date it chases from moves with it.
+    [Fact]
+    public void TheNextActionCountsFromTheSchemeThreshold()
+    {
+        OhReferral referral = At(OhStage.Monitoring, absenceStart: Today.AddDays(-20));
+
+        OhNextAction? next = OhNextActions.Of(referral, Today, thresholdDays: 14);
+
+        Assert.NotNull(next);
+        Assert.Contains("14 days", next.Label);
+        Assert.DoesNotContain("28", next.Label);
+    }
+
+    [Fact]
+    public void BelowASchemeThresholdTheDueDateIsTheSchemes()
+    {
+        OhReferral referral = At(OhStage.Monitoring, absenceStart: Today.AddDays(-5));
+
+        OhNextAction? next = OhNextActions.Of(referral, Today, thresholdDays: 45);
+
+        Assert.NotNull(next);
+        Assert.Equal(Today.AddDays(-5).AddDays(45), next.Due);
+    }
+
+    // Never means never, so there is no date to chase and the prompt must not
+    // invent one.
+    [Fact]
+    public void AThresholdOfZeroHasNoDueDate()
+    {
+        OhNextAction? next = OhNextActions.Of(
+            At(OhStage.Monitoring, absenceStart: Today.AddDays(-400)),
+            Today,
+            thresholdDays: 0);
+
+        Assert.NotNull(next);
+        Assert.Null(next.Due);
+    }
+
+    // The board's Action Required tab reads the stage, so a threshold a company
+    // moved has to move the tab with it.
+    [Fact]
+    public void TheBoardReadsTheSchemeThreshold()
+    {
+        OhReferral referral = At(OhStage.Monitoring, absenceStart: Today.AddDays(-40));
+
+        Assert.True(OhBoard.Matches(
+            referral, adjustmentCount: 0, OhBoardTab.ActionRequired, Today, thresholdDays: 60));
+
+        Assert.Equal(
+            OhStage.Monitoring,
+            OhStages.Of(referral, Today, thresholdDays: 60));
+    }
 }

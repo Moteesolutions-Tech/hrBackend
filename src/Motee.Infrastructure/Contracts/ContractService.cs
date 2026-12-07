@@ -425,16 +425,26 @@ internal sealed class ContractService(
         return ContractResult.Ok((await DescribeAsync([contract], cancellationToken))[0]);
     }
 
-    // The folder contracts are filed into, created on first use.
+    // The folder contracts are filed into. Seeded with the tenant by
+    // DocumentFolderSeeder, and still created on first use for the companies that
+    // registered before it was.
     //
     // A System folder, so it cannot be deleted — screens reach it by purpose, and
     // a company that deleted it would find contracts filing into nothing.
     private async Task<Guid> ContractsFolderAsync(CancellationToken cancellationToken)
     {
-        const string name = "Contracts";
+        const string name = Documents.DocumentFolderSeeder.Contracts;
 
+        // Matched on type rather than on sitting at the root, which is where this used
+        // to look. The seeded one is a child of Company Documents, and a lookup pinned
+        // to the root would have walked straight past it and made a second folder with
+        // the same name — two Contracts folders, one of them filling up invisibly.
+        //
+        // Type keeps it precise without the parent: a company's own folder named
+        // Contracts is Custom, so this cannot latch onto one and start filing the
+        // company's signed contracts into it.
         Guid existing = await dbContext.DocumentFolders
-            .Where(folder => folder.Name == name && folder.ParentId == null)
+            .Where(folder => folder.Name == name && folder.Type == FolderType.System)
             .Select(folder => folder.Id)
             .FirstOrDefaultAsync(cancellationToken);
 

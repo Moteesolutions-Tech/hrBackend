@@ -175,8 +175,11 @@ public class LeaveRequestTests(PostgresFixture fixture)
         Assert.Equal($"{monday:d MMM} · half day", booked.Request!.Approval!.Summary);
     }
 
-    // No leave workflow is configured by default, so this also pins the fallback: a
-    // company that has not set one up is not a company where leave is impossible.
+    // Leave used to be approved on submission here, because a fresh tenant had no leave
+    // chain and LeaveRequestService reads that as "this company has no approval process".
+    // Registration seeds one now, so a booking is Pending and somebody has to decide it —
+    // which was the point: every holiday self-approving with no approver named is not an
+    // approval process, it only looks like one in the history.
     [SkippableFact]
     public async Task LeaveCanBeBookedAndCostsWorkingDaysOnly()
     {
@@ -190,7 +193,32 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
         Assert.True(booked.Succeeded, $"{booked.Outcome}: {booked.Reason}");
         Assert.Equal(10m, booked.Request!.TotalDays);
-        Assert.Equal(LeaveRequestStatus.Approved, booked.Request.Status);
+        Assert.Equal(LeaveRequestStatus.Pending, booked.Request.Status);
+    }
+
+    // The day-one case, and the one that decided the seeded chain's shape.
+    //
+    // This employee reports to nobody and nobody holds HR Manager — which is every
+    // employee of every company on its first afternoon. A required line-manager step
+    // would accept this booking and then block it for ever against a person who does not
+    // exist, so both seeded steps are optional: the manager step skips, and the HR step
+    // falls to the owner, who is the only person there to ask.
+    [SkippableFact]
+    public async Task SomebodyWhoReportsToNobodyStillGetsTheirLeaveToAnApprover()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday);
+
+        Assert.True(booked.Succeeded, $"{booked.Outcome}: {booked.Reason}");
+
+        // Not stuck. Somebody can clear it today, which is the difference between a
+        // pending request and an abandoned one.
+        Assert.False(booked.Request!.Approval!.IsBlocked);
+        Assert.NotNull(booked.Request.Approval.CurrentStep);
     }
 
     // The frontend charges people for bank holidays. This is the case that proves the

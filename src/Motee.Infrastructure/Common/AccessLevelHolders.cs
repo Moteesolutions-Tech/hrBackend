@@ -15,20 +15,39 @@ namespace Motee.Infrastructure.Common;
 internal static class AccessLevelHolders
 {
     public static IQueryable<Guid> UserIds(MoteeDbContext dbContext, Guid accessLevelId) =>
+        Counting(dbContext)
+            .Where(assignment => assignment.AccessLevelId == accessLevelId)
+            .Select(assignment => assignment.UserId);
+
+    // The levels that have somebody behind them. The inverse is what matters: a step
+    // routed to a level absent from this list is waiting on nobody, which is the gap the
+    // owner stands in for — see ApproverResolution.StandsInForAsync.
+    //
+    // Expressed as a queryable rather than a list because its one caller needs it as a
+    // correlated subquery over whatever steps the queue is already narrowing to.
+    public static IQueryable<Guid> HeldLevelIds(MoteeDbContext dbContext) =>
+        Counting(dbContext)
+            .Select(assignment => assignment.AccessLevelId)
+            .Distinct();
+
+    // An assignment that counts for anything: an active level, held by somebody who has
+    // not left. Written once because both readers above have to agree — a level counted
+    // as held by one and empty by the other would hand the same step to two different
+    // people, or to nobody.
+    private static IQueryable<UserAccessLevel> Counting(MoteeDbContext dbContext) =>
         dbContext.UserAccessLevels
             .AsNoTracking()
-            .Where(assignment => assignment.AccessLevelId == accessLevelId)
             .Join(
                 dbContext.AccessLevels.Where(level => level.Status == AccessLevelStatus.Active),
                 assignment => assignment.AccessLevelId,
                 level => level.Id,
-                (assignment, _) => assignment.UserId)
+                (assignment, _) => assignment)
 
             // A holder whose own employee record has gone inactive is a leaver
             // whose access has not been tidied up. Their queue is not somewhere
             // work should sit.
-            .Where(userId => !dbContext.Users
-                .Any(user => user.Id == userId
+            .Where(assignment => !dbContext.Users
+                .Any(user => user.Id == assignment.UserId
                     && user.EmployeeId != null
                     && dbContext.Employees.Any(employee => employee.Id == user.EmployeeId
                         && (employee.Status == EmployeeStatus.Inactive

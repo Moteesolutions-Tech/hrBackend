@@ -161,7 +161,37 @@ public static class OhStages
     // Four weeks, matching the frontend's OH_REFERRAL_THRESHOLD_DAYS. Short
     // enough to catch somebody before a return becomes hard, long enough that
     // ordinary illness does not generate referrals.
+    //
+    // The statutory default, not the only answer: a sickness scheme carries
+    // OccupationalHealthAfterDays and overrides this for anyone enrolled on it.
+    // Callers that know the employee pass the scheme's figure; this is what
+    // applies to everybody else, which is most people.
     public const int ReferralThresholdDays = 28;
+
+    // Zero on a scheme means never refer automatically, and there is no day
+    // number that expresses "never", so it resolves to this instead. Beyond any
+    // absence anybody will record, and a comparison rather than a special case
+    // at each site.
+    private const int Never = int.MaxValue;
+
+    // The threshold in force: a scheme's figure, or the statutory one.
+    //
+    // Null means nobody asked about a particular person — a pure-domain caller,
+    // or a screen reading cases across employees. That resolves to statutory,
+    // which is what the whole module did before schemes were read, so a call
+    // site that has not been given a scheme behaves exactly as it used to
+    // rather than failing closed on a date.
+    public static int ThresholdOr(int? schemeDays) => schemeDays switch
+    {
+        null => ReferralThresholdDays,
+        0 => Never,
+        int days when days < 0 => ReferralThresholdDays,
+        int days => days,
+    };
+
+    // Whether a threshold can ever be reached, which decides if there is a date
+    // to chase towards.
+    public static bool EverReached(int? schemeDays) => ThresholdOr(schemeDays) != Never;
 
     // The stage from which a case is somebody's decision rather than a
     // consequence of the calendar.
@@ -181,7 +211,7 @@ public static class OhStages
     //
     // Once referred, the stored stage governs: from there on each step is
     // something somebody did, and no date can tell us whether they did it.
-    public static OhStage Of(OhReferral referral, DateOnly today)
+    public static OhStage Of(OhReferral referral, DateOnly today, int? thresholdDays = null)
     {
         if (PositionOf(referral.Stage) >= PositionOf(FirstDecidedStage))
         {
@@ -195,7 +225,7 @@ public static class OhStages
 
         int days = today.DayNumber - start.DayNumber;
 
-        OhStage byCalendar = days >= ReferralThresholdDays
+        OhStage byCalendar = days >= ThresholdOr(thresholdDays)
             ? OhStage.ThresholdReached
             : OhStage.Monitoring;
 

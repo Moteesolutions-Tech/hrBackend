@@ -73,6 +73,42 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
         Assert.False(template.Steps[1].Required);
     }
 
+    // Leave is the chain that mattered most and was missing longest. Without it
+    // LeaveRequestService takes its TemplateNotFound branch and approves the booking on
+    // submission — so on a new tenant every holiday self-approved and no manager ever saw
+    // one. The frontend's own builder teaches line manager then HR Manager, and this is
+    // that chain.
+    [SkippableFact]
+    public async Task ANewCompanyRoutesLeaveToTheLineManagerAndHr()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto template = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.LeaveRequest));
+
+        Assert.True(template.IsDefault);
+        Assert.True(template.IsActive);
+        Assert.Equal(2, template.Steps.Count);
+
+        Assert.Equal(ApproverResolver.LineManager, template.Steps[0].Approver);
+
+        // HR second, naming the level rather than a person.
+        Assert.Equal(ApproverResolver.Role, template.Steps[1].Approver);
+        Assert.NotNull(template.Steps[1].RoleId);
+
+        // Both optional, and that is the whole design of this chain.
+        //
+        // A new company has nobody holding HR Manager and its first employees report to
+        // nobody. A required step against either would accept the booking and then block
+        // it for ever, which is worse than the self-approving it replaced — at least that
+        // gave an answer. Optional means each step is taken by whoever is actually there
+        // and skipped where nobody is, so leave works on day one and tightens up by
+        // itself as the company fills the jobs in.
+        Assert.All(template.Steps, step => Assert.False(step.Required));
+    }
+
     // A screen full of templates for job requisitions and contracts — neither of which
     // the product does — teaches people the screen lies. A category gets a default when
     // the module that starts it exists, and gains one the day that module ships.
@@ -92,6 +128,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
         Assert.Equal(
             [
                 ApprovalDocumentTypes.ExpenseClaim,
+                ApprovalDocumentTypes.LeaveRequest,
                 ApprovalDocumentTypes.LoanRequest,
                 ApprovalDocumentTypes.Onboarding,
                 ApprovalDocumentTypes.WorkforceRequest,
@@ -153,8 +190,8 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
             await unfiltered.ApprovalTemplates.IgnoreQueryFilters().ToListAsync();
 
         // One per module that starts a chain — onboarding, expense claims,
-        // headcount requests and staff loans.
-        Assert.Equal(4, templates.Count);
+        // headcount requests, staff loans and leave.
+        Assert.Equal(5, templates.Count);
         Assert.All(templates, template => Assert.Equal(tenantId, template.TenantId));
 
         Assert.All(

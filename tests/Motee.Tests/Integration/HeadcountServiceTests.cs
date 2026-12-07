@@ -264,7 +264,11 @@ public class HeadcountServiceTests(PostgresFixture fixture)
         Assert.Null(row.Gap);
         Assert.Null(row.GapStatus);
         Assert.Equal(1, row.Actual);
-        Assert.Equal(2, board.DepartmentsUnplanned);
+
+        // Three, not the two this file creates: registration seeds a General department
+        // so a new company can hire at all, and a department with no headcount target is
+        // genuinely unplanned whoever made it.
+        Assert.Equal(3, board.DepartmentsUnplanned);
     }
 
     [SkippableFact]

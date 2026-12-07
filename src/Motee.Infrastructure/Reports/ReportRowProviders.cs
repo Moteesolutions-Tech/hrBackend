@@ -20,6 +20,7 @@ using Motee.Domain.Relations;
 using Motee.Domain.Assets;
 using Motee.Domain.Authorization;
 using Motee.Domain.Contracts;
+using Motee.Domain.Documents;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
 using Motee.Domain.Organisation;
@@ -38,7 +39,8 @@ internal sealed class ReportRowProviders(
     ILearningService learning,
     IOffboardingService offboarding,
     ICandidateService candidates,
-    IErCaseService cases)
+    IErCaseService cases,
+    Authorization.EmployeeReach reach)
 {
 
     public async Task<PagedResult<IReadOnlyDictionary<string, string?>>> RowsAsync(
@@ -74,6 +76,8 @@ internal sealed class ReportRowProviders(
             "grievance" => await CasesAsync(
                 dataset, CaseGroup.Grievance, filters, page, cancellationToken),
             "assets" => await AssetsAsync(
+                dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
+            "document-acknowledgement" => await AcknowledgementsAsync(
                 dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
 
             // Unreachable through the service, which checks the catalogue first. Here
@@ -1082,6 +1086,215 @@ internal sealed class ReportRowProviders(
     // Only the columns asked for, in the order asked. Building every column and letting
     // the client pick would put a phone number in a payload somebody deliberately left
     // out of their report.
+    // ── document acknowledgement ────────────────────────────────────────────
+
+    // Who has agreed to each policy, and who has not.
+    //
+    // The second half is the whole point and the reason this cannot be built from the
+    // acknowledgement table alone: that table only holds the people who did. An
+    // outstanding row exists for somebody who has done nothing, so the rows come from
+    // the assignment — the document says who it is for — and the acknowledgements are
+    // joined onto that.
+    //
+    // Three ways a document is assigned, and all three have to be expanded:
+    // Global is everybody, Department is everybody posted to the named ones, and
+    // Specific is whoever it was shared with. A report that read only the shares would
+    // show the staff handbook as assigned to nobody.
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> AcknowledgementsAsync(
+        ReportDataset dataset,
+        DataScope scope,
+        Guid? viewerEmployeeId,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        // Archived is deliberate and permanent, trashed is a mistake somebody may want
+        // back. Neither is something to chase people about.
+        var documents = await dbContext.HrDocuments
+            .AsNoTracking()
+            .Where(document => document.RequiresAcknowledgement
+                && !document.IsArchived
+                && document.TrashedAt == null)
+            .Select(document => new
+            {
+                document.Id,
+                document.Name,
+                document.Assignment,
+                document.AssignedDepartmentIds,
+                document.CreatedAt,
+            })
+            .ToListAsync(cancellationToken);
+
+        if (documents.Count == 0)
+        {
+            return Empty(page);
+        }
+
+        List<Guid> documentIds = [.. documents.Select(document => document.Id)];
+
+        // An acknowledgement is against a version, not the document, so that one which
+        // survived a reupload cannot let a company claim their staff agreed to a policy
+        // none of them has seen. The current version is the highest number, and
+        // agreeing to version 2 is not agreeing to version 3 — so anyone whose
+        // acknowledgement is against an older one reads as outstanding, which is
+        // exactly right: they have not seen what is in force.
+        Dictionary<Guid, int> current = await dbContext.DocumentVersions
+            .AsNoTracking()
+            .Where(version => documentIds.Contains(version.DocumentId))
+            .GroupBy(version => version.DocumentId)
+            .Select(group => new { DocumentId = group.Key, Version = group.Max(row => row.Version) })
+            .ToDictionaryAsync(row => row.DocumentId, row => row.Version, cancellationToken);
+
+        var acknowledgements = await dbContext.DocumentAcknowledgements
+            .AsNoTracking()
+            .Where(acknowledgement => documentIds.Contains(acknowledgement.DocumentId))
+            .Join(
+                dbContext.DocumentVersions.AsNoTracking(),
+                acknowledgement => acknowledgement.VersionId,
+                version => version.Id,
+                (acknowledgement, version) => new
+                {
+                    acknowledgement.DocumentId,
+                    acknowledgement.EmployeeId,
+                    acknowledgement.AcknowledgedAt,
+                    version.Version,
+                })
+            .ToListAsync(cancellationToken);
+
+        Dictionary<(Guid Document, Guid Employee), DateTimeOffset> agreed = [];
+
+        foreach (var acknowledgement in acknowledgements)
+        {
+            // Only against the version in force. An older one is not an agreement to
+            // what the policy says now.
+            if (current.GetValueOrDefault(acknowledgement.DocumentId) != acknowledgement.Version)
+            {
+                continue;
+            }
+
+            agreed[(acknowledgement.DocumentId, acknowledgement.EmployeeId)] =
+                acknowledgement.AcknowledgedAt;
+        }
+
+        List<DocumentShare> shares = await dbContext.DocumentShares
+            .AsNoTracking()
+            .Where(share => documentIds.Contains(share.DocumentId))
+            .ToListAsync(cancellationToken);
+
+        // The people this report may name, narrowed the same way every other register
+        // narrows — a department-scoped HR user chasing a global policy gets their own
+        // departments, not the company.
+        IQueryable<Employee> people = dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status));
+
+        Viewer viewer = Viewer.Of(scope, viewerEmployeeId);
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            people = people.Where(employee => reachable.Contains(employee.Id));
+        }
+
+        if (departmentId is Guid department)
+        {
+            people = people.Where(employee => employee.DepartmentId == department);
+        }
+
+        var staff = await people
+            .Select(employee => new
+            {
+                employee.Id,
+                employee.FirstName,
+                employee.LastName,
+                employee.EmployeeNumber,
+                employee.DepartmentId,
+
+                // Joined rather than read off a navigation, because Employee holds the
+                // id alone.
+                DepartmentName = dbContext.Departments
+                    .Where(department => department.Id == employee.DepartmentId)
+                    .Select(department => department.Name)
+                    .FirstOrDefault(),
+            })
+            .ToListAsync(cancellationToken);
+
+        List<IReadOnlyDictionary<string, string?>> rows = [];
+
+        foreach (var document in documents.OrderBy(document => document.Name))
+        {
+            HashSet<Guid> sharedWith =
+            [
+                .. shares
+                    .Where(share => share.DocumentId == document.Id)
+                    .Select(share => share.EmployeeId),
+            ];
+
+            foreach (var person in staff.OrderBy(person => person.LastName))
+            {
+                bool assigned = document.Assignment switch
+                {
+                    AssignmentScope.Global => true,
+
+                    AssignmentScope.Department => person.DepartmentId is Guid theirs
+                        && document.AssignedDepartmentIds.Contains(theirs),
+
+                    // Shares, plus anybody who has already acknowledged it. The second
+                    // half matters: a share can be withdrawn, and dropping the row
+                    // would erase the evidence that somebody agreed.
+                    _ => sharedWith.Contains(person.Id)
+                        || agreed.ContainsKey((document.Id, person.Id)),
+                };
+
+                if (!assigned)
+                {
+                    continue;
+                }
+
+                DateTimeOffset? acknowledgedAt =
+                    agreed.TryGetValue((document.Id, person.Id), out DateTimeOffset at)
+                        ? at
+                        : null;
+
+                // When it reached them. A share has its own date; a global or
+                // departmental policy has no per-person assignment, so it is the
+                // document's own date — which is what the screen does too.
+                DateTimeOffset assignedOn = shares
+                    .Where(share => share.DocumentId == document.Id
+                        && share.EmployeeId == person.Id)
+                    .Select(share => (DateTimeOffset?)share.SharedAt)
+                    .FirstOrDefault() ?? document.CreatedAt;
+
+                rows.Add(Row(dataset, key => key switch
+                {
+                    "document" => document.Name,
+                    "employeeNumber" => person.EmployeeNumber,
+                    "employee" => $"{person.FirstName} {person.LastName}".Trim(),
+                    "department" => person.DepartmentName,
+                    "assignedOn" => Day(assignedOn),
+                    "status" => acknowledgedAt is null ? "Outstanding" : "Acknowledged",
+                    "acknowledgedOn" => Day(acknowledgedAt),
+                    _ => null,
+                }));
+            }
+        }
+
+        return Page(
+            rows,
+            page,
+            Narrow(
+                ("document", Filter(filters, "document")),
+                ("status", Filter(filters, "status"))));
+    }
+
     private static IReadOnlyDictionary<string, string?> Row(
         ReportDataset dataset,
         Func<string, string?> read)
