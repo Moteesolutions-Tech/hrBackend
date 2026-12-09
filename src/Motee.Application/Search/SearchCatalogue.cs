@@ -43,6 +43,10 @@ public enum SearchKind
 
     // Narrowed to the caller's own tickets.
     Ticket,
+
+    // Narrowed by the module's own scope, and for whoever holds none of it, to the
+    // projects they own or are allocated to.
+    Project,
 }
 
 public sealed record SearchableKind
@@ -69,14 +73,7 @@ public sealed record SearchableKind
 
 public static class SearchCatalogue
 {
-    // Five, each narrowed by a rule that already exists on its own module.
-    //
-    // Projects are the one kind still absent, and for the reason this file states
-    // rather than for want of attention: ProjectService.ListAsync narrows nothing at
-    // all — no viewer, no reach — so the register hands back every project in the
-    // tenant. A search kind over that would return other people's work, which is the
-    // one failure this catalogue exists to prevent. Projects belong here the day the
-    // projects register itself narrows, and not before.
+    // Six, each narrowed by a rule that already exists on its own module.
     public static readonly IReadOnlyList<SearchableKind> All =
     [
         new SearchableKind
@@ -122,6 +119,30 @@ public static class SearchCatalogue
             Key = "ticket",
             Kind = SearchKind.Ticket,
             Group = "Help Desk",
+        },
+
+        // The only kind that carries a ScopeModule for the opposite reason to documents.
+        //
+        // This kind was left out for a long time because ProjectService.ListAsync
+        // narrows nothing, and a search over an unnarrowed register looked like it would
+        // return other people's work. The register not narrowing turned out to be
+        // deliberate: workspace.projects has no employee-side screen and is not granted
+        // to the Employee level, so it is a management register rather than personal data
+        // with a filter missing.
+        //
+        // Which inverts the risk. It is not that a manager would see too much — they can
+        // already open the register — it is that search would become a *wider* door than
+        // the register and show project names, clients and budgets to employees who have
+        // no projects screen at all. The ScopeModule is what stops that: whoever holds
+        // the module sees what the register would show them, and whoever holds nothing
+        // resolves to no scope and falls to the rule the opening comment of this file
+        // always promised — "a project they are on".
+        new SearchableKind
+        {
+            Key = "project",
+            Kind = SearchKind.Project,
+            Group = "Projects",
+            ScopeModule = "workspace.projects",
         },
     ];
 

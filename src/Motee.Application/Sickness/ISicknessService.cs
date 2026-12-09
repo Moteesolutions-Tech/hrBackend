@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Authorization;
 using Motee.Domain.Sickness;
 
 namespace Motee.Application.Sickness;
@@ -27,15 +28,27 @@ namespace Motee.Application.Sickness;
 // scope: Edit on time-payroll.sickness with reach beyond the holder's own
 // team. Without it the clinical category and the employee's own words are
 // withheld, which is the §10.8 rule the frontend applies too.
+//
+// The Viewer every read takes answers the other half of the question, and the two are
+// not interchangeable. canViewMedical decides what is shown of an absence; the Viewer
+// decides whose absences there are to show. Only the first existed for a long time, so a
+// line manager scoped to their own team could list every absence in the company and open
+// any of them by id — without the reason, which is less comfort than it sounds when the
+// person, the dates and the Bradford score are all there.
+//
+// Required rather than defaulted: a default would be read by every new call site that
+// forgot it, and reading the whole company is the failure that would not announce itself.
 public interface ISicknessService
 {
     Task<PagedResult<SicknessRecordDto>> ListAsync(
         SicknessQuery query,
+        Viewer viewer,
         bool canViewMedical = false,
         CancellationToken cancellationToken = default);
 
     Task<SicknessRecordDto?> GetAsync(
         Guid id,
+        Viewer viewer,
         bool canViewMedical = false,
         CancellationToken cancellationToken = default);
 
@@ -43,12 +56,14 @@ public interface ISicknessService
     // the dashboard tile and the alerts page cannot disagree about how many
     // days the company lost.
     Task<SicknessSummaryDto> SummaryAsync(
+        Viewer viewer,
         DateOnly? from = null,
         CancellationToken cancellationToken = default);
 
     // What needs chasing: fit notes outstanding, return-to-works overdue,
     // absences that have become long-term.
     Task<IReadOnlyList<SicknessAlertDto>> AlertsAsync(
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<SicknessResult> ReportAsync(
@@ -103,11 +118,15 @@ public interface ISicknessService
 
     // ── Bradford ────────────────────────────────────────────────────────────
 
-    Task<BradfordDto> BradfordAsync(Guid employeeId, CancellationToken cancellationToken = default);
+    Task<BradfordDto> BradfordAsync(
+        Guid employeeId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Everybody with a score, worst first. The board HR works from.
     Task<IReadOnlyList<BradfordRowDto>> BradfordBoardAsync(
         BradfordBoardQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 }
 

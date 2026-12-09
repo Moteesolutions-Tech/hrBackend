@@ -40,8 +40,8 @@ public class OccupationalHealthController(
         [FromQuery] OhCaseQuery query,
         CancellationToken cancellationToken) =>
         await CanViewConfidentialAsync(cancellationToken)
-            ? Ok(await cases.BoardAsync(query, cancellationToken))
-            : Ok(await cases.ManagerBoardAsync(query, cancellationToken));
+            ? Ok(await cases.BoardAsync(query, Caller(), cancellationToken))
+            : Ok(await cases.ManagerBoardAsync(query, Caller(), cancellationToken));
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType<OhCaseDto>(StatusCodes.Status200OK)]
@@ -50,14 +50,14 @@ public class OccupationalHealthController(
     {
         if (!await CanViewConfidentialAsync(cancellationToken))
         {
-            OhManagerView? narrow = await cases.ManagerCaseAsync(id, cancellationToken);
+            OhManagerView? narrow = await cases.ManagerCaseAsync(id, Caller(), cancellationToken);
 
             return narrow is null
                 ? Failure<OhManagerView>(MoteeStatusCodes.NotFound, "Case not found.")
                 : Ok(narrow);
         }
 
-        OhCaseDto? full = await cases.CaseAsync(id, cancellationToken);
+        OhCaseDto? full = await cases.CaseAsync(id, Caller(), cancellationToken);
 
         return full is null
             ? Failure<OhCaseDto>(MoteeStatusCodes.NotFound, "Case not found.")
@@ -68,7 +68,7 @@ public class OccupationalHealthController(
     [ProducesResponseType<OhTally>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Summary(CancellationToken cancellationToken) =>
-        Ok(await cases.SummaryAsync(cancellationToken));
+        Ok(await cases.SummaryAsync(Caller(), cancellationToken));
 
     // Absences past the referral threshold that nobody has raised a referral
     // for. The frontend cannot produce this — its board is a list of referrals,
@@ -78,7 +78,7 @@ public class OccupationalHealthController(
     [ProducesResponseType<IReadOnlyList<OhCandidateDto>>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Candidates(CancellationToken cancellationToken) =>
-        Ok(await cases.CandidatesAsync(cancellationToken));
+        Ok(await cases.CandidatesAsync(Caller(), cancellationToken));
 
     // Edit rather than View: the history carries what somebody wrote on the
     // case, so it belongs with the confidential view and not with a manager's.
@@ -94,7 +94,7 @@ public class OccupationalHealthController(
                 "A case's history is readable by HR and occupational health staff only.");
         }
 
-        return Ok(await cases.HistoryAsync(id, cancellationToken));
+        return Ok(await cases.HistoryAsync(id, Caller(), cancellationToken));
     }
 
     [HttpPost]

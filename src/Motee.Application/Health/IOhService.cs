@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Authorization;
 using Motee.Domain.Health;
 using Motee.Domain.Sickness;
 
@@ -18,28 +19,48 @@ public enum OhOutcome
 // to pass it, or pass the wrong one, and the failure is silent — a line manager
 // reading case notes. Two methods returning two shapes means the narrow path
 // has nowhere to put the confidential parts, so the mistake cannot compile.
+// Every read takes a Viewer, and it is not optional.
+//
+// The two shapes above answer "what may this caller see of a case". They do not answer
+// "whose cases may this caller see", and for a long time nothing did: both boards read
+// the same rows, so a line manager scoped to their own reports could see that anybody in
+// the company was under referral, and could open any case straight off its id. The shape
+// made that look handled, which is why it survived.
+//
+// Required rather than defaulted to Viewer.Everything, deliberately. A default here is
+// the same silent failure the two-shapes rule above exists to prevent: a new call site
+// that forgets it would read the whole company and compile.
 public interface IOhService
 {
     // HR and occupational health staff: the whole case.
     Task<PagedResult<OhCaseDto>> BoardAsync(
         OhCaseQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
-    Task<OhCaseDto?> CaseAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<OhCaseDto?> CaseAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Line managers, and anybody whose reach is their own reports or themselves.
     Task<PagedResult<OhManagerView>> ManagerBoardAsync(
         OhCaseQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
-    Task<OhManagerView?> ManagerCaseAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<OhManagerView?> ManagerCaseAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
-    Task<OhTally> SummaryAsync(CancellationToken cancellationToken = default);
+    Task<OhTally> SummaryAsync(Viewer viewer, CancellationToken cancellationToken = default);
 
     // Absences past the referral threshold with no referral raised. The list
     // this screen exists to keep empty, and the one thing the frontend cannot
     // produce because it has no view of absences without referrals.
     Task<IReadOnlyList<OhCandidateDto>> CandidatesAsync(
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<OhResult> RaiseAsync(
@@ -74,6 +95,7 @@ public interface IOhService
     // the history says what happened without reproducing a note.
     Task<IReadOnlyList<OhHistoryDto>> HistoryAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<OhResult> AddAdjustmentAsync(

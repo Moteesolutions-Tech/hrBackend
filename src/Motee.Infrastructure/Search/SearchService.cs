@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Motee.Application.Announcements;
 using Motee.Application.Auth;
 using Motee.Application.Authorization;
@@ -24,6 +25,7 @@ internal sealed class SearchService(
     IAnnouncementService announcements,
     Application.Knowledge.IKnowledgeService knowledge,
     Application.Helpdesk.IHelpdeskService helpdesk,
+    Persistence.MoteeDbContext dbContext,
     ICurrentEmployee currentEmployee,
     IUserPermissions permissions,
     IRequestContext requestContext) : ISearchService
@@ -78,6 +80,8 @@ internal sealed class SearchService(
                     kind, term, limit, cancellationToken),
                 SearchKind.Ticket => await TicketsAsync(
                     kind, term, limit, cancellationToken),
+                SearchKind.Project => await ProjectsAsync(
+                    kind, term, limit, viewer, me, cancellationToken),
 
                 // Unreachable through the catalogue, which only declares kinds with a
                 // rule behind them. Here so that declaring one without a reader fails
@@ -145,6 +149,74 @@ internal sealed class SearchService(
                 // tell two people with the same name apart — which is the one job a
                 // subtitle has in a palette.
                 Subtitle = Joined(employee.JobTitle, employee.Department),
+            }),
+        ];
+    }
+
+    // Projects, read from the table rather than through ProjectService.
+    //
+    // Deliberate, and the one place in this file that does not reuse a module's own read.
+    // ProjectService.ListAsync applies no narrowing, because the register is a management
+    // view that an ordinary employee has no screen for — so reading through it would hand
+    // search a wider reach than any caller is entitled to, and the narrowing has to
+    // happen here instead.
+    //
+    // Two rules, from the scope the catalogue resolved for workspace.projects:
+    //
+    //   Reaches everyone — HR, finance, an auditor, the owner — gets the register, which
+    //   is what their projects screen would show them anyway.
+    //
+    //   Anybody else, including every employee holding no access level, gets the projects
+    //   they own or are allocated to. Owning counts as well as being allocated: a project
+    //   lead is not always in the allocation table, and somebody has to be able to find
+    //   the thing they are accountable for.
+    private async Task<IReadOnlyList<SearchHitDto>> ProjectsAsync(
+        SearchableKind kind,
+        string term,
+        int limit,
+        Viewer viewer,
+        Guid? me,
+        CancellationToken cancellationToken)
+    {
+        IQueryable<Domain.Projects.Project> source = dbContext.Projects.AsNoTracking();
+
+        if (!viewer.ReachesEveryone)
+        {
+            // No employee record means nothing of their own to find, so nothing at all
+            // rather than the register. The owner never reaches here — they reach
+            // everyone — which is the only account that legitimately has no employee.
+            if (me is not Guid employeeId)
+            {
+                return [];
+            }
+
+            source = source.Where(project =>
+                project.OwnerEmployeeId == employeeId
+                || dbContext.ProjectAllocations.Any(allocation =>
+                    allocation.ProjectId == project.Id
+                    && allocation.EmployeeId == employeeId));
+        }
+
+        List<Domain.Projects.Project> found = await source
+            .Where(project =>
+                EF.Functions.ILike(project.Name, Contains(term), @"\")
+                || EF.Functions.ILike(project.Code, Contains(term), @"\"))
+            .OrderBy(project => project.Name)
+            .Take(limit)
+            .ToListAsync(cancellationToken);
+
+        return
+        [
+            .. found.Select(project => new SearchHitDto
+            {
+                Type = kind.Key,
+                Group = kind.Group,
+                Id = project.Id,
+
+                // The code beside the name, because that is what people quote: a project
+                // is "APL" in conversation long before anybody types its full title.
+                Title = project.Name,
+                Subtitle = Joined(project.Code, project.Client),
             }),
         ];
     }
@@ -272,6 +344,15 @@ internal sealed class SearchService(
 
     // "Engineer · Engineering", or whichever half exists. Null when neither does, so a
     // client shows nothing rather than a stray separator.
+    // A term anywhere in the value, with the term's own wildcards defanged first so that
+    // somebody searching for "50%_off" is looking for that and not for everything.
+    private static string Contains(string term) => $"%{EscapeLike(term)}%";
+
+    private static string EscapeLike(string value) => value
+        .Replace(@"\", @"\\", StringComparison.Ordinal)
+        .Replace("%", @"\%", StringComparison.Ordinal)
+        .Replace("_", @"\_", StringComparison.Ordinal);
+
     private static string? Joined(string? left, string? right)
     {
         string[] parts =

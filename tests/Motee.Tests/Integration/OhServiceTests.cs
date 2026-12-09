@@ -5,6 +5,7 @@ using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Health;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Health;
 using Motee.Domain.Organisation;
@@ -190,7 +191,7 @@ public class OhServiceTests(PostgresFixture fixture)
 
         _clock.Advance(TimeSpan.FromDays(100));
 
-        Assert.Equal(30, (await Oh(provider).CaseAsync(id))!.AbsenceDays);
+        Assert.Equal(30, (await Oh(provider).CaseAsync(id, Viewer.Everything))!.AbsenceDays);
     }
 
     // ── moving a case on ───────────────────────────────────────────────────
@@ -322,11 +323,11 @@ public class OhServiceTests(PostgresFixture fixture)
 
         Guid id = await ReferredAsync(provider);
 
-        Assert.Contains("appointment", (await Oh(provider).CaseAsync(id))!.NextAction!.Label);
+        Assert.Contains("appointment", (await Oh(provider).CaseAsync(id, Viewer.Everything))!.NextAction!.Label);
 
         Guid assessed = await AssessedAsync(provider, employeeId: _boluId);
 
-        Assert.Contains("report", (await Oh(provider).CaseAsync(assessed))!.NextAction!.Label);
+        Assert.Contains("report", (await Oh(provider).CaseAsync(assessed, Viewer.Everything))!.NextAction!.Label);
     }
 
     // ── adjustments ────────────────────────────────────────────────────────
@@ -417,7 +418,7 @@ public class OhServiceTests(PostgresFixture fixture)
 
         (Guid id, Guid adjustmentId) = await InPlaceAsync(provider);
 
-        OhCaseDto? reloaded = await Oh(provider).CaseAsync(id);
+        OhCaseDto? reloaded = await Oh(provider).CaseAsync(id, Viewer.Everything);
 
         Assert.True(reloaded!.Adjustments.Single(a => a.Id == adjustmentId).IsInPlace);
     }
@@ -453,7 +454,7 @@ public class OhServiceTests(PostgresFixture fixture)
             id, adjustmentId, new AdjustmentStageRequest { Stage = AdjustmentStage.Closed });
 
         PagedResult<OhCaseDto> board = await Oh(provider).BoardAsync(
-            new OhCaseQuery { Tab = OhBoardTab.Adjustments });
+            new OhCaseQuery { Tab = OhBoardTab.Adjustments }, Viewer.Everything);
 
         Assert.Equal(0, board.TotalItems);
     }
@@ -471,7 +472,7 @@ public class OhServiceTests(PostgresFixture fixture)
             OhOutcome.Succeeded,
             await Oh(provider).RemoveAdjustmentAsync(id, adjustmentId));
 
-        Assert.Empty((await Oh(provider).CaseAsync(id))!.Adjustments);
+        Assert.Empty((await Oh(provider).CaseAsync(id, Viewer.Everything))!.Adjustments);
     }
 
     // ── the candidates list ────────────────────────────────────────────────
@@ -487,7 +488,7 @@ public class OhServiceTests(PostgresFixture fixture)
 
         await AbsenceAsync(_adaId, Today.AddDays(-40));
 
-        OhCandidateDto candidate = Assert.Single(await Oh(provider).CandidatesAsync());
+        OhCandidateDto candidate = Assert.Single(await Oh(provider).CandidatesAsync(Viewer.Everything));
 
         Assert.Equal(_adaId, candidate.EmployeeId);
         Assert.Equal("Ada Okafor", candidate.EmployeeName);
@@ -504,7 +505,7 @@ public class OhServiceTests(PostgresFixture fixture)
 
         await AbsenceAsync(_adaId, Today.AddDays(-10));
 
-        Assert.Empty(await Oh(provider).CandidatesAsync());
+        Assert.Empty(await Oh(provider).CandidatesAsync(Viewer.Everything));
     }
 
     // Resurfacing it would ask HR to do work they have already done.
@@ -518,7 +519,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await AbsenceAsync(_adaId, Today.AddDays(-40));
         await Oh(provider).RaiseAsync(Raising());
 
-        Assert.Empty(await Oh(provider).CandidatesAsync());
+        Assert.Empty(await Oh(provider).CandidatesAsync(Viewer.Everything));
     }
 
     // The threshold is about continuous absence, and the person is back.
@@ -531,7 +532,7 @@ public class OhServiceTests(PostgresFixture fixture)
 
         await AbsenceAsync(_adaId, Today.AddDays(-40), returned: true);
 
-        Assert.Empty(await Oh(provider).CandidatesAsync());
+        Assert.Empty(await Oh(provider).CandidatesAsync(Viewer.Everything));
     }
 
     // The same rule the sickness figures use, so the two screens cannot
@@ -546,7 +547,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await AbsenceAsync(
             _adaId, Today.AddDays(-40), approval: SicknessApprovalStatus.Cancelled);
 
-        Assert.Empty(await Oh(provider).CandidatesAsync());
+        Assert.Empty(await Oh(provider).CandidatesAsync(Viewer.Everything));
     }
 
     // Waiting for approval still counts — the person was off whether or not a
@@ -561,7 +562,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await AbsenceAsync(
             _adaId, Today.AddDays(-40), approval: SicknessApprovalStatus.AwaitingApproval);
 
-        Assert.Single(await Oh(provider).CandidatesAsync());
+        Assert.Single(await Oh(provider).CandidatesAsync(Viewer.Everything));
     }
 
     [SkippableFact]
@@ -574,7 +575,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await AbsenceAsync(_adaId, Today.AddDays(-35));
         await AbsenceAsync(_boluId, Today.AddDays(-90));
 
-        IReadOnlyList<OhCandidateDto> candidates = await Oh(provider).CandidatesAsync();
+        IReadOnlyList<OhCandidateDto> candidates = await Oh(provider).CandidatesAsync(Viewer.Everything);
 
         Assert.Equal(_boluId, candidates[0].EmployeeId);
     }
@@ -592,7 +593,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await Oh(provider).RaiseAsync(Raising(_boluId));
 
         PagedResult<OhCaseDto> awaiting = await Oh(provider).BoardAsync(
-            new OhCaseQuery { Tab = OhBoardTab.AwaitingProvider });
+            new OhCaseQuery { Tab = OhBoardTab.AwaitingProvider }, Viewer.Everything);
 
         Assert.Equal(1, awaiting.TotalItems);
         Assert.Equal(_adaId, awaiting.Items[0].EmployeeId);
@@ -610,7 +611,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await Oh(provider).RaiseAsync(
             Raising(_boluId) with { AbsenceStartDate = Today.AddDays(-80) });
 
-        PagedResult<OhCaseDto> board = await Oh(provider).BoardAsync(new OhCaseQuery());
+        PagedResult<OhCaseDto> board = await Oh(provider).BoardAsync(new OhCaseQuery(), Viewer.Everything);
 
         Assert.Equal(_boluId, board.Items[0].EmployeeId);
     }
@@ -626,7 +627,7 @@ public class OhServiceTests(PostgresFixture fixture)
             Raising() with { AbsenceStartDate = Today.AddDays(-60) });
         await ReferredAsync(provider, employeeId: _boluId);
 
-        OhTally tally = await Oh(provider).SummaryAsync();
+        OhTally tally = await Oh(provider).SummaryAsync(Viewer.Everything);
 
         Assert.Equal(2, tally.Open);
         Assert.Equal(1, tally.AwaitingProvider);
@@ -646,7 +647,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await Oh(provider).RaiseAsync(
             Raising(_boluId) with { ReviewDate = Today.AddDays(30) });
 
-        Assert.Equal(1, (await Oh(provider).SummaryAsync()).ReviewsDue);
+        Assert.Equal(1, (await Oh(provider).SummaryAsync(Viewer.Everything)).ReviewsDue);
     }
 
     // ── the manager view ───────────────────────────────────────────────────
@@ -672,7 +673,7 @@ public class OhServiceTests(PostgresFixture fixture)
                 AssessmentDate = Today.AddDays(-10),
             });
 
-        OhManagerView? narrow = await Oh(provider).ManagerCaseAsync(id);
+        OhManagerView? narrow = await Oh(provider).ManagerCaseAsync(id, Viewer.Everything);
 
         Assert.NotNull(narrow);
         Assert.Equal(OhFitness.FitWithAdjustments, narrow.Fitness);
@@ -682,7 +683,7 @@ public class OhServiceTests(PostgresFixture fixture)
         // And the confidential view does carry them, so the difference is the
         // view rather than the data.
         Assert.Equal(
-            "Appointment moved to the 14th.", (await Oh(provider).CaseAsync(id))!.CaseNotes);
+            "Appointment moved to the 14th.", (await Oh(provider).CaseAsync(id, Viewer.Everything))!.CaseNotes);
     }
 
     // Withdrawn adjustments are not what somebody is managing around.
@@ -698,7 +699,7 @@ public class OhServiceTests(PostgresFixture fixture)
         await Oh(provider).MoveAdjustmentAsync(
             id, adjustmentId, new AdjustmentStageRequest { Stage = AdjustmentStage.Closed });
 
-        Assert.Empty((await Oh(provider).ManagerCaseAsync(id))!.Adjustments);
+        Assert.Empty((await Oh(provider).ManagerCaseAsync(id, Viewer.Everything))!.Adjustments);
     }
 
     // ── history ────────────────────────────────────────────────────────────
@@ -715,7 +716,7 @@ public class OhServiceTests(PostgresFixture fixture)
         // is right, and is why this walks it forward instead.
         Guid id = await AssessedAsync(provider);
 
-        IReadOnlyList<OhHistoryDto> history = await Oh(provider).HistoryAsync(id);
+        IReadOnlyList<OhHistoryDto> history = await Oh(provider).HistoryAsync(id, Viewer.Everything);
 
         Assert.Contains(history, entry => entry.Note.Contains("opened"));
         Assert.Contains(history, entry => entry.Note.Contains("assessment completed"));
@@ -772,7 +773,7 @@ public class OhServiceTests(PostgresFixture fixture)
 
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = other.TenantId;
 
-        Assert.Equal(0, (await Oh(provider).BoardAsync(new OhCaseQuery())).TotalItems);
+        Assert.Equal(0, (await Oh(provider).BoardAsync(new OhCaseQuery(), Viewer.Everything)).TotalItems);
     }
 
     // ── linked absences ────────────────────────────────────────────────────
@@ -804,7 +805,7 @@ public class OhServiceTests(PostgresFixture fixture)
             linked.Case!.LinkedAbsences.Select(absence => absence.Id).ToArray());
 
         // Still there on a fresh read, rather than only in the save's answer.
-        OhCaseDto reread = (await Oh(provider).CaseAsync(id))!;
+        OhCaseDto reread = (await Oh(provider).CaseAsync(id, Viewer.Everything))!;
 
         Assert.Equal(2, reread.LinkedAbsences.Count);
     }
@@ -986,6 +987,87 @@ public class OhServiceTests(PostgresFixture fixture)
         return id;
     }
 
+    // ── who may see whose case (viewer-scoped reads) ────────────────────────
+    //
+    // Occupational health records are medical. The controller already decides *what* a
+    // caller sees by their data scope — a line manager gets OhManagerView, which has
+    // nowhere to put the clinical notes — and that half was right. The half that was
+    // missing is *whose*: both boards read the same rows, so a line manager scoped to
+    // their direct reports could see that anybody in the company was under referral,
+    // and could pull any case straight off its id.
+    //
+    // Narrowed the way every other register here narrows: EmployeeReach.IdsOf as a
+    // subquery, which no filter on the query can widen.
+
+    [SkippableFact]
+    public async Task AManagerSeesOnlyTheirOwnReportsOnTheBoard()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await HireAsync(provider, "Mide");
+        Guid theirsId = await HireAsync(provider, "Tunde", managerId);
+
+        await ReferredAsync(provider, theirsId);
+        await ReferredAsync(provider, _boluId);
+
+        // Everything, to prove both cases exist before the narrowing is applied.
+        Assert.Equal(
+            2,
+            (await Oh(provider).ManagerBoardAsync(new OhCaseQuery(), Viewer.Everything)).TotalItems);
+
+        PagedResult<OhManagerView> theirs = await Oh(provider).ManagerBoardAsync(
+            new OhCaseQuery(),
+            Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, managerId));
+
+        Assert.Equal(theirsId, Assert.Single(theirs.Items).EmployeeId);
+    }
+
+    // The board is not the only door. A case id is a guess away, and an unchecked read
+    // by id makes the board's narrowing decoration.
+    [SkippableFact]
+    public async Task AManagerCannotOpenACaseOutsideTheirReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await HireAsync(provider, "Mide");
+
+        Guid somebodyElses = await ReferredAsync(provider, _boluId);
+
+        Viewer manager = Viewer.Of(
+            new DataScope { Kind = DataScopeKind.DirectReports }, managerId);
+
+        Assert.Null(await Oh(provider).ManagerCaseAsync(somebodyElses, manager));
+
+        // And the confidential read is no way round it either.
+        Assert.Null(await Oh(provider).CaseAsync(somebodyElses, manager));
+    }
+
+    // The tally is a count, but a count is still a disclosure: "three people are past
+    // the referral threshold" is a different statement about my team than about the
+    // company, and the screen labels it as mine.
+    [SkippableFact]
+    public async Task TheSummaryCountsOnlyWhatTheCallerMaySee()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await HireAsync(provider, "Mide");
+        Guid theirsId = await HireAsync(provider, "Tunde", managerId);
+
+        await ReferredAsync(provider, theirsId);
+        await ReferredAsync(provider, _boluId);
+        await ReferredAsync(provider, _adaId);
+
+        OhTally everything = await Oh(provider).SummaryAsync(Viewer.Everything);
+        OhTally mine = await Oh(provider).SummaryAsync(
+            Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, managerId));
+
+        Assert.Equal(3, everything.Open);
+        Assert.Equal(1, mine.Open);
+    }
+
     private async Task<ServiceProvider> ArrangeAsync()
     {
         await fixture.ResetAsync();
@@ -1149,7 +1231,10 @@ public class OhServiceTests(PostgresFixture fixture)
         await seed.SaveChangesAsync();
     }
 
-    private async Task<Guid> HireAsync(ServiceProvider provider, string first) =>
+    private async Task<Guid> HireAsync(
+        ServiceProvider provider,
+        string first,
+        Guid? managerId = null) =>
         (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
         {
             FirstName = first,
@@ -1158,6 +1243,7 @@ public class OhServiceTests(PostgresFixture fixture)
             Phone = "08012345678",
             JobTitle = "Engineer",
             DepartmentId = _departmentId,
+            ManagerId = managerId,
             EmploymentType = EmploymentType.FullTime,
             Status = EmployeeStatus.Active,
             StartDate = new DateOnly(2024, 1, 10),

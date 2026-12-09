@@ -3,6 +3,7 @@ using Motee.Application.Audit;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Domain.Audit;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Infrastructure.Approvals;
@@ -24,9 +25,30 @@ internal sealed class ChangeRequestService(
     IRequestContext requestContext,
     ApprovalAttachmentLinker evidenceLinks,
     IAuditTrail audit,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IChangeRequestService
 {
     private const string Module = "organization.employees";
+
+    // Whose requests this caller may see and decide.
+    //
+    // Narrowing the queue is the obvious half. The decisions are the half that matters:
+    // approving applies the change to the employee record, so without this anybody
+    // holding the module could write to somebody else's bank details — and the request
+    // would read as properly approved afterwards.
+    private IQueryable<EmployeeChangeRequest> Narrow(
+        IQueryable<EmployeeChangeRequest> rows,
+        Viewer viewer)
+    {
+        if (viewer.ReachesEveryone)
+        {
+            return rows;
+        }
+
+        IQueryable<Guid> reachable = reach.IdsOf(viewer);
+
+        return rows.Where(row => reachable.Contains(row.EmployeeId));
+    }
 
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
@@ -158,6 +180,10 @@ internal sealed class ChangeRequestService(
         return ChangeRequestResult.Ok(await DescribeAsync(row, cancellationToken));
     }
 
+    // No Viewer here, deliberately: withdrawing is narrowed to the one person it can
+    // ever be for, and that is checked below against the employee rather than the
+    // account. A data scope would be the wrong instrument — an HR viewer reaching
+    // everybody must still not withdraw somebody else's request on their behalf.
     public async Task<ChangeRequestResult> WithdrawAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -213,10 +239,13 @@ internal sealed class ChangeRequestService(
 
     public async Task<PagedResult<ChangeRequestDto>> ListAsync(
         ChangeRequestQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        IQueryable<EmployeeChangeRequest> matching = dbContext.EmployeeChangeRequests
-            .AsNoTracking();
+        // Narrowed before the query's own filters, so a query naming somebody out of
+        // reach narrows an already-narrowed set to nothing rather than widening it.
+        IQueryable<EmployeeChangeRequest> matching = Narrow(
+            dbContext.EmployeeChangeRequests.AsNoTracking(), viewer);
 
         if (query.Status is ChangeRequestStatus status)
         {
@@ -250,10 +279,13 @@ internal sealed class ChangeRequestService(
 
     public async Task<ChangeRequestResult> ApproveAsync(
         Guid id,
+        Viewer viewer,
         string? note = null,
         CancellationToken cancellationToken = default)
     {
-        EmployeeChangeRequest? row = await dbContext.EmployeeChangeRequests
+        // Out of reach reads as not found, and nothing is written. Same reasoning as the
+        // queue: saying "you may not decide this one" confirms whose it is.
+        EmployeeChangeRequest? row = await Narrow(dbContext.EmployeeChangeRequests, viewer)
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
         if (row is null)
@@ -323,6 +355,7 @@ internal sealed class ChangeRequestService(
     public async Task<ChangeRequestResult> RejectAsync(
         Guid id,
         string reason,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         string? note = Trimmed(reason);
@@ -337,7 +370,7 @@ internal sealed class ChangeRequestService(
             return ChangeRequestResult.Failed(ChangeRequestOutcome.ReasonTooLong);
         }
 
-        EmployeeChangeRequest? row = await dbContext.EmployeeChangeRequests
+        EmployeeChangeRequest? row = await Narrow(dbContext.EmployeeChangeRequests, viewer)
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
         if (row is null)
