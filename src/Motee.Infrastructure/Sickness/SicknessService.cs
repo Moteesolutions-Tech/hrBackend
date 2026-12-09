@@ -5,6 +5,7 @@ using Motee.Application.Sickness;
 using Motee.Application.Tenancy;
 using Motee.Domain.Approvals;
 using Motee.Domain.Attendance;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
 using Motee.Domain.Sickness;
@@ -27,8 +28,28 @@ internal sealed class SicknessService(
     Notifications.SchemeNotifier notifier,
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ISicknessService
 {
+    // Whose absences this caller may see, which no filter on the query can widen.
+    //
+    // A different job from canViewMedical, which decides what is shown of an absence.
+    // Both are needed: withholding the reason does not help if the person, the dates and
+    // the score are returned for the whole company.
+    //
+    // Applied in ListAsync, in CountingAsync (which the summary and the alerts share),
+    // on every read by id, and on both Bradford reads. A board that narrows and a by-id
+    // read that does not is not a control, because an id is a guess away.
+    private IQueryable<SicknessRecord> Narrow(IQueryable<SicknessRecord> rows, Viewer viewer) =>
+        Reachable(viewer) is IQueryable<Guid> reachable
+            ? rows.Where(record => reachable.Contains(record.EmployeeId))
+            : rows;
+
+    // Null means everybody, which is not the same as nobody: a viewer who reaches nobody
+    // gets an empty set here and must see nothing.
+    private IQueryable<Guid>? Reachable(Viewer viewer) =>
+        viewer.ReachesEveryone ? null : reach.IdsOf(viewer);
+
     // Four calendar weeks off in one stretch. The point at which an absence
     // stops being an illness to cover for and becomes a case to manage.
     //
@@ -62,12 +83,16 @@ internal sealed class SicknessService(
 
     public async Task<PagedResult<SicknessRecordDto>> ListAsync(
         SicknessQuery query,
+        Viewer viewer,
         bool canViewMedical = false,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
 
-        IQueryable<SicknessRecord> rows = dbContext.SicknessRecords.AsNoTracking();
+        // Narrowed before any filter off the query, so a query naming somebody out of
+        // reach cannot widen it — it narrows an already-narrowed set to nothing.
+        IQueryable<SicknessRecord> rows = Narrow(
+            dbContext.SicknessRecords.AsNoTracking(), viewer);
 
         if (query.EmployeeId is Guid employeeId)
         {
@@ -184,11 +209,14 @@ internal sealed class SicknessService(
 
     public async Task<SicknessRecordDto?> GetAsync(
         Guid id,
+        Viewer viewer,
         bool canViewMedical = false,
         CancellationToken cancellationToken = default)
     {
-        SicknessRecord? record = await dbContext.SicknessRecords
-            .AsNoTracking()
+        // Out of reach reads as not found. "You may not see this" confirms the absence
+        // exists, which on a sickness record is most of what somebody fishing wanted.
+        SicknessRecord? record = await Narrow(
+                dbContext.SicknessRecords.AsNoTracking(), viewer)
             .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
 
         if (record is null)
@@ -201,13 +229,17 @@ internal sealed class SicknessService(
     }
 
     public async Task<SicknessSummaryDto> SummaryAsync(
+        Viewer viewer,
         DateOnly? from = null,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
         DateOnly start = from ?? DateOnly.MinValue;
 
-        List<SicknessRecord> records = await CountingAsync(start, today, cancellationToken);
+        // Counted over what the caller may see. "The company lost 40 days" and "my team
+        // lost 40 days" are different claims, and these tiles sit above a list that only
+        // shows what this caller may see.
+        List<SicknessRecord> records = await CountingAsync(start, today, viewer, cancellationToken);
 
         IReadOnlyDictionary<Guid, IReadOnlySet<DayOfWeek>> patterns =
             await PatternsAsync(cancellationToken);
@@ -289,12 +321,13 @@ internal sealed class SicknessService(
     }
 
     public async Task<IReadOnlyList<SicknessAlertDto>> AlertsAsync(
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
 
         List<SicknessRecord> records = await CountingAsync(
-            DateOnly.MinValue, today, cancellationToken);
+            DateOnly.MinValue, today, viewer, cancellationToken);
 
         List<SicknessRecordDto> described =
             await DescribeAsync(records, today, canViewMedical: false, cancellationToken);
@@ -807,13 +840,17 @@ internal sealed class SicknessService(
 
     public async Task<BradfordDto> BradfordAsync(
         Guid employeeId,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
         BradfordSettings settings = BradfordSettings.Default;
 
-        List<SicknessRecord> records = await dbContext.SicknessRecords
-            .AsNoTracking()
+        // Somebody out of reach scores as nothing recorded rather than as a refusal. The
+        // score is quoted at people in meetings, so who may ask for it is exactly as
+        // sensitive as the absences it is computed from.
+        List<SicknessRecord> records = await Narrow(
+                dbContext.SicknessRecords.AsNoTracking(), viewer)
             .Where(record => record.EmployeeId == employeeId
                 && record.StartDate >= today.AddDays(-((settings.WindowWeeks * 7) + 400)))
             .ToListAsync(cancellationToken);
@@ -860,14 +897,15 @@ internal sealed class SicknessService(
 
     public async Task<IReadOnlyList<BradfordRowDto>> BradfordBoardAsync(
         BradfordBoardQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
         BradfordSettings settings = BradfordSettings.Default;
         DateOnly earliest = today.AddDays(-((settings.WindowWeeks * 7) + 400));
 
-        List<SicknessRecord> records = await dbContext.SicknessRecords
-            .AsNoTracking()
+        List<SicknessRecord> records = await Narrow(
+                dbContext.SicknessRecords.AsNoTracking(), viewer)
             .Where(record => record.StartDate >= earliest)
             .ToListAsync(cancellationToken);
 
@@ -1025,9 +1063,9 @@ internal sealed class SicknessService(
     private async Task<List<SicknessRecord>> CountingAsync(
         DateOnly from,
         DateOnly today,
+        Viewer viewer,
         CancellationToken cancellationToken) =>
-        await dbContext.SicknessRecords
-            .AsNoTracking()
+        await Narrow(dbContext.SicknessRecords.AsNoTracking(), viewer)
             .Where(record =>
                 (record.ApprovalStatus == SicknessApprovalStatus.AwaitingApproval
                     || record.ApprovalStatus == SicknessApprovalStatus.Approved)

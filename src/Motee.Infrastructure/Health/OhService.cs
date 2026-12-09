@@ -4,6 +4,7 @@ using Motee.Application.Common;
 using Motee.Application.Health;
 using Motee.Application.Tenancy;
 using Motee.Domain.Audit;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Health;
 using Motee.Domain.Sickness;
@@ -23,11 +24,37 @@ internal sealed class OhService(
     ICurrentTenant currentTenant,
     IAuditTrail audit,
     Sickness.SicknessRuleResolver rules,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IOhService
 {
     private const string Module = "time-payroll.occupational-health";
 
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
+
+    // Whose cases this caller may see, which no filter on the query can widen.
+    //
+    // Separate from the two view shapes and doing a different job: the shapes decide what
+    // is shown of a case, this decides which cases exist as far as the caller is
+    // concerned. Both halves are needed — the shape alone let a manager scoped to their
+    // own reports read the whole company's referral list, minus the notes.
+    //
+    // Applied in MatchingAsync, which both boards draw from, and again on every read by
+    // id. A board that narrows and a by-id read that does not is not a control, because
+    // an id is a guess away.
+    private IQueryable<OhReferral> Narrow(IQueryable<OhReferral> referrals, Viewer viewer) =>
+        Reachable(viewer) is IQueryable<Guid> reachable
+            ? referrals.Where(referral => reachable.Contains(referral.EmployeeId))
+            : referrals;
+
+    // Null means "everybody", which is not the same as an empty set and must not be
+    // confused with it — a viewer who reaches nobody gets an empty queryable here and
+    // should see nothing, while one who reaches everyone skips the filter entirely.
+    //
+    // Handed out rather than kept private to Narrow because the candidates list reads
+    // sickness records instead of referrals, and two definitions of "whose" is how the
+    // two end up disagreeing.
+    private IQueryable<Guid>? Reachable(Viewer viewer) =>
+        viewer.ReachesEveryone ? null : reach.IdsOf(viewer);
 
     // The referral threshold each of these people is on, read from their sickness
     // scheme. Resolved for the whole page at once: the board is one row per case and
@@ -56,9 +83,11 @@ internal sealed class OhService(
 
     public async Task<PagedResult<OhCaseDto>> BoardAsync(
         OhCaseQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        (List<OhReferral> matching, DateOnly today) = await MatchingAsync(query, cancellationToken);
+        (List<OhReferral> matching, DateOnly today) =
+            await MatchingAsync(query, viewer, cancellationToken);
 
         List<OhReferral> page = [.. matching.Skip(query.Skip).Take(query.PageSize)];
 
@@ -73,10 +102,13 @@ internal sealed class OhService(
 
     public async Task<OhCaseDto?> CaseAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        OhReferral? referral = await dbContext.OhReferrals
-            .AsNoTracking()
+        // Out of reach reads as not found, not as refused. "You may not see this case"
+        // discloses that the case exists, which on a medical register is most of what
+        // somebody fishing wanted to know.
+        OhReferral? referral = await Narrow(dbContext.OhReferrals.AsNoTracking(), viewer)
             .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
 
         if (referral is null)
@@ -91,9 +123,11 @@ internal sealed class OhService(
 
     public async Task<PagedResult<OhManagerView>> ManagerBoardAsync(
         OhCaseQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        (List<OhReferral> matching, DateOnly today) = await MatchingAsync(query, cancellationToken);
+        (List<OhReferral> matching, DateOnly today) =
+            await MatchingAsync(query, viewer, cancellationToken);
 
         List<OhReferral> page = [.. matching.Skip(query.Skip).Take(query.PageSize)];
 
@@ -108,10 +142,10 @@ internal sealed class OhService(
 
     public async Task<OhManagerView?> ManagerCaseAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        OhReferral? referral = await dbContext.OhReferrals
-            .AsNoTracking()
+        OhReferral? referral = await Narrow(dbContext.OhReferrals.AsNoTracking(), viewer)
             .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
 
         if (referral is null)
@@ -124,12 +158,16 @@ internal sealed class OhService(
         return (await NarrowAsync([referral], today, cancellationToken))[0];
     }
 
-    public async Task<OhTally> SummaryAsync(CancellationToken cancellationToken = default)
+    public async Task<OhTally> SummaryAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
     {
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
 
-        List<OhReferral> all = await dbContext.OhReferrals
-            .AsNoTracking()
+        // Narrowed like the board. A count is still a disclosure: "three people are past
+        // the referral threshold" says something different about my team than about the
+        // company, and the tiles sit above a board that only shows mine.
+        List<OhReferral> all = await Narrow(dbContext.OhReferrals.AsNoTracking(), viewer)
             .ToListAsync(cancellationToken);
 
         Dictionary<Guid, int> adjustmentCounts = await AdjustmentCountsAsync(
@@ -165,6 +203,7 @@ internal sealed class OhService(
     // referrals, so an absence nobody has raised a referral for is invisible on
     // it. That is precisely the case this module exists to catch.
     public async Task<IReadOnlyList<OhCandidateDto>> CandidatesAsync(
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
@@ -194,9 +233,18 @@ internal sealed class OhService(
             .Select(referral => referral.EmployeeId)
             .ToListAsync(cancellationToken)];
 
-        var absences = await dbContext.SicknessRecords
+        IQueryable<Domain.Sickness.SicknessRecord> absenceSource = dbContext.SicknessRecords
             .AsNoTracking()
-            .Where(record => record.StartDate <= cutoff)
+            .Where(record => record.StartDate <= cutoff);
+
+        // Narrowed on the absence rather than the referral, because that is what this
+        // list reads: by definition these people have no referral to narrow by.
+        if (Reachable(viewer) is IQueryable<Guid> reachable)
+        {
+            absenceSource = absenceSource.Where(record => reachable.Contains(record.EmployeeId));
+        }
+
+        var absences = await absenceSource
             .Select(record => new
             {
                 record.Id,
@@ -587,8 +635,19 @@ internal sealed class OhService(
 
     public async Task<IReadOnlyList<OhHistoryDto>> HistoryAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        // The case has to be in reach before its history is. The controller asks for Edit
+        // here rather than View because the history quotes what people wrote on the case —
+        // but a line manager holds Edit on their own reports, so the action alone would
+        // have let them read the history of anybody's case.
+        if (!await Narrow(dbContext.OhReferrals.AsNoTracking(), viewer)
+            .AnyAsync(row => row.Id == id, cancellationToken))
+        {
+            return [];
+        }
+
         List<AuditEntry> entries = await dbContext.AuditEntries
             .AsNoTracking()
             .Where(entry => entry.EntityId == id)
@@ -769,11 +828,14 @@ internal sealed class OhService(
 
     private async Task<(List<OhReferral> Matching, DateOnly Today)> MatchingAsync(
         OhCaseQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken)
     {
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
 
-        IQueryable<OhReferral> source = dbContext.OhReferrals.AsNoTracking();
+        // Narrowed first, before any filter off the query. Both boards come through here,
+        // so this is the one place that decides whose cases a caller is looking at.
+        IQueryable<OhReferral> source = Narrow(dbContext.OhReferrals.AsNoTracking(), viewer);
 
         if (query.CaseOwnerEmployeeId is Guid owner)
         {
@@ -856,9 +918,13 @@ internal sealed class OhService(
             today);
     }
 
+    // The read-back of a row this service has just written, which is why it reads as
+    // everything: the write it follows was already gated, and narrowing here would hand
+    // back null for a change that did happen. The same reasoning as the read-backs in
+    // LeaveRequestService.
     private async Task<OhResult> ReloadAsync(Guid id, CancellationToken cancellationToken)
     {
-        OhCaseDto? reloaded = await CaseAsync(id, cancellationToken);
+        OhCaseDto? reloaded = await CaseAsync(id, Viewer.Everything, cancellationToken);
 
         return reloaded is null ? OhResult.Failed(OhOutcome.NotFound) : OhResult.Ok(reloaded);
     }

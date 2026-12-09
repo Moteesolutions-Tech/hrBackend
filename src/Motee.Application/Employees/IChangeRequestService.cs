@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 
 namespace Motee.Application.Employees;
@@ -42,10 +43,23 @@ public interface IChangeRequestService
         Guid employeeId,
         CancellationToken cancellationToken = default);
 
-    // The HR queue. Pending by default, because that is the only status anybody has to
+    // The queue and the two decisions take a Viewer, and it is not optional.
+    //
+    // This module is gated on Edit of organization.employees, which the seeded Line
+    // Manager level holds with reach over their own reports. Nothing used to narrow the
+    // queue, so it listed every pending request in the company — and the requestable
+    // fields include the bank and identity blocks, which makes that everybody's account
+    // number waiting to be changed.
+    //
+    // The decisions needed it more than the queue did: approving writes the field onto
+    // the employee's record, so an unnarrowed approve is a write to somebody else's bank
+    // details by anybody holding the module.
+    //
+    // The queue. Pending by default, because that is the only status anybody has to
     // act on.
     Task<PagedResult<ChangeRequestDto>> ListAsync(
         ChangeRequestQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // Applies the change to the employee record, then marks the request decided. In one
@@ -53,12 +67,14 @@ public interface IChangeRequestService
     // than a failure, because nothing afterwards will notice.
     Task<ChangeRequestResult> ApproveAsync(
         Guid id,
+        Viewer viewer,
         string? note = null,
         CancellationToken cancellationToken = default);
 
     Task<ChangeRequestResult> RejectAsync(
         Guid id,
         string reason,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 }
 

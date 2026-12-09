@@ -4,6 +4,7 @@ using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Identity;
@@ -84,7 +85,10 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
             userId.ToString();
 
-    private async Task<Guid> HireAsync(ServiceProvider provider, string first) =>
+    private async Task<Guid> HireAsync(
+        ServiceProvider provider,
+        string first,
+        Guid? managerId = null) =>
         (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
         {
             FirstName = first,
@@ -93,6 +97,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
             Phone = "08012345678",
             JobTitle = "Engineer",
             DepartmentId = _departmentId,
+            ManagerId = managerId,
             EmploymentType = EmploymentType.FullTime,
             Status = EmployeeStatus.Active,
             StartDate = new DateOnly(2021, 1, 10),
@@ -133,6 +138,115 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         await using MoteeDbContext read = fixture.CreateContext(_tenantId);
 
         return await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _adaId);
+    }
+
+    // ── whose requests a caller may see and decide ──────────────────────────
+    //
+    // The queue is gated on Edit of organization.employees, which the seeded Line Manager
+    // level holds with reach over their direct reports. Nothing narrowed it, so a manager
+    // could list every pending request in the company — and the fields on offer include
+    // the bank and identity blocks, so that is everybody's account number waiting to be
+    // changed.
+    //
+    // The decisions were the worse half: approving applies the change to the employee's
+    // record, so an unnarrowed ApproveAsync is a write to somebody else's bank details by
+    // anybody holding the module.
+    //
+    // The per-employee read is already narrowed, at the controller, through the same
+    // reach as the profile — see EmployeesController.ChangeRequests. This is about the
+    // queue and the two decisions.
+
+    private static Viewer Managing(Guid employeeId) =>
+        Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, employeeId);
+
+    private async Task<(Guid ManagerId, Guid TheirsId, Guid ElsewhereId)> TeamAsync(
+        ServiceProvider provider)
+    {
+        Guid managerId = await HireAsync(provider, "Mide");
+        Guid theirsId = await HireAsync(provider, "Tunde", managerId);
+
+        Guid theirUserId = await AccountAsync(theirsId, "tunde");
+
+        // Tunde asks for something, and so does Ben — who reports to nobody here.
+        ActAs(provider, theirUserId);
+        Guid theirs = (await Service(provider).RaiseAsync(Asking())).Request!.Id;
+
+        ActAs(provider, _benUserId);
+        Guid elsewhere = (await Service(provider).RaiseAsync(Asking())).Request!.Id;
+
+        return (managerId, theirs, elsewhere);
+    }
+
+    [SkippableFact]
+    public async Task AManagerSeesOnlyTheirOwnReportsRequestsInTheQueue()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        (Guid managerId, Guid theirs, _) = await TeamAsync(provider);
+
+        // Both are in the queue for somebody who may see the company.
+        Assert.Equal(
+            2,
+            (await Service(provider).ListAsync(
+                new ChangeRequestQuery(), Viewer.Everything)).TotalItems);
+
+        PagedResult<ChangeRequestDto> mine = await Service(provider).ListAsync(
+            new ChangeRequestQuery(), Managing(managerId));
+
+        Assert.Equal(theirs, Assert.Single(mine.Items).Id);
+    }
+
+    // The one that matters most: approving writes the field onto the employee's record.
+    [SkippableFact]
+    public async Task AManagerCannotApproveARequestOutsideTheirReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        (Guid managerId, Guid theirs, Guid elsewhere) = await TeamAsync(provider);
+
+        ActAs(provider, _hrUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.NotFound,
+            (await Service(provider).ApproveAsync(elsewhere, Managing(managerId))).Outcome);
+
+        Assert.Equal(
+            ChangeRequestOutcome.NotFound,
+            (await Service(provider).RejectAsync(
+                elsewhere, "No.", Managing(managerId))).Outcome);
+
+        // Their own report's request still goes through, so this narrows rather than
+        // simply breaking the queue.
+        Assert.True(
+            (await Service(provider).ApproveAsync(theirs, Managing(managerId))).Succeeded);
+    }
+
+    // Refusing an out-of-reach decision is only half of it: the change must not have
+    // been written. A refusal that still moved the record would be the worst outcome.
+    [SkippableFact]
+    public async Task ARefusedDecisionLeavesTheRecordAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        (Guid managerId, _, Guid elsewhere) = await TeamAsync(provider);
+
+        ActAs(provider, _hrUserId);
+
+        await Service(provider).ApproveAsync(elsewhere, Managing(managerId));
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Employee ben = await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _benId);
+
+        Assert.Null(ben.PreferredName);
+
+        Assert.Equal(
+            ChangeRequestStatus.Pending,
+            (await read.EmployeeChangeRequests.AsNoTracking()
+                .FirstAsync(row => row.Id == elsewhere)).Status);
     }
 
     // ── the fields on offer ─────────────────────────────────────────────────
@@ -289,7 +403,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
 
         ActAs(provider, _hrUserId);
 
-        ChangeRequestResult approved = await Service(provider).ApproveAsync(id, "Confirmed.");
+        ChangeRequestResult approved = await Service(provider).ApproveAsync(id, Viewer.Everything, "Confirmed.");
 
         Assert.True(approved.Succeeded, $"{approved.Outcome} / {approved.Reason}");
         Assert.Equal(ChangeRequestStatus.Approved, approved.Request!.Status);
@@ -311,7 +425,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
 
         ActAs(provider, _hrUserId);
 
-        Assert.True((await Service(provider).ApproveAsync(id)).Succeeded);
+        Assert.True((await Service(provider).ApproveAsync(id, Viewer.Everything)).Succeeded);
 
         await using MoteeDbContext read = fixture.CreateContext(_tenantId);
 
@@ -334,7 +448,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         ActAs(provider, _hrUserId);
 
         ChangeRequestResult rejected = await Service(provider)
-            .RejectAsync(id, "Send a deed poll first.");
+            .RejectAsync(id, "Send a deed poll first.", Viewer.Everything);
 
         Assert.True(rejected.Succeeded, $"{rejected.Outcome} / {rejected.Reason}");
         Assert.Equal(ChangeRequestStatus.Rejected, rejected.Request!.Status);
@@ -357,7 +471,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
 
         Assert.Equal(
             ChangeRequestOutcome.NoteRequired,
-            (await Service(provider).RejectAsync(id, "  ")).Outcome);
+            (await Service(provider).RejectAsync(id, "  ", Viewer.Everything)).Outcome);
     }
 
     [SkippableFact]
@@ -370,12 +484,12 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
 
         ActAs(provider, _hrUserId);
 
-        Assert.True((await Service(provider).ApproveAsync(id)).Succeeded);
+        Assert.True((await Service(provider).ApproveAsync(id, Viewer.Everything)).Succeeded);
 
         // A second decision would record two people ruling on one thing.
         Assert.Equal(
             ChangeRequestOutcome.AlreadyDecided,
-            (await Service(provider).RejectAsync(id, "Changed my mind.")).Outcome);
+            (await Service(provider).RejectAsync(id, "Changed my mind.", Viewer.Everything)).Outcome);
     }
 
     // A value that cannot go in the column is caught at approval, which is the moment
@@ -392,7 +506,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
 
         ActAs(provider, _hrUserId);
 
-        ChangeRequestResult refused = await Service(provider).ApproveAsync(id);
+        ChangeRequestResult refused = await Service(provider).ApproveAsync(id, Viewer.Everything);
 
         Assert.Equal(ChangeRequestOutcome.ValueRefused, refused.Outcome);
 
@@ -475,7 +589,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         ActAs(provider, _hrUserId);
 
         PagedResult<ChangeRequestDto> queue = await Service(provider)
-            .ListAsync(new ChangeRequestQuery());
+            .ListAsync(new ChangeRequestQuery(), Viewer.Everything);
 
         Assert.Equal(2, queue.TotalItems);
 
@@ -494,9 +608,9 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         Guid id = (await Service(provider).RaiseAsync(Asking())).Request!.Id;
 
         ActAs(provider, _hrUserId);
-        Assert.True((await Service(provider).ApproveAsync(id)).Succeeded);
+        Assert.True((await Service(provider).ApproveAsync(id, Viewer.Everything)).Succeeded);
 
-        Assert.Empty((await Service(provider).ListAsync(new ChangeRequestQuery())).Items);
+        Assert.Empty((await Service(provider).ListAsync(new ChangeRequestQuery(), Viewer.Everything)).Items);
 
         // "What happened to the change I asked for" is the question the log answers,
         // and the answer is usually something already decided.

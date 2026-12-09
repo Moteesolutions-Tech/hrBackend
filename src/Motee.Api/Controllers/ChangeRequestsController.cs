@@ -27,7 +27,7 @@ public class ChangeRequestsController(IChangeRequestService requests) : ApiContr
     public async Task<IActionResult> List(
         [FromQuery] ChangeRequestQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await requests.ListAsync(query, cancellationToken));
+        Ok(await requests.ListAsync(query, Caller(), cancellationToken));
 
     // Applies the change to the record, then marks the request decided — one
     // transaction, because a request recorded as approved whose field never changed is
@@ -40,7 +40,7 @@ public class ChangeRequestsController(IChangeRequestService requests) : ApiContr
         [FromBody] ApproveChangeRequest? request,
         CancellationToken cancellationToken) =>
         Respond(
-            await requests.ApproveAsync(id, request?.Note, cancellationToken),
+            await requests.ApproveAsync(id, Caller(), request?.Note, cancellationToken),
             "Change applied.");
 
     [HttpPost("{id:guid}/reject")]
@@ -51,7 +51,7 @@ public class ChangeRequestsController(IChangeRequestService requests) : ApiContr
         RejectChangeRequest request,
         CancellationToken cancellationToken) =>
         Respond(
-            await requests.RejectAsync(id, request.Reason, cancellationToken),
+            await requests.RejectAsync(id, request.Reason, Caller(), cancellationToken),
             "Change request rejected.");
 
     private IActionResult Respond(ChangeRequestResult result, string message) =>

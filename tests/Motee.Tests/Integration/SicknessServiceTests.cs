@@ -7,6 +7,7 @@ using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Application.Sickness;
 using Motee.Domain.Approvals;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
 using Motee.Domain.Organisation;
@@ -110,6 +111,81 @@ public class SicknessServiceTests(PostgresFixture fixture)
     private static ISicknessService Sickness(ServiceProvider provider) =>
         Resolve<ISicknessService>(provider);
 
+    // ── whose absences a caller may see ─────────────────────────────────────
+    //
+    // The register already decides *what* is shown: canViewMedical is resolved at the API
+    // edge from this module's data scope, and without it the clinical category and the
+    // employee's own words are withheld. What it did not decide was *whose* — every read
+    // returned the whole company, so a line manager scoped to their own team could list
+    // every absence in the business and read any one of them by id. Withholding the
+    // reason is not much comfort when the dates, the person and the Bradford score are
+    // all there.
+    //
+    // Cara manages Bola. Dele is in Sales and reports to nobody here, so Dele's absence
+    // is the one that must not appear.
+
+    private static Viewer Managing(Guid employeeId) =>
+        Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, employeeId);
+
+    [SkippableFact]
+    public async Task AManagerListsOnlyTheirOwnReportsAbsences()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ReportedAsync(provider, Illness(_bolaId));
+        await ReportedAsync(provider, Illness(_deleId));
+
+        // Both are there for somebody who may see the company.
+        Assert.Equal(
+            2,
+            (await Sickness(provider).ListAsync(
+                new SicknessQuery(), Viewer.Everything, canViewMedical: true)).TotalItems);
+
+        PagedResult<SicknessRecordDto> theirs = await Sickness(provider).ListAsync(
+            new SicknessQuery(), Managing(_caraId), canViewMedical: false);
+
+        Assert.Equal(_bolaId, Assert.Single(theirs.Items).EmployeeId);
+    }
+
+    [SkippableFact]
+    public async Task AManagerCannotReadAnAbsenceOutsideTheirReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto elsewhere = await ReportedAsync(provider, Illness(_deleId));
+
+        // Not found rather than refused: "you may not see this" confirms the absence
+        // exists, which on a sickness record is most of what somebody fishing wanted.
+        Assert.Null(await Sickness(provider).GetAsync(
+            elsewhere.Id, Managing(_caraId), canViewMedical: false));
+
+        // And asking for the medical view is no way round it.
+        Assert.Null(await Sickness(provider).GetAsync(
+            elsewhere.Id, Managing(_caraId), canViewMedical: true));
+    }
+
+    // The Bradford score gets quoted at people in meetings, so who may ask for somebody
+    // else's is exactly as sensitive as the absences it is computed from.
+    [SkippableFact]
+    public async Task AManagerCannotScoreSomebodyOutsideTheirReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ReportedAsync(provider, Illness(_deleId));
+
+        BradfordDto theirs = await Sickness(provider).BradfordAsync(_bolaId, Managing(_caraId));
+        BradfordDto elsewhere = await Sickness(provider).BradfordAsync(_deleId, Managing(_caraId));
+
+        // Their own report scores normally; somebody else's reads as nothing recorded
+        // rather than as a score they were not entitled to ask for.
+        Assert.Equal(_bolaId, theirs.EmployeeId);
+        Assert.Equal(0, elsewhere.Score);
+        Assert.Equal(0, elsewhere.Spells);
+    }
+
     private SicknessRequest Illness(
         Guid? employeeId = null,
         string start = "2026-06-29",
@@ -141,7 +217,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         ServiceProvider provider,
         Guid id,
         bool medical = true) =>
-        Sickness(provider).GetAsync(id, medical);
+        Sickness(provider).GetAsync(id, Viewer.Everything, medical);
 
     // ── reporting ───────────────────────────────────────────────────────────
 
@@ -416,7 +492,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness());
 
         SicknessRecordDto listed = Assert.Single(
-            (await Sickness(provider).ListAsync(new SicknessQuery())).Items);
+            (await Sickness(provider).ListAsync(new SicknessQuery(), Viewer.Everything)).Items);
 
         Assert.Null(listed.Reason);
         Assert.True(listed.MedicalDetailWithheld);
@@ -523,7 +599,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         Assert.True(excluded.Succeeded, excluded.Outcome.ToString());
         Assert.Equal(ProtectedCategory.Disability, excluded.Record!.ExclusionCategory);
 
-        BradfordDto score = await Sickness(provider).BradfordAsync(_bolaId);
+        BradfordDto score = await Sickness(provider).BradfordAsync(_bolaId, Viewer.Everything);
 
         Assert.Equal(0m, score.Score);
         Assert.Contains("adjustment", Assert.Single(score.Excluded).Reason, StringComparison.OrdinalIgnoreCase);
@@ -561,7 +637,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         SicknessResult cleared = await Sickness(provider).ClearExclusionAsync(record.Id);
 
         Assert.Null(cleared.Record!.ExclusionCategory);
-        Assert.True((await Sickness(provider).BradfordAsync(_bolaId)).Score > 0m);
+        Assert.True((await Sickness(provider).BradfordAsync(_bolaId, Viewer.Everything)).Score > 0m);
     }
 
     // ── Bradford, from the database ─────────────────────────────────────────
@@ -576,7 +652,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-03-02", end: "2026-03-06"));
         await ReportedAsync(provider, Illness(start: "2026-04-13", end: "2026-04-17"));
 
-        BradfordDto score = await Sickness(provider).BradfordAsync(_bolaId);
+        BradfordDto score = await Sickness(provider).BradfordAsync(_bolaId, Viewer.Everything);
 
         Assert.Equal(2, score.Spells);
         Assert.Equal(10m, score.Days);
@@ -604,7 +680,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
 
         await ReportedAsync(provider, Illness(start: "2026-03-02", end: "2026-03-06"));
 
-        Assert.Equal(4m, (await Sickness(provider).BradfordAsync(_bolaId)).Days);
+        Assert.Equal(4m, (await Sickness(provider).BradfordAsync(_bolaId, Viewer.Everything)).Days);
     }
 
     [SkippableFact]
@@ -617,7 +693,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(
             provider, Illness(employeeId: _deleId, start: "2026-03-02", end: "2026-03-06"));
 
-        Assert.Equal(1, (await Sickness(provider).BradfordAsync(_bolaId)).Spells);
+        Assert.Equal(1, (await Sickness(provider).BradfordAsync(_bolaId, Viewer.Everything)).Spells);
     }
 
     [SkippableFact]
@@ -637,7 +713,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
             provider, Illness(employeeId: _deleId, start: "2026-03-02", end: "2026-03-13"));
 
         IReadOnlyList<BradfordRowDto> board =
-            await Sickness(provider).BradfordBoardAsync(new BradfordBoardQuery());
+            await Sickness(provider).BradfordBoardAsync(new BradfordBoardQuery(), Viewer.Everything);
 
         Assert.Equal(_bolaId, board[0].EmployeeId);
         Assert.Equal(128m, board[0].Score);
@@ -654,7 +730,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-03-02", end: "2026-03-06"));
 
         Assert.DoesNotContain(
-            await Sickness(provider).BradfordBoardAsync(new BradfordBoardQuery()),
+            await Sickness(provider).BradfordBoardAsync(new BradfordBoardQuery(), Viewer.Everything),
             row => row.EmployeeId == _caraId);
     }
 
@@ -675,12 +751,12 @@ public class SicknessServiceTests(PostgresFixture fixture)
         Assert.Equal(
             _bolaId,
             Assert.Single(await Sickness(provider).BradfordBoardAsync(
-                new BradfordBoardQuery { AtLeast = BradfordAction.ManagerReview })).EmployeeId);
+                new BradfordBoardQuery { AtLeast = BradfordAction.ManagerReview }, Viewer.Everything)).EmployeeId);
 
         Assert.Equal(
             _deleId,
             Assert.Single(await Sickness(provider).BradfordBoardAsync(
-                new BradfordBoardQuery { DepartmentId = _salesId })).EmployeeId);
+                new BradfordBoardQuery { DepartmentId = _salesId }, Viewer.Everything)).EmployeeId);
     }
 
     // ── the figures every screen shares ─────────────────────────────────────
@@ -695,8 +771,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(
             provider, Illness(employeeId: _deleId, start: "2026-06-08", end: "2026-06-09"));
 
-        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(
-            new DateOnly(2026, 6, 1));
+        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(Viewer.Everything, new DateOnly(2026, 6, 1));
 
         Assert.Equal(2, summary.Episodes);
         Assert.Equal(2, summary.People);
@@ -716,8 +791,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
 
         await Sickness(provider).RejectAsync(record.Id, "No contact, no evidence");
 
-        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(
-            new DateOnly(2026, 6, 1));
+        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(Viewer.Everything, new DateOnly(2026, 6, 1));
 
         Assert.Equal(0, summary.Episodes);
         Assert.Equal(0m, summary.DaysLost);
@@ -733,8 +807,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(
             provider, Illness(employeeId: _deleId, start: "2026-06-08", end: "2026-06-09"));
 
-        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(
-            new DateOnly(2026, 4, 1));
+        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(Viewer.Everything, new DateOnly(2026, 4, 1));
 
         Assert.Equal(1, summary.LongTerm.Count);
         Assert.Equal(1, summary.ShortTerm.Count);
@@ -751,7 +824,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-06-01"));
 
         SicknessAlertDto alert = Assert.Single(
-            await Sickness(provider).AlertsAsync(),
+            await Sickness(provider).AlertsAsync(Viewer.Everything),
             candidate => candidate.Kind == SicknessAlertKind.FitNoteOutstanding);
 
         Assert.Equal(_bolaId, alert.EmployeeId);
@@ -770,7 +843,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-06-01", end: "2026-06-03"));
 
         Assert.Contains(
-            await Sickness(provider).AlertsAsync(),
+            await Sickness(provider).AlertsAsync(Viewer.Everything),
             alert => alert.Kind == SicknessAlertKind.ReturnToWorkOverdue);
     }
 
@@ -783,7 +856,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-06-26", end: "2026-06-29"));
 
         Assert.DoesNotContain(
-            await Sickness(provider).AlertsAsync(),
+            await Sickness(provider).AlertsAsync(Viewer.Everything),
             alert => alert.Kind == SicknessAlertKind.ReturnToWorkOverdue);
     }
 
@@ -800,7 +873,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
             provider, Illness(employeeId: _deleId, start: "2026-06-08", end: "2026-06-09"));
 
         PagedResult<SicknessRecordDto> mine = await Sickness(provider).ListAsync(
-            new SicknessQuery { EmployeeId = _bolaId }, canViewMedical: true);
+            new SicknessQuery { EmployeeId = _bolaId }, Viewer.Everything, canViewMedical: true);
 
         Assert.Equal(_bolaId, Assert.Single(mine.Items).EmployeeId);
     }
@@ -816,7 +889,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-05-25", end: "2026-06-03"));
 
         PagedResult<SicknessRecordDto> june = await Sickness(provider).ListAsync(
-            new SicknessQuery { From = new DateOnly(2026, 6, 1), To = new DateOnly(2026, 6, 30) });
+            new SicknessQuery { From = new DateOnly(2026, 6, 1), To = new DateOnly(2026, 6, 30) }, Viewer.Everything);
 
         Assert.Single(june.Items);
     }
@@ -831,7 +904,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-06-22"));
 
         PagedResult<SicknessRecordDto> due = await Sickness(provider).ListAsync(
-            new SicknessQuery { ReturnToWorkPending = true });
+            new SicknessQuery { ReturnToWorkPending = true }, Viewer.Everything);
 
         Assert.Equal(new DateOnly(2026, 6, 1), Assert.Single(due.Items).StartDate);
     }
@@ -846,7 +919,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-06-28", end: "2026-06-29"));
 
         PagedResult<SicknessRecordDto> chase = await Sickness(provider).ListAsync(
-            new SicknessQuery { FitNoteOutstanding = true });
+            new SicknessQuery { FitNoteOutstanding = true }, Viewer.Everything);
 
         Assert.Equal(new DateOnly(2026, 6, 1), Assert.Single(chase.Items).StartDate);
     }
@@ -862,7 +935,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
             provider, Illness(employeeId: _deleId, start: "2026-06-08", end: "2026-06-09"));
 
         PagedResult<SicknessRecordDto> found = await Sickness(provider).ListAsync(
-            new SicknessQuery { Search = "dele" });
+            new SicknessQuery { Search = "dele" }, Viewer.Everything);
 
         Assert.Equal(_deleId, Assert.Single(found.Items).EmployeeId);
     }
@@ -876,7 +949,7 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(provider, Illness(start: "2026-05-04", end: "2026-05-06"));
         await ReportedAsync(provider, Illness(start: "2026-06-01", end: "2026-06-03"));
 
-        PagedResult<SicknessRecordDto> all = await Sickness(provider).ListAsync(new SicknessQuery());
+        PagedResult<SicknessRecordDto> all = await Sickness(provider).ListAsync(new SicknessQuery(), Viewer.Everything);
 
         Assert.Equal(new DateOnly(2026, 6, 1), all.Items[0].StartDate);
     }

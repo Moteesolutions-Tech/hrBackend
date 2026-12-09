@@ -39,7 +39,7 @@ public class SicknessController(
         [FromQuery] SicknessQuery query,
         CancellationToken cancellationToken) =>
         Ok(await sickness.ListAsync(
-            query, await CanViewMedicalAsync(cancellationToken), cancellationToken));
+            query, Caller(), await CanViewMedicalAsync(cancellationToken), cancellationToken));
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
@@ -47,7 +47,7 @@ public class SicknessController(
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
     {
         SicknessRecordDto? record = await sickness.GetAsync(
-            id, await CanViewMedicalAsync(cancellationToken), cancellationToken);
+            id, Caller(), await CanViewMedicalAsync(cancellationToken), cancellationToken);
 
         return record is null
             ? Failure<SicknessRecordDto>(MoteeStatusCodes.NotFound, "Absence not found.")
@@ -63,13 +63,13 @@ public class SicknessController(
     public async Task<IActionResult> Summary(
         [FromQuery] DateOnly? from,
         CancellationToken cancellationToken) =>
-        Ok(await sickness.SummaryAsync(from, cancellationToken));
+        Ok(await sickness.SummaryAsync(Caller(), from, cancellationToken));
 
     [HttpGet("alerts")]
     [ProducesResponseType<IReadOnlyList<SicknessAlertDto>>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Alerts(CancellationToken cancellationToken) =>
-        Ok(await sickness.AlertsAsync(cancellationToken));
+        Ok(await sickness.AlertsAsync(Caller(), cancellationToken));
 
     [HttpPost]
     [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status201Created)]
@@ -207,7 +207,7 @@ public class SicknessController(
     public async Task<IActionResult> Bradford(
         Guid employeeId,
         CancellationToken cancellationToken) =>
-        Ok(await sickness.BradfordAsync(employeeId, cancellationToken));
+        Ok(await sickness.BradfordAsync(employeeId, Caller(), cancellationToken));
 
     [HttpGet("bradford")]
     [ProducesResponseType<IReadOnlyList<BradfordRowDto>>(StatusCodes.Status200OK)]
@@ -215,7 +215,7 @@ public class SicknessController(
     public async Task<IActionResult> BradfordBoard(
         [FromQuery] BradfordBoardQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await sickness.BradfordBoardAsync(query, cancellationToken));
+        Ok(await sickness.BradfordBoardAsync(query, Caller(), cancellationToken));
 
     private const string MedicalDenied =
         "Medical detail on an absence needs the sickness permission with reach "

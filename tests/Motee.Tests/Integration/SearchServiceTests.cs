@@ -325,7 +325,7 @@ public class SearchServiceTests(PostgresFixture fixture)
         SearchResultDto found = await SearchAsync(provider, "Ada");
 
         Assert.Equal(
-            ["announcement", "document", "employee", "knowledge", "ticket"],
+            ["announcement", "document", "employee", "knowledge", "project", "ticket"],
             found.Searched.Order().ToArray());
 
         // One of each kind that matched, grouped so a palette can head them.
@@ -532,5 +532,143 @@ public class SearchServiceTests(PostgresFixture fixture)
             provider, raised.Ticket!.Reference, ["ticket"]);
 
         Assert.Equal("Payslip missing", Assert.Single(found.Hits).Title);
+    }
+
+    // ── projects ────────────────────────────────────────────────────────────
+    //
+    // The last kind to arrive, and it waited on a reason that turned out to be the wrong
+    // one. This file used to say projects could not be searched because
+    // ProjectService.ListAsync narrows nothing — so a search over it would return other
+    // people's work.
+    //
+    // The register not narrowing is not an accident, though: workspace.projects has no
+    // employee-side screen and is not granted to the Employee level, so it is a
+    // management register rather than personal data with a filter missing. What that
+    // means for search is the opposite of what was assumed — the risk is not that a
+    // manager sees too much, it is that search becomes a *wider* door than the register
+    // and shows project names, clients and budgets to employees who have no projects
+    // screen at all.
+    //
+    // So this kind carries a ScopeModule, which is the catalogue's existing answer to
+    // "how much of this may the caller see". Whoever holds the module sees what the
+    // register would show them; whoever holds nothing gets what the file's own opening
+    // comment always promised an employee would find — "a project they are on".
+
+    private async Task<Guid> ProjectAsync(
+        ServiceProvider provider,
+        string name,
+        string code,
+        Guid? ownerEmployeeId = null,
+        Guid? allocatedEmployeeId = null)
+    {
+        Guid projectId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Projects.Add(new Domain.Projects.Project
+        {
+            Id = projectId,
+            TenantId = _tenantId,
+            Name = name,
+            Code = code,
+            OwnerEmployeeId = ownerEmployeeId,
+            StartOn = new DateOnly(2026, 1, 1),
+            EndOn = new DateOnly(2026, 12, 31),
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        if (allocatedEmployeeId is Guid member)
+        {
+            seed.ProjectAllocations.Add(new Domain.Projects.ProjectAllocation
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                ProjectId = projectId,
+                EmployeeId = member,
+                ProjectRole = "Engineer",
+                AllocationPercent = 50,
+                StartOn = new DateOnly(2026, 1, 1),
+            });
+        }
+
+        await seed.SaveChangesAsync();
+
+        _ = provider;
+
+        return projectId;
+    }
+
+    // The owner holds the bypass, so they see the register whole — which is what an
+    // HR or finance caller holding workspace.projects gets too.
+    [SkippableFact]
+    public async Task SomebodyWhoMaySeeTheRegisterFindsEveryProject()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ProjectAsync(provider, "Apollo platform rebuild", "APL");
+        await ProjectAsync(provider, "Apollo data migration", "APLD");
+
+        SearchResultDto found = await SearchAsync(provider, "Apollo", ["project"]);
+
+        Assert.Equal(2, found.Hits.Count);
+        Assert.All(found.Hits, hit => Assert.Equal("Projects", hit.Group));
+    }
+
+    // An ordinary employee holds nothing on this module, so the register is closed to
+    // them — and search must not be the way round it. They find the one they are on.
+    [SkippableFact]
+    public async Task AnEmployeeFindsOnlyTheProjectsTheyAreOn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        _bolaId = await HireAsync(provider, "Bola");
+
+        await ProjectAsync(provider, "Apollo platform rebuild", "APL", allocatedEmployeeId: _bolaId);
+        await ProjectAsync(provider, "Apollo data migration", "APLD");
+
+        await ActAsOrdinaryEmployeeAsync(provider, _bolaId);
+
+        SearchResultDto found = await SearchAsync(provider, "Apollo", ["project"]);
+
+        Assert.Equal("Apollo platform rebuild", Assert.Single(found.Hits).Title);
+    }
+
+    // Owning one counts as being on it. A project lead is not always in the allocation
+    // table — somebody has to be able to find the thing they are accountable for.
+    [SkippableFact]
+    public async Task OwningAProjectIsEnoughToFindIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        _bolaId = await HireAsync(provider, "Bola");
+
+        await ProjectAsync(provider, "Apollo platform rebuild", "APL", ownerEmployeeId: _bolaId);
+        await ProjectAsync(provider, "Apollo data migration", "APLD");
+
+        await ActAsOrdinaryEmployeeAsync(provider, _bolaId);
+
+        Assert.Equal(
+            "Apollo platform rebuild",
+            Assert.Single((await SearchAsync(provider, "Apollo", ["project"])).Hits).Title);
+    }
+
+    // And nothing at all for somebody on none of them, rather than the register.
+    [SkippableFact]
+    public async Task AnEmployeeOnNoProjectFindsNone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        _bolaId = await HireAsync(provider, "Bola");
+
+        await ProjectAsync(provider, "Apollo platform rebuild", "APL");
+
+        await ActAsOrdinaryEmployeeAsync(provider, _bolaId);
+
+        Assert.Empty((await SearchAsync(provider, "Apollo", ["project"])).Hits);
     }
 }

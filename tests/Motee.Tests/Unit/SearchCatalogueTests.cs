@@ -54,14 +54,14 @@ public class SearchCatalogueTests
     // Ignored rather than refused: a client asking for a kind we have not built yet
     // should get the kinds that do exist, not a 400 for the whole search.
     //
-    // "project" is the real example, and the one kind still absent — the projects
-    // register narrows nothing, so a search kind over it would hand back every
-    // project in the tenant.
+    // The example has had to move twice, as "knowledge" and then "project" became real.
+    // "invoice" is the stand-in now — a word the catalogue has no entry for and no plan
+    // to add, which is what this test needs rather than a kind that is merely next.
     [Fact]
     public void AnUnknownKindIsIgnoredRatherThanRefused() =>
         Assert.Equal(
             ["employee"],
-            SearchCatalogue.Resolve(["employee", "project"])
+            SearchCatalogue.Resolve(["employee", "invoice"])
                 .Select(kind => kind.Key)
                 .ToArray());
 
@@ -90,13 +90,16 @@ public class SearchCatalogueTests
     // one failure the catalogue exists to prevent — so the list is pinned, and adding to
     // it is a deliberate act rather than a convenience.
     //
-    // Projects are deliberately not on this list. ProjectService.ListAsync takes no
-    // viewer and applies no reach, so there is nothing to narrow a project search
-    // with; the kind belongs here the day that register narrows itself.
+    // Projects were off this list for a long time on the grounds that
+    // ProjectService.ListAsync applies no reach, so there was nothing to narrow a
+    // project search with. That read the register's design backwards: it does not narrow
+    // because workspace.projects is a management view with no employee-side screen. So
+    // the project kind carries a ScopeModule and narrows here instead — see the
+    // catalogue, which records the whole argument.
     [Fact]
     public void OnlyTheKindsWithANarrowingRuleAreDeclared() =>
         Assert.Equal(
-            ["announcement", "document", "employee", "knowledge", "ticket"],
+            ["announcement", "document", "employee", "knowledge", "project", "ticket"],
             SearchCatalogue.All.Select(kind => kind.Key).Order().ToArray());
 
     // Each declared kind has a reader behind it. The service throws for a kind it does

@@ -5,6 +5,7 @@ using Motee.Application.Employees;
 using Motee.Application.Health;
 using Motee.Application.Organisation;
 using Motee.Application.Sickness;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Health;
 using Motee.Domain.Organisation;
@@ -168,7 +169,7 @@ public class SicknessSchemeEffectTests(PostgresFixture fixture)
         }
 
         // Re-read through the service so the derived fields are the ones a screen sees.
-        return (await Sickness(provider).GetAsync(reported.Record!.Id))!;
+        return (await Sickness(provider).GetAsync(reported.Record!.Id, Viewer.Everything))!;
     }
 
     // ── the return-to-work trigger ──────────────────────────────────────────
@@ -321,7 +322,7 @@ public class SicknessSchemeEffectTests(PostgresFixture fixture)
 
         // Re-read rather than trusting the create response, so the assertion is
         // against what a screen opening the case would be served.
-        return (await Resolve<IOhService>(provider).CaseAsync(raised.Case!.Id))!;
+        return (await Resolve<IOhService>(provider).CaseAsync(raised.Case!.Id, Viewer.Everything))!;
     }
 
     [SkippableFact]
@@ -378,7 +379,7 @@ public class SicknessSchemeEffectTests(PostgresFixture fixture)
 
         await MonitoredCaseAsync(provider, absenceDays: 20);
 
-        OhTally tally = await Resolve<IOhService>(provider).SummaryAsync();
+        OhTally tally = await Resolve<IOhService>(provider).SummaryAsync(Viewer.Everything);
 
         Assert.Equal(1, tally.PastThresholdUnreferred);
     }
@@ -417,7 +418,7 @@ public class SicknessSchemeEffectTests(PostgresFixture fixture)
         }
 
         IReadOnlyList<OhCandidateDto> candidates =
-            await Resolve<IOhService>(provider).CandidatesAsync();
+            await Resolve<IOhService>(provider).CandidatesAsync(Viewer.Everything);
 
         OhCandidateDto mine = Assert.Single(candidates);
 
