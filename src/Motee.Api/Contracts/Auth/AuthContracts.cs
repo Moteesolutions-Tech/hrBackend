@@ -124,6 +124,17 @@ public sealed record CurrentUserResponse
 
     public string? TenantId { get; init; }
 
+    // The company this session is for, named.
+    //
+    // The id alone meant every signed-in page needed a second call to /company just to
+    // put a heading on itself. Null only for platform staff, who sign in to no company.
+    public string? CompanyName { get; init; }
+
+    // Null until a logo exists. Tenant.LogoUrl is read in several places and written in
+    // none — a logo is uploaded rather than typed, and that upload has never been wired
+    // to the tenant — so this carries whatever is there and nothing more.
+    public string? CompanyLogoUrl { get; init; }
+
     public string? Role { get; init; }
 
     public string? EmployeeId { get; init; }

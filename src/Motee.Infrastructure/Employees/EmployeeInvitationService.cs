@@ -262,6 +262,23 @@ internal sealed class EmployeeInvitationService(
             level => level.Id == accessLevelId && level.Status == AccessLevelStatus.Active,
             cancellationToken);
 
+    // The level somebody holds when nobody chose one for them.
+    //
+    // Seeded per company as "Employee" and granting nothing beyond the self-service
+    // floor, so it is the honest spelling of what they already had. Matched on the
+    // template slug rather than the name, because the name is the tenant's to change.
+    //
+    // Filters ignored and the tenant named explicitly: the joiner is anonymous at this
+    // point, so there is nothing for the global filter to resolve.
+    private Task<Guid?> DefaultLevelAsync(Guid tenantId, CancellationToken cancellationToken) =>
+        dbContext.AccessLevels
+            .IgnoreQueryFilters()
+            .Where(level => level.TenantId == tenantId
+                && level.TemplateSlug == "employee"
+                && level.Status == AccessLevelStatus.Active)
+            .Select(level => (Guid?)level.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
     // Whether an account already exists for an address, at any company. Not tenant
     // scoped on purpose — that is the question "may they be invited", asked by
     // BelongsAsync.
@@ -727,19 +744,28 @@ internal sealed class EmployeeInvitationService(
         // deactivated or deleted inside that window; the one stored here says what was
         // meant a fortnight ago, not what is grantable now.
         //
-        // A level that can no longer be granted does not stop them joining. They arrive
-        // holding nothing, which an administrator can fix in one click, and the
-        // alternative is turning somebody away from their first day over a
-        // configuration change they had no part in.
-        if (invitation.AccessLevelId is Guid intended
-            && await AssignableAsync(intended, cancellationToken))
+        // A level that can no longer be granted does not stop them joining, and neither
+        // does an invitation that named none — but they no longer arrive holding nothing.
+        //
+        // Holding nothing was indistinguishable, from the outside, from a broken account:
+        // the self-service floor lets them sign in and reach their own record, so the
+        // product looks like it works until every HR page answers 403. It cost a day of
+        // looking for a permissions bug that was an unassigned level. The Employee level
+        // is seeded for exactly this and grants nothing beyond that floor, so this
+        // changes what the Users screen can show rather than what anybody can do.
+        Guid? level = invitation.AccessLevelId is Guid intended
+                && await AssignableAsync(intended, cancellationToken)
+            ? intended
+            : await DefaultLevelAsync(employee.TenantId, cancellationToken);
+
+        if (level is Guid granted)
         {
             dbContext.UserAccessLevels.Add(new UserAccessLevel
             {
                 Id = Guid.NewGuid(),
                 TenantId = employee.TenantId,
                 UserId = user.Id,
-                AccessLevelId = intended,
+                AccessLevelId = granted,
                 AssignedAt = now,
             });
         }
