@@ -45,7 +45,9 @@ internal sealed class EnumSchemaTransformer : IOpenApiSchemaTransformer
                     JsonNamingPolicy.CamelCase.ConvertName(name))!),
         ];
 
-        schema.Example = schema.Enum.Count > 0 ? schema.Enum[0].DeepClone() : null;
+        // Examples rather than Example: the single-value form is obsolete from
+        // Microsoft.OpenApi 2.13, which the framework's own OpenApi package now requires.
+        schema.Examples = schema.Enum.Count > 0 ? [schema.Enum[0].DeepClone()] : null;
 
         return Task.CompletedTask;
     }
