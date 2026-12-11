@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Tenants;
@@ -224,5 +225,53 @@ public class CurrentUserEndpointTests(PostgresFixture fixture)
         HttpResponseMessage response = await owned.CreateClient().GetAsync("/api/v1/auth/me");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    // The company behind the session, so the shell can name it on a cold load.
+    //
+    // The tenant id was already here and a name is not derivable from it, so every
+    // signed-in page needed a second call to /company to put a heading on itself. This
+    // endpoint already reads the tenant for OnboardingCompletedAt, so the name costs
+    // nothing.
+    [SkippableFact]
+    public async Task ItNamesTheCompanyTheSessionIsFor()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ApiFactory api) = await ArrangeAsync();
+        using ApiFactory owned = api;
+
+        JsonElement data = await MeAsync(owned);
+
+        Assert.Equal("Acme", data.GetProperty("companyName").GetString());
+    }
+
+    // Present and null rather than absent, because the frontend reads it without a
+    // fallback once the field exists. Nothing writes Tenant.LogoUrl yet — a logo is
+    // uploaded, and that upload has never been wired to the tenant — so this is the
+    // shape the field has to hold until it is.
+    [SkippableFact]
+    public async Task TheCompanyLogoIsCarriedWhenThereIsOne()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ApiFactory api) = await ArrangeAsync();
+        using ApiFactory owned = api;
+
+        JsonElement before = await MeAsync(owned);
+
+        Assert.True(before.TryGetProperty("companyLogoUrl", out JsonElement unset));
+        Assert.Equal(JsonValueKind.Null, unset.ValueKind);
+
+        await using (MoteeDbContext write = fixture.CreateContext())
+        {
+            Tenant tenant = await write.Tenants.FirstAsync();
+            tenant.LogoUrl = "https://files.test/acme/logo.png";
+            await write.SaveChangesAsync();
+        }
+
+        JsonElement after = await MeAsync(owned);
+
+        Assert.Equal(
+            "https://files.test/acme/logo.png",
+            after.GetProperty("companyLogoUrl").GetString());
     }
 }

@@ -128,6 +128,85 @@ public partial class SchemaScriptTests
             + string.Join("; ", offenders));
     }
 
+    // Enum values written by hand have to be spelled the way the application spells them.
+    //
+    // This is the one value in the system no other test can check. Every enum here is
+    // stored with HasConversion<string>(), which writes the member's name, and the
+    // integration tests write and read through EF — so both sides agree even when a
+    // deploy script disagrees with both. Postgres compares text case-sensitively, so
+    // 'active' where the code means 'Active' produces a row that exists, satisfies its
+    // constraints, and is invisible to every query. It cost a deployed environment where
+    // the password was right and the answer was "your account is not active at any
+    // company".
+    [Fact]
+    public void HandWrittenStatusValuesMatchTheirEnum()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+
+        while (directory is not null && !Directory.Exists(Path.Combine(directory.FullName, "deploy")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+
+        string[] files = Directory.GetFiles(
+            Path.Combine(directory.FullName, "deploy"), "schema-*.sql");
+
+        Assert.NotEmpty(files);
+
+        // The names every enum in the model contributes, so a value is judged against
+        // the whole vocabulary rather than one type guessed from the column.
+        HashSet<string> known =
+        [
+            .. typeof(Motee.Domain.Tenants.MembershipStatus).Assembly
+                .GetTypes()
+                .Where(type => type.IsEnum)
+                .SelectMany(Enum.GetNames),
+        ];
+
+        List<string> offenders = [];
+
+        foreach (string file in files)
+        {
+            // Comments stripped first: prose explaining which spelling was wrong has to
+            // be able to name it without failing the check that it is wrong.
+            string sql = string.Join(
+                "\n",
+                File.ReadAllLines(file).Select(line =>
+                {
+                    int comment = line.IndexOf("--", StringComparison.Ordinal);
+
+                    return comment >= 0 ? line[..comment] : line;
+                }));
+
+            foreach (Match match in QuotedStatus().Matches(sql))
+            {
+                string value = match.Groups["value"].Value;
+
+                // Only values that are an enum name but for their casing. Anything else
+                // is a free-text status column or a word that is not an enum at all, and
+                // guessing about those would make this test noise.
+                if (!known.Contains(value)
+                    && known.Any(name => name.Equals(value, StringComparison.OrdinalIgnoreCase)))
+                {
+                    offenders.Add($"{Path.GetFileName(file)}: '{value}'");
+                }
+            }
+        }
+
+        Assert.True(
+            offenders.Count == 0,
+            "These are enum members with the wrong casing, which no query will match: "
+            + string.Join("; ", offenders));
+    }
+
+    // Every single-quoted word in the file. Deliberately not tied to a column name:
+    // the value that broke this was a bare literal in an INSERT's column list, where
+    // nothing nearby says which column it lands in.
+    [GeneratedRegex(@"'(?<value>[A-Za-z]{2,40})'")]
+    private static partial Regex QuotedStatus();
+
     [Fact]
     public void EveryTableAndColumnIsSnakeCase()
     {

@@ -360,6 +360,10 @@ public class JoinController(
         AcceptInviteOutcome.Revoked => MoteeStatusCodes.NotFound,
         AcceptInviteOutcome.Expired => MoteeStatusCodes.Gone,
         AcceptInviteOutcome.AlreadyUsed or AcceptInviteOutcome.AccountExists => MoteeStatusCodes.Conflict,
+
+        // The address is already on Motee and the password offered is not its own. 401
+        // for the same reason login uses it: the credential is wrong, not the request.
+        AcceptInviteOutcome.WrongPassword => MoteeStatusCodes.Unauthorized,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -373,6 +377,13 @@ public class JoinController(
             "An account already exists for this address. Sign in instead.",
         AcceptInviteOutcome.WeakPassword =>
             "Password must be at least 8 characters.",
+
+        // Named, because the generic fallback sent somebody hunting through a server log
+        // for a message the API already knew: they are on Motee at another company and
+        // this is the one place a password is checked rather than chosen.
+        AcceptInviteOutcome.WrongPassword =>
+            "You already have a Motee account for this address. Enter the password you "
+            + "sign in with, or use Forgot password to reset it.",
         _ => "Could not complete your onboarding.",
     };
 }

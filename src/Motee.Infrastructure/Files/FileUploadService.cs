@@ -136,7 +136,7 @@ internal sealed class FileUploadService(
         // Nothing at the other end — an approval attachment, a project document, a file
         // uploaded by somebody else and never filed — is refused here and reached
         // through the module that owns it, which checks that module's permission.
-        if (await EmployeeBehindAsync(file.Id, cancellationToken) is not Guid employee)
+        if (await EmployeeBehindAsync(file, cancellationToken) is not Guid employee)
         {
             return false;
         }
@@ -189,11 +189,30 @@ internal sealed class FileUploadService(
     // Whose record this file hangs off, through whichever table references it. Asked in
     // order and short-circuiting, so the common case — a document filed during
     // onboarding — costs one query and the rest are never run.
-    private async Task<Guid?> EmployeeBehindAsync(Guid fileId, CancellationToken cancellationToken) =>
-        await FiledOnJoiningAsync(fileId, cancellationToken)
-        ?? await AttachedToAChangeRequestAsync(fileId, cancellationToken)
-        ?? await EvidenceForACertificationAsync(fileId, cancellationToken)
-        ?? await SomebodysPhotoAsync(fileId, cancellationToken);
+    private async Task<Guid?> EmployeeBehindAsync(
+        StoredFile file,
+        CancellationToken cancellationToken) =>
+        OwnedByEmployee(file)
+        ?? await FiledOnJoiningAsync(file.Id, cancellationToken)
+        ?? await AttachedToAChangeRequestAsync(file.Id, cancellationToken)
+        ?? await EvidenceForACertificationAsync(file.Id, cancellationToken)
+        ?? await SomebodysPhotoAsync(file.Id, cancellationToken);
+
+    // The owner column, for the purposes where it names a person.
+    //
+    // Asked first, and not optional: a document filed through the Employee Documents
+    // panel is referenced by no other table. That panel uploads with the employee as
+    // owner and lists them back by owner, so for those files this is the only link to
+    // anybody — and reading only the referencing tables made every one of them
+    // unreachable except by whoever uploaded it, the employee included.
+    //
+    // Trusted exactly as far as ListAsync already trusts it. A caller chooses the owner
+    // on upload, so the worst they can do is widen who sees a file they are putting
+    // there themselves; it cannot narrow or expose anybody else's.
+    private static Guid? OwnedByEmployee(StoredFile file) =>
+        file.Purpose is FilePurpose.EmployeeDocument or FilePurpose.EmployeeAvatar
+            ? file.OwnerId
+            : null;
 
     private Task<Guid?> FiledOnJoiningAsync(Guid fileId, CancellationToken cancellationToken) =>
         dbContext.JoinerDocuments

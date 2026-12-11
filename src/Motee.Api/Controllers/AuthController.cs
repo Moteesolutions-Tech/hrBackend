@@ -477,6 +477,11 @@ public class AuthController(
             UserId = Claim(MoteeClaimTypes.Subject) ?? string.Empty,
             Email = Claim(MoteeClaimTypes.Email) ?? string.Empty,
             TenantId = Claim(MoteeClaimTypes.TenantId),
+
+            // From the tenant already read above, not from a claim: a company renamed
+            // mid-session would otherwise keep its old name until the token expired.
+            CompanyName = tenant?.Name,
+            CompanyLogoUrl = tenant?.LogoUrl,
             Role = Claim(MoteeClaimTypes.Role),
             EmployeeId = Claim(MoteeClaimTypes.EmployeeId),
             IsPlatformStaff = Claim(MoteeClaimTypes.IsPlatformStaff) == "true",
