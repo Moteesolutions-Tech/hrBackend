@@ -28,6 +28,15 @@ public interface IJoinerPackService
         Guid onboardingRecordId,
         CancellationToken cancellationToken = default);
 
+    // Whether that slot would be taken, asked before anything is stored.
+    //
+    // A joiner uploading on their token has the file in hand, and storing it only to
+    // refuse it afterwards leaves an orphan in the bucket that nothing will ever read.
+    Task<JoinerPackOutcome> CanAcceptAsync(
+        Guid onboardingRecordId,
+        JoinerDocumentKind kind,
+        CancellationToken cancellationToken = default);
+
     // Replaces whatever is in that slot. A rejected passport is re-uploaded, not added
     // alongside, so nobody has to work out which of two is live.
     Task<JoinerPackResult> AttachDocumentAsync(
@@ -53,6 +62,17 @@ public interface IJoinerPackService
     // Empty when somebody has no onboarding record — a UK joiner asked for none, and
     // anybody added straight to the directory never had a pack.
     Task<IReadOnlyList<GuarantorDto>> GuarantorsForEmployeeAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken = default);
+
+    // What they filed, for HR reading an employee rather than a joiner filling a form
+    // in. Write-only until now for the same reason the guarantors were: the pack is
+    // keyed on the onboarding record and reached with a one-time token, so a passport
+    // uploaded during onboarding could be seen nowhere once that token was spent.
+    //
+    // Carries the file id and no link, so the file is fetched through
+    // GET /files/{id}/download, which re-checks permission on every request.
+    Task<IReadOnlyList<JoinerDocumentDto>> DocumentsForEmployeeAsync(
         Guid employeeId,
         CancellationToken cancellationToken = default);
 

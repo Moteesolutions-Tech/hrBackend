@@ -1,6 +1,7 @@
 using System.Text;
 using Motee.Application.Files;
 using Motee.Application.Projects;
+using Motee.Domain.Authorization;
 using Motee.Domain.Files;
 using Motee.Domain.Projects;
 
@@ -167,7 +168,7 @@ public class ProjectDocumentServiceTests(PostgresFixture fixture)
             (await scene.Documents.DeleteAsync(projectId, attached.Document.Id)).Succeeded);
 
         Assert.Empty(await scene.Documents.ListAsync(projectId));
-        Assert.Null(await scene.Resolve<IFileUploadService>().GetAsync(storedFileId));
+        Assert.Null(await scene.Resolve<IFileUploadService>().GetAsync(storedFileId, Viewer.Everything));
     }
 
     // The upload path reads the first bytes and refuses anything that

@@ -669,7 +669,7 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
 
         JoinPhotoResult photo = await Invites(owned).UploadPhotoAsync(
             invite.Token!,
-            new JoinPhotoUpload
+            new JoinFileUpload
             {
                 FileName = "me.png",
                 ContentType = "image/png",
@@ -681,11 +681,11 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
         Assert.Equal(FileRejection.ContentDoesNotMatchType, photo.Rejection);
     }
 
-    private static JoinPhotoUpload Png()
+    private static JoinFileUpload Png()
     {
         byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D];
 
-        return new JoinPhotoUpload
+        return new JoinFileUpload
         {
             FileName = "me.png",
             ContentType = "image/png",

@@ -3,6 +3,7 @@ using Motee.Application.Common;
 using Motee.Application.Files;
 using Motee.Application.Relations;
 using Motee.Application.Tenancy;
+using Motee.Domain.Authorization;
 using Motee.Domain.Audit;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
@@ -519,7 +520,8 @@ internal sealed class ErCaseService(
 
         return evidence is null
             ? null
-            : await files.OpenAsync(evidence.StoredFileId, cancellationToken);
+            // Already narrowed: reaching this evidence meant reaching its case.
+            : await files.OpenAsync(evidence.StoredFileId, Viewer.Everything, cancellationToken);
     }
 
     public async Task<CaseResult> RemoveEvidenceAsync(

@@ -552,4 +552,48 @@ public class JoinerPackTests(PostgresFixture fixture)
 
         Assert.Empty(await Pack(provider).GuarantorsForEmployeeAsync(Guid.NewGuid()));
     }
+
+    // The documents were write-only for the same reason the guarantors were, and the
+    // read was never added alongside them. Somebody files a passport and two guarantor
+    // IDs on a token that is then spent, and HR has nowhere to open them.
+
+    [SkippableFact]
+    public async Task DocumentsCanBeReadBackFromTheEmployee()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Pack(provider).AcceptPrivacyNoticeAsync(_recordId);
+
+        Guid passport = await UploadAsync(provider, "passport.pdf");
+
+        Assert.True((await Pack(provider).AttachDocumentAsync(
+            _recordId, JoinerDocumentKind.Passport, passport)).Succeeded);
+
+        IReadOnlyList<JoinerDocumentDto> documents =
+            await Pack(provider).DocumentsForEmployeeAsync(_employeeId);
+
+        JoinerDocumentDto document = Assert.Single(documents);
+
+        Assert.Equal(JoinerDocumentKind.Passport, document.Kind);
+        Assert.Equal("passport.pdf", document.FileName);
+
+        // The id, and deliberately no link. A presigned URL cannot outlive the
+        // credentials that signed it, so the file is fetched through
+        // GET /files/{id}/download, which re-checks permission on every request.
+        Assert.Equal(passport, document.FileId);
+        Assert.Null(document.Url);
+    }
+
+    [SkippableFact]
+    public async Task AnEmployeeWithNoDocumentsReadsAsEmpty()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Empty(await Pack(provider).DocumentsForEmployeeAsync(_employeeId));
+        Assert.Empty(await Pack(provider).DocumentsForEmployeeAsync(Guid.NewGuid()));
+    }
 }

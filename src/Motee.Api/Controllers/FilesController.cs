@@ -61,7 +61,7 @@ public class FilesController(IFileUploadService files) : ApiControllerBase
     [ProducesResponseType<StoredFileDto>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
     {
-        StoredFileDto? file = await files.GetAsync(id, cancellationToken);
+        StoredFileDto? file = await files.GetAsync(id, Caller(), cancellationToken);
 
         return file is null
             ? Failure<StoredFileDto>(MoteeStatusCodes.NotFound, "File not found.")
@@ -72,7 +72,7 @@ public class FilesController(IFileUploadService files) : ApiControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Download(Guid id, CancellationToken cancellationToken)
     {
-        FileContent? content = await files.OpenAsync(id, cancellationToken);
+        FileContent? content = await files.OpenAsync(id, Caller(), cancellationToken);
 
         if (content is null)
         {

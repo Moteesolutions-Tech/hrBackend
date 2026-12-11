@@ -1,9 +1,13 @@
 using Microsoft.EntityFrameworkCore;
+using Motee.Application.Auth;
+using Motee.Application.Authorization;
 using Motee.Application.Common;
 using Motee.Application.Exports;
 using Motee.Application.Files;
 using Motee.Application.Tenancy;
+using Motee.Domain.Authorization;
 using Motee.Domain.Files;
+using Motee.Infrastructure.Authorization;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Files;
@@ -13,10 +17,16 @@ internal sealed class FileUploadService(
     IFileStorage storage,
     IRequestContext requestContext,
     ICurrentTenant currentTenant,
+    EmployeeReach reach,
+    IUserPermissions userPermissions,
+    IDataScopeResolver scopeResolver,
     TimeProvider timeProvider) : IFileUploadService
 {
     // Enough to identify every format the policy checks.
     private const int SignatureBytes = 16;
+
+    // The module governing the records these files hang off.
+    private const string EmployeesModule = "organization.employees";
 
     public async Task<FileUploadResult> UploadAsync(
         FileUpload upload,
@@ -73,14 +83,153 @@ internal sealed class FileUploadService(
         return FileUploadResult.Ok(ToDto(file));
     }
 
-    public async Task<StoredFileDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<StoredFileDto?> GetAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
     {
         StoredFile? file = await dbContext.StoredFiles
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
-        return file is null ? null : ToDto(file);
+        return file is null || !await ReadableAsync(file, viewer, cancellationToken)
+            ? null
+            : ToDto(file);
     }
+
+    // Whether this caller may read this file. Null rather than a refusal at the edges,
+    // so a file they cannot see is indistinguishable from one that is not there —
+    // telling somebody a colleague's passport exists is itself a disclosure.
+    private async Task<bool> ReadableAsync(
+        StoredFile file,
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        // A caller that has already narrowed by its own rules — the projects module
+        // resolved the document through the caller's projects, the ER module through
+        // its cases. Checking again here would mean this class knowing every module's
+        // rule, which is the duplication EmployeeReach exists to avoid.
+        if (viewer.ReachesEveryone)
+        {
+            return true;
+        }
+
+        // The uploader, which is what keeps the two-step upload working: one call stores
+        // the file and the next files it against a record, and in between nothing
+        // references it at all.
+        if (file.UploadedByUserId is Guid uploader
+            && Guid.TryParse(requestContext.UserId, out Guid caller)
+            && uploader == caller)
+        {
+            return true;
+        }
+
+        // A face in a staff list. Every directory row renders one, so refusing these
+        // would break the lists while protecting nothing. The purpose is chosen by
+        // whoever uploaded the file, which only ever widens their own reach.
+        if (file.Purpose == FilePurpose.EmployeeAvatar)
+        {
+            return true;
+        }
+
+        // Anything else has to belong to an employee this caller can already see.
+        // Nothing at the other end — an approval attachment, a project document, a file
+        // uploaded by somebody else and never filed — is refused here and reached
+        // through the module that owns it, which checks that module's permission.
+        if (await EmployeeBehindAsync(file.Id, cancellationToken) is not Guid employee)
+        {
+            return false;
+        }
+
+        // Their own record, which needs no level: the same floor that lets somebody read
+        // their own profile.
+        if (viewer.EmployeeId == employee)
+        {
+            return true;
+        }
+
+        return await reach.ReachesAsync(
+            Viewer.Of(await EmployeesReachAsync(viewer, cancellationToken), viewer.EmployeeId),
+            employee,
+            cancellationToken);
+    }
+
+    // What the employees module grants this caller.
+    //
+    // Resolved here rather than taken from the viewer, because these endpoints carry no
+    // [RequiresPermission] — files are logos and attachments as well as personal
+    // documents, so there is no single module to put on them. With nothing to resolve it,
+    // GrantedScope() is DataScope.Nothing, and reading the viewer's scope would refuse
+    // every HR admin fetching a document they are plainly entitled to.
+    //
+    // The module asked for is the one that governs the records these files hang off: an
+    // onboarding document, a change request, a certification. Somebody who may read an
+    // employee may read what is filed against them.
+    private async Task<DataScope> EmployeesReachAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(requestContext.UserId, out Guid userId))
+        {
+            return DataScope.Nothing;
+        }
+
+        ResolvedPermissions held = await userPermissions.ForAsync(userId, cancellationToken);
+
+        // The owner bypasses the check rather than holding a level, exactly as the
+        // permission handler has it.
+        DataScope granted = held.IsOwner
+            ? DataScope.Everything
+            : AccessDecision.Resolve(held.Permissions, EmployeesModule, PermissionAction.View);
+
+        // Self-relative scopes mean nothing to a query, so they are named first.
+        return await scopeResolver.ResolveAsync(granted, viewer.EmployeeId, cancellationToken);
+    }
+
+    // Whose record this file hangs off, through whichever table references it. Asked in
+    // order and short-circuiting, so the common case — a document filed during
+    // onboarding — costs one query and the rest are never run.
+    private async Task<Guid?> EmployeeBehindAsync(Guid fileId, CancellationToken cancellationToken) =>
+        await FiledOnJoiningAsync(fileId, cancellationToken)
+        ?? await AttachedToAChangeRequestAsync(fileId, cancellationToken)
+        ?? await EvidenceForACertificationAsync(fileId, cancellationToken)
+        ?? await SomebodysPhotoAsync(fileId, cancellationToken);
+
+    private Task<Guid?> FiledOnJoiningAsync(Guid fileId, CancellationToken cancellationToken) =>
+        dbContext.JoinerDocuments
+            .AsNoTracking()
+            .Where(document => document.FileId == fileId)
+            .Join(
+                dbContext.OnboardingRecords.AsNoTracking(),
+                document => document.OnboardingRecordId,
+                record => record.Id,
+                (_, record) => (Guid?)record.EmployeeId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private Task<Guid?> AttachedToAChangeRequestAsync(
+        Guid fileId,
+        CancellationToken cancellationToken) =>
+        dbContext.EmployeeChangeRequests
+            .AsNoTracking()
+            .Where(request => request.FileId == fileId)
+            .Select(request => (Guid?)request.EmployeeId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private Task<Guid?> EvidenceForACertificationAsync(
+        Guid fileId,
+        CancellationToken cancellationToken) =>
+        dbContext.Certifications
+            .AsNoTracking()
+            .Where(record => record.StoredFileId == fileId)
+            .Select(record => (Guid?)record.EmployeeId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private Task<Guid?> SomebodysPhotoAsync(Guid fileId, CancellationToken cancellationToken) =>
+        dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.AvatarFileId == fileId)
+            .Select(employee => (Guid?)employee.Id)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<StoredFileDto>> ListAsync(
         FilePurpose purpose,
@@ -103,14 +252,18 @@ internal sealed class FileUploadService(
             })
             .ToListAsync(cancellationToken);
 
-    public async Task<FileContent?> OpenAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<FileContent?> OpenAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
     {
-        // Tenant-filtered, so another company's file id is simply not here.
+        // Tenant-filtered, so another company's file id is simply not here. Which is
+        // necessary and was never sufficient — see ReadableAsync for the colleague.
         StoredFile? file = await dbContext.StoredFiles
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
-        if (file is null)
+        if (file is null || !await ReadableAsync(file, viewer, cancellationToken))
         {
             return null;
         }
@@ -147,21 +300,53 @@ internal sealed class FileUploadService(
         return true;
     }
 
+    // The first bytes, and a stream still positioned at zero for the upload.
+    //
+    // A seekable source is read and rewound rather than copied. It used to be copied
+    // unconditionally, which held the whole file in memory to look at sixteen bytes of
+    // it — a 20MB document, the largest the policy allows, meant 20MB of heap for every
+    // upload in flight. A request body is seekable, so the common path now allocates
+    // the head and nothing else.
+    //
+    // The copy remains for a source that cannot seek, because two things need the start
+    // of the stream: the signature check here, and the SDK, which rewinds to sign and
+    // again on any retry.
     private static async Task<(byte[] Head, Stream Content)> PeekAsync(
         Stream content,
         CancellationToken cancellationToken)
     {
-        // Buffered so the head can be read and the whole stream still uploaded, even
-        // when the source cannot seek.
+        if (content.CanSeek)
+        {
+            byte[] head = await ReadHeadAsync(content, cancellationToken);
+            content.Position = 0;
+
+            return (head, content);
+        }
+
         MemoryStream buffered = new();
         await content.CopyToAsync(buffered, cancellationToken);
         buffered.Position = 0;
 
-        byte[] head = new byte[Math.Min(SignatureBytes, buffered.Length)];
-        _ = await buffered.ReadAsync(head, cancellationToken);
+        byte[] bufferedHead = await ReadHeadAsync(buffered, cancellationToken);
         buffered.Position = 0;
 
-        return (head, buffered);
+        return (bufferedHead, buffered);
+    }
+
+    // ReadAtLeastAsync rather than ReadAsync: a single read is allowed to return fewer
+    // bytes than asked for, and a short read here would be a signature that does not
+    // match a file which is perfectly valid. throwOnEndOfStream is off because a file
+    // smaller than the signature is a rejection to report, not an exception.
+    private static async Task<byte[]> ReadHeadAsync(
+        Stream content,
+        CancellationToken cancellationToken)
+    {
+        byte[] head = new byte[SignatureBytes];
+
+        int read = await content.ReadAtLeastAsync(
+            head, SignatureBytes, throwOnEndOfStream: false, cancellationToken);
+
+        return read == SignatureBytes ? head : head[..read];
     }
 
     private static string Folder(FilePurpose purpose) => purpose switch

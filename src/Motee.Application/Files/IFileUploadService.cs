@@ -1,3 +1,4 @@
+using Motee.Domain.Authorization;
 using Motee.Domain.Files;
 
 namespace Motee.Application.Files;
@@ -9,14 +10,27 @@ public interface IFileUploadService
 {
     Task<FileUploadResult> UploadAsync(FileUpload upload, CancellationToken cancellationToken = default);
 
-    Task<StoredFileDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
+    // The reads take a viewer, and it is not optional.
+    //
+    // Tenant scoping alone says another company's id is not here; it says nothing about
+    // a colleague's. Within one company every file was readable by anybody holding an
+    // id, and the ids travel in payloads — a passport filed during onboarding, a fit
+    // note on a sickness case. A caller that has already done its own check passes
+    // Viewer.Everything, which is named so that it is obvious in a diff.
+    Task<StoredFileDto?> GetAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<StoredFileDto>> ListAsync(
         FilePurpose purpose,
         Guid? ownerId,
         CancellationToken cancellationToken = default);
 
-    Task<FileContent?> OpenAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<FileContent?> OpenAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 }

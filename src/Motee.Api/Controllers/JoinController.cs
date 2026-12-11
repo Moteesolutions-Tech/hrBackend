@@ -56,6 +56,51 @@ public class JoinController(
             Respond(await pack.AttachDocumentAsync(
                 recordId, kind, request.FileId, cancellationToken)));
 
+    // The joiner's own route for the same slot: the file itself, not an id.
+    //
+    // A joiner cannot use the PUT above. Minting a file id means POST /api/v1/files, which
+    // requires a session they do not have until they accept — and accepting consumes this
+    // token, so by then nothing here is reachable. Both orders were dead ends, and the
+    // wizard only appeared to work when it ran in a browser signed in as the admin who
+    // sent the invitation.
+    [HttpPost("{token}/documents/{kind}")]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    [RequestSizeLimit(MaxDocumentBytes)]
+    public async Task<IActionResult> UploadDocument(
+        string token,
+        JoinerDocumentKind kind,
+        [FromForm] IFormFile file,
+        CancellationToken cancellationToken)
+    {
+        await using Stream content = file.OpenReadStream();
+
+        JoinDocumentResult result = await invitations.UploadDocumentAsync(
+            token,
+            kind,
+            new JoinFileUpload
+            {
+                FileName = file.FileName,
+                ContentType = file.ContentType,
+                Content = content,
+                SizeBytes = file.Length,
+            },
+            cancellationToken);
+
+        if (result.Succeeded)
+        {
+            return Ok(new JoinDocumentResponse { FileId = result.FileId!.Value }, "Document uploaded.");
+        }
+
+        if (result.Rejection is FileRejection rejection)
+        {
+            return Failure<object>(FileStatusFor(rejection), FileMessageFor(rejection));
+        }
+
+        return result.Outcome != InvitationOutcome.Valid
+            ? Failure<object?>(MoteeStatusCodes.NotFound, "That link is no longer valid.")
+            : Failure<object?>(PackStatusFor(result.Pack), PackMessageFor(result.Pack));
+    }
+
     [HttpDelete("{token}/documents/{kind}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public Task<IActionResult> RemoveDocument(
@@ -217,7 +262,7 @@ public class JoinController(
 
         JoinPhotoResult result = await invitations.UploadPhotoAsync(
             token,
-            new JoinPhotoUpload
+            new JoinFileUpload
             {
                 FileName = file.FileName,
                 ContentType = file.ContentType,
@@ -272,6 +317,10 @@ public class JoinController(
     // A little above the 2MB FilePolicy allows for an avatar, so an oversized file is
     // rejected with a readable message rather than a bare connection reset.
     private const int MaxPhotoBytes = 4 * 1024 * 1024;
+
+    // Same margin over the 20MB FilePolicy allows a document. nginx caps the request at
+    // 25MB before it reaches here, which is the real ceiling.
+    private const int MaxDocumentBytes = 24 * 1024 * 1024;
 
     // A dead link tells the joiner nothing useful about which of the four ways it
     // died, but it does need to say "get a new one".
@@ -357,4 +406,11 @@ public sealed record JoinPhotoResponse
 {
     // The stored file's id, to reference when the pack is submitted.
     public Guid? FileId { get; init; }
+}
+
+public sealed record JoinDocumentResponse
+{
+    // Already attached to the slot by the time this is returned. Given back so the wizard
+    // can show the file it just filed without re-reading the whole pack.
+    public required Guid FileId { get; init; }
 }
