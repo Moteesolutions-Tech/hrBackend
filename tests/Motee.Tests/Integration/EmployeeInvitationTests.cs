@@ -1096,8 +1096,14 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
         await using MoteeDbContext context = fixture.CreateContext(tenantId);
         ApplicationUser user = await context.Users.SingleAsync(candidate => candidate.Email == "ada@acme.com");
 
-        Assert.Equal(invite.Employee!.Id, user.EmployeeId);
-        Assert.Equal(tenantId, user.TenantId);
+        // Asked of the membership, which is where both answers live now. The account
+        // says who they are; the membership says which company and which employee
+        // record, because one account can hold several of each.
+        TenantMembership membership = await context.TenantMemberships
+            .SingleAsync(candidate => candidate.UserId == user.Id);
+
+        Assert.Equal(invite.Employee!.Id, membership.EmployeeId);
+        Assert.Equal(tenantId, membership.TenantId);
     }
 
     // Receiving the emailed link is itself proof of mailbox control.

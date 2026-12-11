@@ -21,9 +21,14 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/auth")]
-// Every endpoint here is reachable without a token, so nothing but this bounds how
+// Most endpoints here are reachable without a token, so nothing but this bounds how
 // often one caller can reach them. The authenticated parts of the API are bounded by
 // having to hold a token at all.
+//
+// The exceptions carry [Authorize] themselves: /me, /companies and /switch-company all
+// answer questions about the caller, so there is no caller to answer about without one.
+// EndpointAuthenticationTests is what catches a new route that forgot — it caught these
+// two.
 //
 // It is a volume limit, not the per-account control: the OTP resend cooldown and
 // Identity's lockout after five failed passwords are what stop one person being
@@ -117,7 +122,10 @@ public class AuthController(
             // Signed in on the spot. Verifying the code proves control of the mailbox,
             // and the password was set moments earlier during sign-up, so sending the
             // user back to a login screen asks them to re-prove what is already known.
-            IssuedSession? session = await sessionIssuer.IssueAsync(
+            // One company by definition: the code being verified is the one sent at
+            // sign-up, so the only membership that can exist is the company just
+            // created. An account with a choice to make goes through login to make it.
+            IssuedSession? session = await sessionIssuer.IssueForOnlyCompanyAsync(
                 userId.Value, requestContext.IpAddress, cancellationToken);
 
             if (session is null)
@@ -198,6 +206,7 @@ public class AuthController(
             {
                 Email = request.Email,
                 Password = request.Password,
+                TenantId = request.TenantId,
                 IpAddress = requestContext.IpAddress,
             },
             cancellationToken);
@@ -215,6 +224,37 @@ public class AuthController(
                     TenantId = result.TenantId,
                     OnboardingCompleted = result.OnboardingCompleted,
                 });
+
+            // Right credentials, several companies. Answered 200 with the list rather
+            // than as a failure: nothing went wrong, the flow simply has one more step,
+            // and a client that treats it as an error would show a red banner to
+            // somebody who typed everything correctly.
+            case LoginOutcome.TenantSelectionRequired:
+                return Ok(
+                    new ChooseCompanyResponse
+                    {
+                        Companies =
+                        [
+                            .. result.Companies.Select(company => new SignInCompanyResponse
+                            {
+                                TenantId = company.TenantId,
+                                Name = company.Name,
+                                Slug = company.Slug,
+                                LogoUrl = company.LogoUrl,
+                                LastSelectedAt = company.LastSelectedAt,
+                            }),
+                        ],
+                    },
+                    "Choose a company to sign in to.");
+
+            // The password was right and there is nowhere to go: every membership
+            // suspended, or none created. Said distinctly because the answer is "ask
+            // your administrator", which "incorrect email or password" would send
+            // somebody round the wrong loop forever.
+            case LoginOutcome.NoCompany:
+                return Failure<LoginResponse>(
+                    MoteeStatusCodes.Forbidden,
+                    "Your account is not active at any company. Ask your administrator.");
 
             case LoginOutcome.EmailNotConfirmed:
                 return Failure<LoginResponse>(
@@ -237,6 +277,77 @@ public class AuthController(
                 return Failure<LoginResponse>(
                     MoteeStatusCodes.Unauthorized, "Incorrect email or password.");
         }
+    }
+
+    // The companies this session could move to, for the switcher in the shell.
+    //
+    // Separate from /auth/me so a client can render the switcher without re-reading
+    // permissions, and because this is the one list that is deliberately *not* about the
+    // company currently in the token.
+    [HttpGet("companies")]
+    [Authorize]
+    [ProducesResponseType<IReadOnlyList<SignInCompanyResponse>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Companies(CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(User.FindFirst(MoteeClaimTypes.Subject)?.Value, out Guid userId))
+        {
+            return Failure<IReadOnlyList<SignInCompanyResponse>>(
+                MoteeStatusCodes.Unauthorized, "Sign in first.");
+        }
+
+        IReadOnlyList<SignInCompany> companies =
+            await login.CompaniesAsync(userId, cancellationToken);
+
+        return Ok<IReadOnlyList<SignInCompanyResponse>>(
+        [
+            .. companies.Select(company => new SignInCompanyResponse
+            {
+                TenantId = company.TenantId,
+                Name = company.Name,
+                Slug = company.Slug,
+                LogoUrl = company.LogoUrl,
+                LastSelectedAt = company.LastSelectedAt,
+            }),
+        ]);
+    }
+
+    // Moving to another of the caller's companies without signing in again.
+    //
+    // Returns a whole new session rather than mutating the current one, because the
+    // company is inside the signed token: there is no way to change it in place, and
+    // pretending otherwise would leave a client holding a token for the company it
+    // thinks it has left.
+    //
+    // The old refresh token is left alone deliberately — somebody switching company has
+    // not ended their other session, and on a second tab it may still be in use.
+    [HttpPost("switch-company")]
+    [Authorize]
+    [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> SwitchCompany(
+        SwitchCompanyApiRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(User.FindFirst(MoteeClaimTypes.Subject)?.Value, out Guid userId))
+        {
+            return Failure<LoginResponse>(MoteeStatusCodes.Unauthorized, "Sign in first.");
+        }
+
+        LoginResult result = await login.SwitchCompanyAsync(
+            userId, request.TenantId, requestContext.IpAddress, cancellationToken);
+
+        return result.Outcome == LoginOutcome.Succeeded
+            ? Ok(new LoginResponse
+            {
+                AccessToken = result.AccessToken!.Value,
+                ExpiresAt = result.AccessToken.ExpiresAt,
+                RefreshToken = result.RefreshToken?.Value,
+                RefreshTokenExpiresAt = result.RefreshToken?.ExpiresAt,
+                UserId = result.UserId,
+                TenantId = result.TenantId,
+                OnboardingCompleted = result.OnboardingCompleted,
+            })
+            : Failure<LoginResponse>(
+                MoteeStatusCodes.Forbidden, "You do not have access to that company.");
     }
 
     [HttpPost("forgot-password")]

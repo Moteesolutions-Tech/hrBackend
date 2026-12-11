@@ -106,13 +106,22 @@ public class SearchServiceTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
-                EmployeeId = employeeId,
                 FirstName = "Bola",
                 LastName = "Okafor",
                 Email = "bola@acme.com",
                 NormalizedEmail = "BOLA@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 
@@ -364,13 +373,22 @@ public class SearchServiceTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
-                EmployeeId = employeeId,
                 FirstName = handle,
                 LastName = "Adeyemi",
                 Email = $"{handle}@acme.com",
                 NormalizedEmail = $"{handle.ToUpperInvariant()}@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

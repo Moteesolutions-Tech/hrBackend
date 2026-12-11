@@ -87,13 +87,22 @@ public class OrganisationWideListReachTests(PostgresFixture fixture)
             scoped.Users.Add(new ApplicationUser
             {
                 Id = _bolaUserId,
-                TenantId = _tenantId,
                 FirstName = "Bola",
                 LastName = "Okafor",
                 Email = "bola@acme.com",
                 UserName = "bola@acme.com",
                 NormalizedEmail = "BOLA@ACME.COM",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            scoped.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = _bolaUserId,
+                TenantId = _tenantId,
                 EmployeeId = _bolaId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

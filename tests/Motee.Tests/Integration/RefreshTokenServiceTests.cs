@@ -19,12 +19,18 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         CountryCode = "NG",
     };
 
+    // The company the session belongs to. Refresh tokens carry it now, so the tests
+    // have to say which one — the service will not read it off the account any more.
+    private Guid _tenantId;
+
     private async Task<(Guid UserId, ServiceProvider Provider)> ArrangeAsync()
     {
         await fixture.ResetAsync();
 
         RegisterTenantResult registration = await fixture.RegisterAsync(Request());
         Assert.True(registration.Succeeded, string.Join("; ", registration.Errors));
+
+        _tenantId = registration.TenantId;
 
         return (registration.UserId, fixture.BuildProvider());
     }
@@ -39,7 +45,7 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken issued = await Service(owned).IssueAsync(userId, "127.0.0.1");
+        IssuedRefreshToken issued = await Service(owned).IssueAsync(userId, _tenantId, "127.0.0.1");
         RefreshResult result = await Service(owned).RotateAsync(issued.Value, "127.0.0.1");
 
         Assert.True(result.Succeeded);
@@ -56,7 +62,7 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken issued = await Service(owned).IssueAsync(userId, null);
+        IssuedRefreshToken issued = await Service(owned).IssueAsync(userId, _tenantId, null);
 
         await using MoteeDbContext context = fixture.CreateContext();
         RefreshToken stored = await context.RefreshTokens.SingleAsync();
@@ -73,7 +79,7 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken first = await Service(owned).IssueAsync(userId, null);
+        IssuedRefreshToken first = await Service(owned).IssueAsync(userId, _tenantId, null);
         RefreshResult rotated = await Service(owned).RotateAsync(first.Value, null);
 
         Assert.True(rotated.Succeeded);
@@ -92,7 +98,7 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken stolen = await Service(owned).IssueAsync(userId, null);
+        IssuedRefreshToken stolen = await Service(owned).IssueAsync(userId, _tenantId, null);
         RefreshResult legitimate = await Service(owned).RotateAsync(stolen.Value, null);
         Assert.True(legitimate.Succeeded);
 
@@ -129,7 +135,7 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken first = await Service(owned).IssueAsync(userId, null);
+        IssuedRefreshToken first = await Service(owned).IssueAsync(userId, _tenantId, null);
         await Service(owned).RotateAsync(first.Value, null);
 
         await using MoteeDbContext context = fixture.CreateContext();
@@ -150,7 +156,7 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken issued = await Service(owned).IssueAsync(userId, null);
+        IssuedRefreshToken issued = await Service(owned).IssueAsync(userId, _tenantId, null);
         await Service(owned).RevokeAllAsync(userId);
 
         RefreshResult result = await Service(owned).RotateAsync(issued.Value, null);
@@ -165,8 +171,8 @@ public class RefreshTokenServiceTests(PostgresFixture fixture)
         (Guid userId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        IssuedRefreshToken first = await Service(owned).IssueAsync(userId, null);
-        IssuedRefreshToken second = await Service(owned).IssueAsync(userId, null);
+        IssuedRefreshToken first = await Service(owned).IssueAsync(userId, _tenantId, null);
+        IssuedRefreshToken second = await Service(owned).IssueAsync(userId, _tenantId, null);
 
         Assert.NotEqual(first.Value, second.Value);
     }

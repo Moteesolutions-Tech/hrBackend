@@ -4,8 +4,12 @@ namespace Motee.Application.Auth;
 
 public interface IRefreshTokenService
 {
+    // The company is explicit, like it is on ISessionIssuer and for the same reason: an
+    // account can belong to several, and a refresh must put the caller back where the
+    // session was rather than where the account row points.
     Task<IssuedRefreshToken> IssueAsync(
         Guid userId,
+        Guid tenantId,
         string? createdByIp,
         CancellationToken cancellationToken = default);
 

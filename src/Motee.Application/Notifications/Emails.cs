@@ -59,4 +59,9 @@ public sealed record EmployeeInviteEmail
     public required DateTimeOffset ExpiresAt { get; init; }
 
     public required InvitationPurpose Purpose { get; init; }
+
+    // They are on Motee already, at another company. Nothing is being set up for them,
+    // so the mail must not say a password is waiting to be chosen - they sign in with
+    // the one they have, and that is also how they agree to join.
+    public bool AccountExists { get; init; }
 }

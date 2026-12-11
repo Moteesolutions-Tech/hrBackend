@@ -55,25 +55,32 @@ internal sealed class TenantPasswordValidator(MoteeDbContext dbContext)
         return IdentityResult.Success;
     }
 
-    // The policy of the tenant the account belongs to.
+    // The strongest requirement asked by any company this password opens.
     //
-    // The default where there is none, which is the case during registration:
-    // the company does not exist yet, so the only honest requirement is the one
-    // the sign-up form promises.
+    // Not the current company's, and not the account's own column, which is what this
+    // used to read. One account has one password and can belong to several companies, so
+    // a single company's policy is the wrong unit: setting a password while signed in to
+    // a lenient company would weaken the one that opens a strict one.
+    //
+    // The default where there are none, which is the case during registration — the
+    // company does not exist yet, so the only honest requirement is what the sign-up
+    // form promises.
     private async Task<PasswordPolicy> PolicyAsync(ApplicationUser user)
     {
-        if (user.TenantId is not Guid tenantId)
-        {
-            return PasswordPolicy.Default;
-        }
-
-        TenantSettings? settings = await dbContext.Tenants
+        List<TenantSettings> everyCompany = await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(tenant => tenant.Id == tenantId)
-            .Select(tenant => tenant.Settings)
-            .FirstOrDefaultAsync();
+            .Where(membership => membership.UserId == user.Id)
+            .Join(
+                dbContext.Tenants.AsNoTracking(),
+                membership => membership.TenantId,
+                tenant => tenant.Id,
+                (_, tenant) => tenant.Settings)
+            .ToListAsync();
 
-        return settings?.PasswordPolicy ?? PasswordPolicy.Default;
+        // Clamped on the way in, so a policy saved out of range by an older payload
+        // cannot make the merged requirement impossible to satisfy.
+        return PasswordRules.Strictest(
+            everyCompany.Select(settings => PasswordRules.Clamp(settings.PasswordPolicy)));
     }
 
     // Against the current password and the kept history, newest first.

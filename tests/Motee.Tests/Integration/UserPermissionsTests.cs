@@ -37,13 +37,23 @@ public class UserPermissionsTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = tenantId,
                 FirstName = "Ada",
                 LastName = "Okafor",
                 Email = "ada@acme.com",
                 UserName = "ada@acme.com",
                 NormalizedEmail = "ADA@ACME.COM",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // The owner flag lives on the membership now, so the account alone cannot
+            // say it: owning one company must not carry the bypass into another.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = tenantId,
                 IsOwner = isOwner,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

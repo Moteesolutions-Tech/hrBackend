@@ -55,14 +55,12 @@ public class TenantUserServiceTests(PostgresFixture fixture)
         seed.Users.Add(new ApplicationUser
         {
             Id = id,
-            TenantId = platformStaff ? null : _tenantId,
             IsPlatformStaff = platformStaff,
 
             // Set together, because the users table now enforces it: the flag removes
             // tenant scoping, so granting it without deciding what they may do is a
             // half-finished grant.
             PlatformRole = platformStaff ? Motee.Domain.Platform.PlatformRole.Support : null,
-            IsOwner = isOwner,
             FirstName = first,
             LastName = "Okafor",
             Email = email,
@@ -71,6 +69,25 @@ public class TenantUserServiceTests(PostgresFixture fixture)
             LockoutEnd = lockoutEnd,
             CreatedAt = DateTimeOffset.UtcNow,
         });
+
+        // What puts them on this company's list. The screen is driven from memberships
+        // now rather than from each account's own tenant column — which is the only way
+        // to list the right people once one address can belong to several companies.
+        //
+        // Platform staff get none: they carry no membership anywhere and operate across
+        // all companies, so they fall out of the join rather than needing excluding.
+        if (!platformStaff)
+        {
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = id,
+                TenantId = _tenantId,
+                IsOwner = isOwner,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+        }
 
         await seed.SaveChangesAsync();
     }
@@ -147,15 +164,28 @@ public class TenantUserServiceTests(PostgresFixture fixture)
                 CountryCode = CountryCode.Nigeria,
             });
 
+            // Named rather than inline, so the membership below points at
+            // this same account.
+            Guid seededUserId = Guid.NewGuid();
+
             seed.Users.Add(new ApplicationUser
             {
-                Id = Guid.NewGuid(),
-                TenantId = otherTenant,
+                Id = seededUserId,
                 FirstName = "Cara",
                 LastName = "Ndu",
                 Email = "cara@globex.com",
                 NormalizedEmail = "CARA@GLOBEX.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = seededUserId,
+                TenantId = otherTenant,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 
@@ -281,12 +311,21 @@ public class TenantUserServiceTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = outsiderId,
-                TenantId = otherTenant,
                 FirstName = "Cara",
                 LastName = "Ndu",
                 Email = "cara@globex.com",
                 NormalizedEmail = "CARA@GLOBEX.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = outsiderId,
+                TenantId = otherTenant,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

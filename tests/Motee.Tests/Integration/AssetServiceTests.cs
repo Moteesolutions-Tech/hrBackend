@@ -544,13 +544,22 @@ public class AssetServiceTests(PostgresFixture fixture)
             seed.Users.Add(new Infrastructure.Identity.ApplicationUser
             {
                 Id = userId,
-                TenantId = tenantId,
-                EmployeeId = employeeId,
                 FirstName = "Signed",
                 LastName = "In",
                 Email = $"user-{userId:N}@acme.com",
                 NormalizedEmail = $"USER-{userId:N}@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

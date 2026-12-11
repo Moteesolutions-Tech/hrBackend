@@ -126,7 +126,6 @@ public class SchemeNotifyTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
             UserName = email,
             NormalizedUserName = email.ToUpperInvariant(),
             Email = email,
@@ -135,8 +134,18 @@ public class SchemeNotifyTests(PostgresFixture fixture)
             SecurityStamp = Guid.NewGuid().ToString(),
             FirstName = email.Split('@')[0],
             LastName = "Account",
-            EmployeeId = employeeId,
             CreatedAt = _clock.GetUtcNow(),
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
         });
 
         if (templateSlug is not null)

@@ -119,14 +119,23 @@ public class MyDashboardTests(PostgresFixture fixture)
         seed.Users.Add(new ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
             FirstName = handle,
             LastName = "Adeyemi",
             Email = $"{handle}@acme.com",
             NormalizedEmail = $"{handle.ToUpperInvariant()}@ACME.COM",
             EmailConfirmed = true,
             CreatedAt = _clock.GetUtcNow(),
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
         });
 
         await seed.SaveChangesAsync();
@@ -387,10 +396,10 @@ public class MyDashboardTests(PostgresFixture fixture)
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
-            ownerUserId = await seed.Users
-                .IgnoreQueryFilters()
-                .Where(user => user.TenantId == _tenantId && user.EmployeeId == null)
-                .Select(user => user.Id)
+            ownerUserId = await seed.TenantMemberships
+                .Where(membership => membership.TenantId == _tenantId
+                    && membership.EmployeeId == null)
+                .Select(membership => membership.UserId)
                 .FirstAsync();
         }
 

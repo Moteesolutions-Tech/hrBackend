@@ -128,7 +128,6 @@ internal sealed class TenantRegistrationService(
             ApplicationUser user = new()
             {
                 Id = Guid.NewGuid(),
-                TenantId = tenant.Id,
                 IsPlatformStaff = false,
                 FirstName = request.FirstName.Trim(),
                 MiddleName = string.IsNullOrWhiteSpace(request.MiddleName) ? null : request.MiddleName.Trim(),
@@ -250,8 +249,30 @@ internal sealed class TenantRegistrationService(
             //
             // The owner is the exception, and showing them as one is correct: the bypass
             // is what guarantees a company can never lock itself out by misconfiguring
-            // its own levels, and that is a property of the account rather than a role.
-            user.IsOwner = true;
+            // its own levels, and that is a property of the membership rather than a role.
+            //
+            // The membership is where the bypass applies, and the only place it is
+            // recorded. It was written alongside users.is_owner for the length of the
+            // transition so the database suited the code before and after the deployment
+            // in either order; that column is gone and this is the record.
+            //
+            // No EmployeeId, and the constraint on the table enforces it: an owner is an
+            // account rather than a member of staff. Per company now, which is what lets
+            // the same person be ordinary staff somewhere else.
+            dbContext.TenantMemberships.Add(new TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = user.Id,
+                TenantId = tenant.Id,
+                EmployeeId = null,
+                IsOwner = true,
+                Status = MembershipStatus.Active,
+
+                // Their only company, so it is also the last one they were in — which is
+                // what stops the chooser asking somebody with one job to pick it.
+                LastSelectedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
 
             await dbContext.SaveChangesAsync(cancellationToken);
 

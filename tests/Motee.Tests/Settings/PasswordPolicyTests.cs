@@ -212,4 +212,91 @@ public class PasswordPolicyTests
             PasswordPolicy.MaximumReuseHistory,
             PasswordRules.HistoryDepth(PasswordPolicy.Default with { PreventReuse = 500 }));
     }
+
+    // ── one password, several companies ─────────────────────────────────────
+    //
+    // An account belongs to as many companies as it has memberships and still has one
+    // password. So "whose policy applies" has no single answer, and every lenient
+    // reading is wrong: taking the company somebody happens to be signed in to would
+    // let them weaken the password that opens a stricter one by changing it elsewhere.
+    //
+    // Every company the password opens gets its requirement honoured.
+
+    private static readonly PasswordPolicy Lax = PasswordPolicy.Default with
+    {
+        MinLength = 8,
+        RequireUppercase = false,
+        RequireNumbers = false,
+        RequireSymbols = false,
+        ExpiryDays = 0,
+        PreventReuse = 0,
+    };
+
+    private static readonly PasswordPolicy Strict = PasswordPolicy.Default with
+    {
+        MinLength = 16,
+        RequireUppercase = true,
+        RequireNumbers = true,
+        RequireSymbols = true,
+        ExpiryDays = 30,
+        PreventReuse = 5,
+    };
+
+    [Fact]
+    public void TheStrongestRequirementOfEveryCompanyApplies()
+    {
+        PasswordPolicy merged = PasswordRules.Strictest([Lax, Strict]);
+
+        Assert.Equal(16, merged.MinLength);
+        Assert.True(merged.RequireUppercase);
+        Assert.True(merged.RequireNumbers);
+        Assert.True(merged.RequireSymbols);
+        Assert.Equal(5, merged.PreventReuse);
+    }
+
+    // Order must not matter. A merge that depended on it would give different answers
+    // depending on which company the person joined first.
+    [Fact]
+    public void TheOrderOfTheCompaniesDoesNotMatter()
+    {
+        Assert.Equal(
+            PasswordRules.Strictest([Lax, Strict]),
+            PasswordRules.Strictest([Strict, Lax]));
+    }
+
+    // Zero expiry means never, so it is the weakest value rather than the smallest.
+    // Taking the plain minimum would let a company asking for nothing cancel a
+    // company asking for thirty days.
+    [Fact]
+    public void NeverExpiringDoesNotCancelACompanyThatAsksForExpiry()
+    {
+        Assert.Equal(30, PasswordRules.Strictest([Lax, Strict]).ExpiryDays);
+    }
+
+    // And the shortest stated lifetime wins between two that both state one.
+    [Fact]
+    public void TheShortestStatedExpiryWins()
+    {
+        Assert.Equal(
+            30,
+            PasswordRules.Strictest([Strict, Strict with { ExpiryDays = 90 }]).ExpiryDays);
+    }
+
+    // Nobody asking anything is registration: the company does not exist yet, and the
+    // only honest requirement is what the sign-up form promises.
+    [Fact]
+    public void NoCompaniesMeansTheDefault()
+    {
+        Assert.Equal(PasswordPolicy.Default, PasswordRules.Strictest([]));
+    }
+
+    // One company behaves exactly as it did before any of this, which is what makes the
+    // change safe for every account that exists today.
+    [Fact]
+    public void OneCompanyIsThatCompanysPolicy()
+    {
+        Assert.Equal(Strict.MinLength, PasswordRules.Strictest([Strict]).MinLength);
+        Assert.Equal(Strict.RequireSymbols, PasswordRules.Strictest([Strict]).RequireSymbols);
+        Assert.Equal(Strict.ExpiryDays, PasswordRules.Strictest([Strict]).ExpiryDays);
+    }
 }

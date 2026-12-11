@@ -65,13 +65,22 @@ public class ApprovalAttachmentTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = _headUserId,
-                TenantId = _tenantId,
-                EmployeeId = headId,
                 FirstName = "Cara",
                 LastName = "Nwosu",
                 Email = "cara@acme.com",
                 NormalizedEmail = "CARA@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = _headUserId,
+                TenantId = _tenantId,
+                EmployeeId = headId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

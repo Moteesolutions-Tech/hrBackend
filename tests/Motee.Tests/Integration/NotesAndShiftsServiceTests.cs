@@ -5,6 +5,7 @@ using Motee.Application.Auth;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Domain.Attendance;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Persistence;
@@ -45,7 +46,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        NoteResult result = await Notes(provider).AddAsync(_adaId, Writing());
+        NoteResult result = await Notes(provider).AddAsync(_adaId, Writing(), Viewer.Everything);
 
         Assert.True(result.Succeeded, $"{result.Outcome} / {result.Refusal}");
         Assert.Equal(NoteAudience.HrOnly, result.Note!.Audience);
@@ -62,14 +63,14 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await Notes(provider).AddAsync(_adaId, Writing());
+        await Notes(provider).AddAsync(_adaId, Writing(), Viewer.Everything);
         await Notes(provider).AddAsync(
-            _adaId, Writing("Agreed a later start on Mondays.", NoteAudience.ManagerAndHr));
+            _adaId, Writing("Agreed a later start on Mondays.", NoteAudience.ManagerAndHr), Viewer.Everything);
 
-        Assert.Equal(2, (await Notes(provider).ForAsync(_adaId, includePrivate: true)).Count);
+        Assert.Equal(2, (await Notes(provider).ForAsync(_adaId, includePrivate: true, Viewer.Everything)).Count);
 
         IReadOnlyList<EmployeeNoteDto> managerSees =
-            await Notes(provider).ForAsync(_adaId, includePrivate: false);
+            await Notes(provider).ForAsync(_adaId, includePrivate: false, Viewer.Everything);
 
         Assert.Single(managerSees);
         Assert.Equal(NoteAudience.ManagerAndHr, managerSees[0].Audience);
@@ -85,9 +86,9 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         await Notes(provider).AddAsync(
-            _adaId, new EmployeeNoteRequest { Body = "Something frank." });
+            _adaId, new EmployeeNoteRequest { Body = "Something frank." }, Viewer.Everything);
 
-        Assert.Empty(await Notes(provider).ForAsync(_adaId, includePrivate: false));
+        Assert.Empty(await Notes(provider).ForAsync(_adaId, includePrivate: false, Viewer.Everything));
     }
 
     [SkippableFact]
@@ -99,7 +100,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         Assert.Equal(
             NoteRefusal.BodyRequired,
-            (await Notes(provider).AddAsync(_adaId, Writing("   "))).Refusal);
+            (await Notes(provider).AddAsync(_adaId, Writing("   "), Viewer.Everything)).Refusal);
     }
 
     [SkippableFact]
@@ -112,7 +113,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
         Assert.Equal(
             NoteRefusal.ReminderNeedsADate,
             (await Notes(provider).AddAsync(
-                _adaId, Writing() with { Kind = NoteKind.Reminder })).Refusal);
+                _adaId, Writing() with { Kind = NoteKind.Reminder }, Viewer.Everything)).Refusal);
     }
 
     // The screen renders the pin icon without sorting by it, so a pinned note
@@ -124,16 +125,16 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid oldId = (await Notes(provider).AddAsync(_adaId, Writing("Older."))).Note!.Id;
+        Guid oldId = (await Notes(provider).AddAsync(_adaId, Writing("Older."), Viewer.Everything)).Note!.Id;
 
         _clock.Advance(TimeSpan.FromDays(30));
 
-        await Notes(provider).AddAsync(_adaId, Writing("Newer."));
+        await Notes(provider).AddAsync(_adaId, Writing("Newer."), Viewer.Everything);
 
-        await Notes(provider).PinAsync(_adaId, oldId, pinned: true);
+        await Notes(provider).PinAsync(_adaId, oldId, pinned: true, Viewer.Everything);
 
         IReadOnlyList<EmployeeNoteDto> ordered =
-            await Notes(provider).ForAsync(_adaId, includePrivate: true);
+            await Notes(provider).ForAsync(_adaId, includePrivate: true, Viewer.Everything);
 
         Assert.Equal(oldId, ordered[0].Id);
     }
@@ -149,7 +150,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         Guid id = (await Notes(provider).AddAsync(
             _adaId,
-            Writing() with { Kind = NoteKind.Reminder, RemindAt = Today })).Note!.Id;
+            Writing() with { Kind = NoteKind.Reminder, RemindAt = Today }, Viewer.Everything)).Note!.Id;
 
         await using (MoteeDbContext context = fixture.CreateContext(_tenantId))
         {
@@ -162,7 +163,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
         await Notes(provider).UpdateAsync(
             _adaId,
             id,
-            Writing() with { Kind = NoteKind.Reminder, RemindAt = Today.AddDays(30) });
+            Writing() with { Kind = NoteKind.Reminder, RemindAt = Today.AddDays(30) }, Viewer.Everything);
 
         await using MoteeDbContext check = fixture.CreateContext(_tenantId);
 
@@ -177,10 +178,10 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         await Notes(provider).AddAsync(
-            _adaId, Writing() with { Kind = NoteKind.Reminder, RemindAt = Today });
+            _adaId, Writing() with { Kind = NoteKind.Reminder, RemindAt = Today }, Viewer.Everything);
         await Notes(provider).AddAsync(
             _boluId,
-            Writing() with { Kind = NoteKind.Reminder, RemindAt = Today.AddDays(60) });
+            Writing() with { Kind = NoteKind.Reminder, RemindAt = Today.AddDays(60) }, Viewer.Everything);
 
         IReadOnlyList<EmployeeNoteDto> mine = await Notes(provider).MyRemindersAsync();
 
@@ -199,7 +200,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await Notes(provider).AddAsync(_adaId, Writing("Something nobody else should read."));
+        await Notes(provider).AddAsync(_adaId, Writing("Something nobody else should read."), Viewer.Everything);
 
         await using MoteeDbContext context = fixture.CreateContext(_tenantId);
 
@@ -227,10 +228,10 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid id = (await Notes(provider).AddAsync(_adaId, Writing())).Note!.Id;
+        Guid id = (await Notes(provider).AddAsync(_adaId, Writing(), Viewer.Everything)).Note!.Id;
 
-        Assert.Equal(NoteOutcome.Succeeded, await Notes(provider).RemoveAsync(_adaId, id));
-        Assert.Empty(await Notes(provider).ForAsync(_adaId, includePrivate: true));
+        Assert.Equal(NoteOutcome.Succeeded, await Notes(provider).RemoveAsync(_adaId, id, Viewer.Everything));
+        Assert.Empty(await Notes(provider).ForAsync(_adaId, includePrivate: true, Viewer.Everything));
     }
 
     // ── shifts ─────────────────────────────────────────────────────────────
@@ -525,7 +526,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await Notes(provider).AddAsync(_adaId, Writing());
+        await Notes(provider).AddAsync(_adaId, Writing(), Viewer.Everything);
 
         RegisterTenantResult other = await fixture.RegisterAsync(new RegisterTenantRequest
         {
@@ -539,7 +540,7 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = other.TenantId;
 
-        Assert.Empty(await Notes(provider).ForAsync(_adaId, includePrivate: true));
+        Assert.Empty(await Notes(provider).ForAsync(_adaId, includePrivate: true, Viewer.Everything));
     }
 
     // ── arrange ────────────────────────────────────────────────────────────
@@ -664,7 +665,10 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
         await seed.SaveChangesAsync();
     }
 
-    private async Task<Guid> HireAsync(ServiceProvider provider, string first) =>
+    private async Task<Guid> HireAsync(
+        ServiceProvider provider,
+        string first,
+        Guid? managerId = null) =>
         (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
         {
             FirstName = first,
@@ -673,8 +677,110 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
             Phone = "08012345678",
             JobTitle = "Engineer",
             DepartmentId = _departmentId,
+            ManagerId = managerId,
             EmploymentType = EmploymentType.FullTime,
             Status = EmployeeStatus.Active,
             StartDate = new DateOnly(2024, 1, 10),
         })).Employee!.Id;
+
+    // ── whose notes a caller may read and write ─────────────────────────────
+    //
+    // employee.notes is seeded to HR Admin and SuperAdmin, and both of those hold
+    // Everything — so nothing here is reachable with the levels a new tenant gets. It is
+    // reachable the moment a company builds its own level, because AccessLevelPermissions
+    // carries **one Scope for the whole level**: a "Regional HR" level scoped to a branch
+    // applies that scope to every module in it, including this one.
+    //
+    // Which this register ignored. The controller already decides *what* — private notes
+    // need their own grant, through CanReadPrivateAsync — and nothing decided *whose*, so
+    // a branch-scoped HR level could read and write notes on anybody in the company.
+    //
+    // Every method here takes the employee first, so the narrowing is one reach check
+    // rather than a row filter: either the employee is in reach or the call is not theirs
+    // to make.
+
+    private static Viewer Managing(Guid employeeId) =>
+        Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, employeeId);
+
+    [SkippableFact]
+    public async Task NotesOnSomebodyOutOfReachAreNotReadable()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await HireAsync(provider, "Mide");
+        Guid theirsId = await HireAsync(provider, "Tunde", managerId);
+
+        await Notes(provider).AddAsync(theirsId, Writing(), Viewer.Everything);
+        await Notes(provider).AddAsync(_boluId, Writing(), Viewer.Everything);
+
+        Viewer manager = Managing(managerId);
+
+        Assert.Single(await Notes(provider).ForAsync(theirsId, true, manager));
+
+        // Empty rather than refused, for the same reason the sickness reads answer not
+        // found: a refusal would confirm there are notes on this person.
+        Assert.Empty(await Notes(provider).ForAsync(_boluId, true, manager));
+    }
+
+    // Writing matters more than reading. A note is a permanent record on somebody's file
+    // that they cannot see, so putting one there is not something a scope should allow by
+    // omission.
+    [SkippableFact]
+    public async Task ANoteCannotBeWrittenOnSomebodyOutOfReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await HireAsync(provider, "Mide");
+        Guid theirsId = await HireAsync(provider, "Tunde", managerId);
+
+        Viewer manager = Managing(managerId);
+
+        Assert.Equal(
+            NoteOutcome.NotFound,
+            (await Notes(provider).AddAsync(_boluId, Writing(), manager)).Outcome);
+
+        // And nothing was filed.
+        Assert.Empty(await Notes(provider).ForAsync(_boluId, true, Viewer.Everything));
+
+        // Their own report is unaffected, so this narrows rather than breaking writes.
+        Assert.True(
+            (await Notes(provider).AddAsync(theirsId, Writing(), manager)).Succeeded);
+    }
+
+    // Editing, pinning and deleting all take the employee as well, so each is the same
+    // check. Asserted together because one guard covers them and a gap in any of them
+    // would be the same gap.
+    [SkippableFact]
+    public async Task EditingPinningAndRemovingAreAllOutOfReachToo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await HireAsync(provider, "Mide");
+
+        Guid noteId = (await Notes(provider)
+            .AddAsync(_boluId, Writing(), Viewer.Everything)).Note!.Id;
+
+        Viewer manager = Managing(managerId);
+
+        Assert.Equal(
+            NoteOutcome.NotFound,
+            (await Notes(provider).UpdateAsync(_boluId, noteId, Writing(), manager)).Outcome);
+
+        Assert.Equal(
+            NoteOutcome.NotFound,
+            (await Notes(provider).PinAsync(_boluId, noteId, true, manager)).Outcome);
+
+        Assert.Equal(
+            NoteOutcome.NotFound,
+            await Notes(provider).RemoveAsync(_boluId, noteId, manager));
+
+        // Still there, and still unpinned.
+        EmployeeNoteDto survived = Assert.Single(
+            await Notes(provider).ForAsync(_boluId, true, Viewer.Everything));
+
+        Assert.False(survived.Pinned);
+    }
 }

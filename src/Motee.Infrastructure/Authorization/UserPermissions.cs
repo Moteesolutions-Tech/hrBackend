@@ -8,6 +8,7 @@ namespace Motee.Infrastructure.Authorization;
 
 internal sealed class UserPermissions(
     MoteeDbContext dbContext,
+    Application.Tenancy.ICurrentTenant currentTenant,
     IMemoryCache cache) : IUserPermissions
 {
     // Short enough that a withdrawn level stops working within a minute even if the
@@ -19,37 +20,63 @@ internal sealed class UserPermissions(
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        if (cache.TryGetValue(Key(userId), out ResolvedPermissions? cached) && cached is not null)
+        if (cache.TryGetValue(Key(userId, currentTenant.TenantId), out ResolvedPermissions? cached)
+            && cached is not null)
         {
             return cached;
         }
 
         ResolvedPermissions resolved = await LoadAsync(userId, cancellationToken);
 
-        cache.Set(Key(userId), resolved, Lifetime);
+        cache.Set(Key(userId, currentTenant.TenantId), resolved, Lifetime);
 
         return resolved;
     }
 
-    public void Forget(Guid userId) => cache.Remove(Key(userId));
+    // Clears this company's entry, not every company's.
+    //
+    // Right rather than a shortcut: this is called when a level is granted or withdrawn,
+    // and a level belongs to one company — so the account's permissions elsewhere have
+    // not changed and their entry is still accurate.
+    public void Forget(Guid userId) => cache.Remove(Key(userId, currentTenant.TenantId));
 
     private async Task<ResolvedPermissions> LoadAsync(Guid userId, CancellationToken cancellationToken)
     {
-        bool isOwner = await dbContext.Users
-            .Where(user => user.Id == userId)
-            .Select(user => user.IsOwner)
-            .FirstOrDefaultAsync(cancellationToken);
+        // Read from the membership, not the account.
+        //
+        // This was users.IsOwner, which was correct while one account belonged to one
+        // company. It is privilege escalation now: owning one company would carry the
+        // bypass into every other company the address belongs to, and the bypass skips
+        // every permission check there is. Somebody who owns their own company and does
+        // a day a week at a client would have been an administrator at the client.
+        Guid? tenantId = currentTenant.TenantId;
+
+        bool isOwner = tenantId is Guid company
+            && await dbContext.TenantMemberships
+                .AsNoTracking()
+                .AnyAsync(
+                    membership => membership.UserId == userId
+                        && membership.TenantId == company
+                        && membership.IsOwner
+                        && membership.Status == Domain.Tenants.MembershipStatus.Active,
+                    cancellationToken);
 
         // Only active levels grant. Draft is unfinished and inactive is withdrawn —
         // and withdrawing has to take effect at once, or deactivating a level is not
         // a control, only a label.
         //
         // Filters are ignored on purpose: this runs while resolving who the caller is,
-        // which is before a tenant has been established. The user id is the constraint,
-        // and a level always belongs to the same tenant as the user holding it.
+        // and the tenant filter would be asking the question this method is answering.
+        //
+        // So the company is applied by hand instead, and it has to be. The comment that
+        // used to be here said "a level always belongs to the same tenant as the user
+        // holding it" — true while an account belonged to one company, and now false.
+        // Without this clause an address employed at two companies would be granted the
+        // union of what it holds at both, at whichever one it signed in to.
         List<AccessLevel> held = await dbContext.UserAccessLevels
             .IgnoreQueryFilters()
-            .Where(assignment => assignment.UserId == userId)
+            .Where(assignment => assignment.UserId == userId
+                && assignment.TenantId == tenantId)
             .Join(
                 dbContext.AccessLevels.IgnoreQueryFilters()
                     .Where(level => level.Status == AccessLevelStatus.Active),
@@ -83,5 +110,13 @@ internal sealed class UserPermissions(
         };
     }
 
-    private static string Key(Guid userId) => $"motee.permissions.{userId:N}";
+    // Keyed on the company as well as the account, which it has to be now that one
+    // account can hold different levels at several.
+    //
+    // Without the tenant here, a person signed in at one company would be served the
+    // permissions cached for another — for up to a minute, silently, and in whichever
+    // direction the first request happened to go. Two correct queries behind one wrong
+    // cache key is still wrong.
+    private static string Key(Guid userId, Guid? tenantId) =>
+        $"motee.permissions.{userId:N}.{tenantId:N}";
 }

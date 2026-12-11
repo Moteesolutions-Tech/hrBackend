@@ -46,10 +46,14 @@ internal static class AccessLevelHolders
             // A holder whose own employee record has gone inactive is a leaver
             // whose access has not been tidied up. Their queue is not somewhere
             // work should sit.
-            .Where(assignment => !dbContext.Users
-                .Any(user => user.Id == assignment.UserId
-                    && user.EmployeeId != null
-                    && dbContext.Employees.Any(employee => employee.Id == user.EmployeeId
+            //
+            // Through the membership, because which employee an account is depends on the
+            // company — and a level belongs to one company, so the assignment names it.
+            .Where(assignment => !dbContext.TenantMemberships
+                .Any(membership => membership.UserId == assignment.UserId
+                    && membership.TenantId == assignment.TenantId
+                    && membership.EmployeeId != null
+                    && dbContext.Employees.Any(employee => employee.Id == membership.EmployeeId
                         && (employee.Status == EmployeeStatus.Inactive
                             || employee.Status == EmployeeStatus.Deleted))));
 
@@ -64,10 +68,11 @@ internal static class AccessLevelHolders
     {
         IQueryable<Guid> userIds = UserIds(dbContext, accessLevelId);
 
-        IQueryable<Guid> employeeIds = dbContext.Users
+        IQueryable<Guid> employeeIds = dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(user => userIds.Contains(user.Id) && user.EmployeeId != null)
-            .Select(user => user.EmployeeId!.Value);
+            .Where(membership => userIds.Contains(membership.UserId)
+                && membership.EmployeeId != null)
+            .Select(membership => membership.EmployeeId!.Value);
 
         IQueryable<Employee> employees = dbContext.Employees
             .AsNoTracking()

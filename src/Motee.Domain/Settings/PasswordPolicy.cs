@@ -95,6 +95,59 @@ public static class PasswordRules
         return PasswordRefusal.None;
     }
 
+    // The strongest requirement any of these policies asks for.
+    //
+    // Needed because one account can now belong to several companies while having one
+    // password, so "whose policy applies" has no single answer — and the lenient
+    // readings are all wrong. Taking the current company's policy would let somebody
+    // weaken the password that opens a strict company by setting it while signed in to a
+    // lax one. Taking the account's own company is worse: it is no longer even a
+    // meaningful question.
+    //
+    // So every company the password unlocks gets its requirement honoured. A company
+    // asking for sixteen characters and symbols gets them, whatever the other company
+    // settles for, because the password protects both.
+    //
+    // Only the strength fields merge. Expiry and reuse history do too — they are about
+    // how long this one secret may live. SessionTimeoutMinutes deliberately does not: a
+    // session belongs to one company, so its timeout is that company's business and is
+    // read there instead.
+    //
+    // Empty means nobody is asking anything, which happens during registration before a
+    // company exists. The default is the only honest answer then: it is what the sign-up
+    // form promises.
+    public static PasswordPolicy Strictest(IEnumerable<PasswordPolicy> policies)
+    {
+        PasswordPolicy[] all = [.. policies];
+
+        if (all.Length == 0)
+        {
+            return PasswordPolicy.Default;
+        }
+
+        return new PasswordPolicy
+        {
+            MinLength = all.Max(policy => policy.MinLength),
+            RequireUppercase = all.Any(policy => policy.RequireUppercase),
+            RequireNumbers = all.Any(policy => policy.RequireNumbers),
+            RequireSymbols = all.Any(policy => policy.RequireSymbols),
+
+            // Zero means never expires, so it is the weakest value rather than the
+            // smallest: the shortest *stated* lifetime wins, and companies asking for
+            // nothing do not drag it down to never.
+            ExpiryDays = all.Select(policy => policy.ExpiryDays).Where(days => days > 0)
+                is var stated && stated.Any()
+                ? stated.Min()
+                : 0,
+
+            PreventReuse = all.Max(policy => policy.PreventReuse),
+
+            // Not merged, and not meaningful here — see above. Carried from the first so
+            // the record is complete rather than defaulted to something misleading.
+            SessionTimeoutMinutes = all[0].SessionTimeoutMinutes,
+        };
+    }
+
     // Brought inside the stated bounds rather than refused. A policy arriving
     // out of range is a slider somebody dragged or an older payload, and
     // rejecting the save leaves the company on whatever they had before with an

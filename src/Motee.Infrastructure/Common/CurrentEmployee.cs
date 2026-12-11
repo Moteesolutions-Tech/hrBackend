@@ -22,13 +22,16 @@ internal sealed class CurrentEmployee(
             return null;
         }
 
-        // The tenant clause is the whole point of this class. Users are not covered by
-        // the global filter, so without it a session from one company could resolve an
-        // employee id belonging to another.
-        return await dbContext.Users
+        // Read from the membership, which is where "who this account is at this company"
+        // now lives. The tenant clause is still the whole point of the class — without
+        // it a session from one company could resolve an employee belonging to another —
+        // but the account's own column cannot answer it: the same person has a different
+        // employee record at each company.
+        return await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(user => user.Id == userId && user.TenantId == tenantId)
-            .Select(user => user.EmployeeId)
+            .Where(membership => membership.UserId == userId
+                && membership.TenantId == tenantId)
+            .Select(membership => membership.EmployeeId)
             .FirstOrDefaultAsync(cancellationToken);
     }
 }

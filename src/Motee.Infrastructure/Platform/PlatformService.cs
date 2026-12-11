@@ -71,7 +71,11 @@ internal sealed class PlatformService(MoteeDbContext dbContext) : IPlatformServi
         // Somebody cannot be both a company's HR admin and a Motee operator. The token
         // builder refuses to represent that combination at all, so an account promoted
         // here would simply stop being able to sign in — a worse failure than refusing.
-        if (user.TenantId is not null)
+        // Asked of memberships rather than the account's own column: belonging to a
+        // company is a membership now, and an account can hold several.
+        if (await dbContext.TenantMemberships
+            .AsNoTracking()
+            .AnyAsync(membership => membership.UserId == user.Id, cancellationToken))
         {
             return PlatformStaffResult.Failed(PlatformStaffOutcome.BelongsToTenant);
         }
@@ -141,7 +145,8 @@ internal sealed class PlatformService(MoteeDbContext dbContext) : IPlatformServi
             // Users are outside the tenant filter already; employees are inside it, and
             // platform staff carry no tenant — so without IgnoreQueryFilters this would
             // count zero for every company and look like nobody uses the product.
-            Users = dbContext.Users.Count(user => user.TenantId == tenant.Id),
+            Users = dbContext.TenantMemberships.Count(
+                membership => membership.TenantId == tenant.Id),
             Employees = dbContext.Employees
                 .IgnoreQueryFilters()
                 .Count(employee => employee.TenantId == tenant.Id),

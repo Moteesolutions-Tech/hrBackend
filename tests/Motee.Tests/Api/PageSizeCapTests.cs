@@ -65,12 +65,21 @@ public class PageSizeCapTests(PostgresFixture fixture)
             scoped.Users.Add(new ApplicationUser
             {
                 Id = _userId,
-                TenantId = _tenantId,
                 FirstName = "Owner",
                 LastName = "Okafor",
                 Email = "owner@acme.com",
                 NormalizedEmail = "OWNER@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            scoped.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = _userId,
+                TenantId = _tenantId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

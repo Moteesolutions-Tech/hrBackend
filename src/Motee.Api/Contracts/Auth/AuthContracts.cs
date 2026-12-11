@@ -25,6 +25,46 @@ public sealed record LoginApiRequest
     public required string Email { get; init; }
 
     public required string Password { get; init; }
+
+    // Which company, where the address belongs to more than one. Omitted on the first
+    // call; sent on the second with the id the person picked from `companies`.
+    //
+    // Ignored when the address belongs to one company, so an existing client that never
+    // sends it keeps working exactly as before — which is the point, since every account
+    // that exists today belongs to exactly one.
+    public Guid? TenantId { get; init; }
+}
+
+// Sign in got as far as needing a decision: the address belongs to several companies and
+// only the person can say which one they meant.
+//
+// A separate response from LoginResponse rather than that one with null tokens, so a
+// client cannot read a token field that was never going to be there. Nothing here is
+// usable as a credential — picking a company means calling login again with the id and
+// the password, which the person has just typed.
+public sealed record ChooseCompanyResponse
+{
+    public required IReadOnlyList<SignInCompanyResponse> Companies { get; init; }
+}
+
+public sealed record SwitchCompanyApiRequest
+{
+    public required Guid TenantId { get; init; }
+}
+
+public sealed record SignInCompanyResponse
+{
+    public required Guid TenantId { get; init; }
+
+    public required string Name { get; init; }
+
+    public required string Slug { get; init; }
+
+    public string? LogoUrl { get; init; }
+
+    // Where they were last. Preselect it — the ordinary case is one real job and one
+    // dormant membership, which should not be a decision every morning.
+    public DateTimeOffset? LastSelectedAt { get; init; }
 }
 
 // Everything here exists in both outcomes - a new account, and an address that already

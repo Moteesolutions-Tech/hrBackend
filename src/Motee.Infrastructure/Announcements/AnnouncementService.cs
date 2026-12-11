@@ -699,9 +699,15 @@ internal sealed class AnnouncementService(
 
         Guid tenantId = announcements[0].TenantId;
 
+        // Members of this company, rather than accounts whose own column names it.
+        IQueryable<Guid> here = dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.TenantId == tenantId)
+            .Select(membership => membership.UserId);
+
         return await dbContext.Users
             .AsNoTracking()
-            .Where(user => user.TenantId == tenantId && ids.Contains(user.Id))
+            .Where(user => here.Contains(user.Id) && ids.Contains(user.Id))
             .ToDictionaryAsync(
                 user => user.Id,
                 user => (user.FirstName + " " + user.LastName).Trim(),

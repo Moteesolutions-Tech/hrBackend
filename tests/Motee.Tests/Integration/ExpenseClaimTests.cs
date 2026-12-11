@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
 using Motee.Domain.Authorization;
@@ -64,8 +65,31 @@ public class ExpenseClaimTests(PostgresFixture fixture)
         return provider;
     }
 
+
+    private async Task<Guid?> ExistingAccountAsync(Guid employeeId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.EmployeeId == employeeId)
+            .Select(membership => (Guid?)membership.UserId)
+            .FirstOrDefaultAsync();
+    }
+
     private async Task<Guid> GiveAccountAsync(Guid employeeId, string handle)
     {
+        // An employee has one login, which ux_tenant_memberships_employee enforces.
+        // Asking twice returns the first rather than making a second account — a test
+        // wanting to act as somebody who already has one was the only reason this was
+        // ever called twice.
+        Guid? already = await ExistingAccountAsync(employeeId);
+
+        if (already is Guid existing)
+        {
+            return existing;
+        }
+
         Guid userId = Guid.NewGuid();
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
@@ -73,13 +97,22 @@ public class ExpenseClaimTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
             FirstName = handle,
             LastName = "Okafor",
             Email = $"{handle}-login@acme.com",
             NormalizedEmail = $"{handle.ToUpperInvariant()}-LOGIN@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 

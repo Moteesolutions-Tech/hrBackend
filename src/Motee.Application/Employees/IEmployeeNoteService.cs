@@ -1,3 +1,4 @@
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 
 namespace Motee.Application.Employees;
@@ -19,28 +20,33 @@ public interface IEmployeeNoteService
     Task<IReadOnlyList<EmployeeNoteDto>> ForAsync(
         Guid employeeId,
         bool includePrivate,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<NoteResult> AddAsync(
         Guid employeeId,
         EmployeeNoteRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<NoteResult> UpdateAsync(
         Guid employeeId,
         Guid noteId,
         EmployeeNoteRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<NoteResult> PinAsync(
         Guid employeeId,
         Guid noteId,
         bool pinned,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<NoteOutcome> RemoveAsync(
         Guid employeeId,
         Guid noteId,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // The caller's own reminders that have come due. Theirs, because a

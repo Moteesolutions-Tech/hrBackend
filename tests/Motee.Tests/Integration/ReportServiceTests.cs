@@ -404,13 +404,22 @@ public class ReportServiceTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
-                EmployeeId = employeeId,
                 FirstName = handle,
                 LastName = "Adeyemi",
                 Email = $"{handle}@acme.com",
                 NormalizedEmail = $"{handle.ToUpperInvariant()}@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 
@@ -1532,13 +1541,22 @@ public class ReportServiceTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
-                EmployeeId = employeeId,
                 FirstName = handle,
                 LastName = "Adeyemi",
                 Email = $"{handle}-level@acme.com",
                 NormalizedEmail = $"{handle.ToUpperInvariant()}-LEVEL@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 
@@ -1884,12 +1902,21 @@ public class ReportServiceTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
                 FirstName = "Scoped",
                 LastName = "Hr",
                 Email = "scoped-hr@acme.com",
                 NormalizedEmail = "SCOPED-HR@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

@@ -11,11 +11,50 @@ internal sealed class SessionIssuer(
     IAccessTokenService accessTokens,
     IRefreshTokenService refreshTokens) : ISessionIssuer
 {
-    public async Task<IssuedSession?> IssueAsync(
+    public async Task<IssuedSession?> IssueForOnlyCompanyAsync(
         Guid userId,
         string? ipAddress,
         CancellationToken cancellationToken = default)
     {
+        List<Guid> companies = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.UserId == userId
+                && membership.Status == Domain.Tenants.MembershipStatus.Active)
+            .Select(membership => membership.TenantId)
+
+            // Two is enough to know it is ambiguous; there is no reason to read more.
+            .Take(2)
+            .ToListAsync(cancellationToken);
+
+        return companies.Count == 1
+            ? await IssueAsync(userId, companies[0], ipAddress, cancellationToken)
+            : null;
+    }
+
+    public async Task<IssuedSession?> IssueAsync(
+        Guid userId,
+        Guid tenantId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        // Who they are at this company, which is the thing that used to be read off the
+        // account. An address belonging to two companies has a different employee record
+        // and possibly a different answer to "are you the owner" at each, so a session
+        // cannot be minted without knowing which one it is for.
+        //
+        // A suspended membership mints nothing. Suspension is per company, so this is the
+        // one place that has to notice — the account and its other companies are fine.
+        var membership = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(row => row.UserId == userId && row.TenantId == tenantId)
+            .Select(row => new { row.EmployeeId, row.IsOwner, row.Status })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (membership is null || membership.Status != Domain.Tenants.MembershipStatus.Active)
+        {
+            return null;
+        }
+
         // User, role and the tenant's onboarding state in one round trip.
         SessionRow? row = await dbContext.Users
             .Where(user => user.Id == userId)
@@ -23,17 +62,23 @@ internal sealed class SessionIssuer(
             {
                 UserId = user.Id,
                 Email = user.Email!,
-                TenantId = user.TenantId,
-                EmployeeId = user.EmployeeId,
+                TenantId = tenantId,
+                EmployeeId = membership.EmployeeId,
                 IsPlatformStaff = user.IsPlatformStaff,
                 PlatformRole = user.PlatformRole,
-                IsOwner = user.IsOwner,
+                IsOwner = membership.IsOwner,
 
                 // The levels they hold, for display. Authorization resolves these
                 // again per request, so what is written here can never grant anything
                 // — it only labels the session.
+                // Pinned to this company explicitly. The tenant query filter cannot help
+                // here — no company is current while a session is being minted — and an
+                // address belonging to two employers would otherwise be labelled with
+                // the roles it holds at the other one.
                 Levels = dbContext.UserAccessLevels
-                    .Where(assignment => assignment.UserId == user.Id)
+                    .IgnoreQueryFilters()
+                    .Where(assignment => assignment.UserId == user.Id
+                        && assignment.TenantId == tenantId)
                     .Join(
                         dbContext.AccessLevels.Where(level =>
                             level.Status == Domain.Authorization.AccessLevelStatus.Active),
@@ -41,8 +86,10 @@ internal sealed class SessionIssuer(
                         level => level.Id,
                         (_, level) => level.Name)
                     .ToList(),
+                // Of the company being signed in to, not of whichever one the account
+                // row happens to name.
                 OnboardingCompletedAt = dbContext.Tenants
-                    .Where(tenant => tenant.Id == user.TenantId)
+                    .Where(tenant => tenant.Id == tenantId)
                     .Select(tenant => tenant.OnboardingCompletedAt)
                     .FirstOrDefault(),
             })
@@ -68,7 +115,7 @@ internal sealed class SessionIssuer(
         });
 
         IssuedRefreshToken refreshToken =
-            await refreshTokens.IssueAsync(row.UserId, ipAddress, cancellationToken);
+            await refreshTokens.IssueAsync(row.UserId, tenantId, ipAddress, cancellationToken);
 
         return new IssuedSession
         {

@@ -427,17 +427,30 @@ public class OnboardingServiceTests(PostgresFixture fixture)
             UpdatedAt = now,
         });
 
+        // Named rather than inline, so the membership below points at
+        // this same account.
+        Guid seededUserId = Guid.NewGuid();
+
         seed.Users.Add(new ApplicationUser
         {
-            Id = Guid.NewGuid(),
-            TenantId = tenantId,
-            EmployeeId = headId,
+            Id = seededUserId,
             FirstName = "Cara",
             LastName = "Nwosu",
             Email = "cara@acme.com",
             NormalizedEmail = "CARA@ACME.COM",
             EmailConfirmed = true,
             CreatedAt = now,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = seededUserId,
+            TenantId = tenantId,
+            EmployeeId = headId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
         });
 
         Department? department = await seed.Departments

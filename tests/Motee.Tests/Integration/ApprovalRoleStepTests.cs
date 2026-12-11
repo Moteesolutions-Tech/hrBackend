@@ -106,13 +106,24 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
         seed.Users.Add(new ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
             FirstName = first,
             LastName = "Okafor",
             Email = $"{first.ToLowerInvariant()}@acme.com",
             NormalizedEmail = $"{first.ToUpperInvariant()}@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties the account to the company. OwnerAsync below does the same for the owner;
+        // this is the other way a user gets created in this file.
+        seed.TenantMemberships.Add(new Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            IsOwner = false,
+            Status = Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 
@@ -345,9 +356,10 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
             seed.UserAccessLevels.RemoveRange(
                 seed.UserAccessLevels.Where(assignment => assignment.UserId == _secondHolderUserId));
 
-            soleHolderEmployeeId = await seed.Users
-                .Where(user => user.Id == _firstHolderUserId)
-                .Select(user => user.EmployeeId!.Value)
+            soleHolderEmployeeId = await seed.TenantMemberships
+                .Where(membership => membership.UserId == _firstHolderUserId
+                    && membership.TenantId == _tenantId)
+                .Select(membership => membership.EmployeeId!.Value)
                 .FirstAsync();
 
             await seed.SaveChangesAsync();
@@ -422,17 +434,28 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
         seed.Users.Add(new ApplicationUser
         {
             Id = ownerUserId,
-            TenantId = _tenantId,
-            IsOwner = true,
 
             // No employee record, and permanently so: ck_users_owner_is_not_an_employee
             // forbids one. The owner is an account, not a member of staff.
-            EmployeeId = null,
             FirstName = "Ngozi",
             LastName = "Balogun",
             Email = "owner@acme.com",
             NormalizedEmail = "OWNER@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // The membership is what makes them the owner *here*. The flag on the account
+        // used to be enough; it is not, because owning one company must not carry the
+        // bypass into another.
+        seed.TenantMemberships.Add(new Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = ownerUserId,
+            TenantId = _tenantId,
+            EmployeeId = null,
+            IsOwner = true,
+            Status = Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 

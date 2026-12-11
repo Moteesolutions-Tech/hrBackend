@@ -273,10 +273,15 @@ public sealed class ExpirySweepJob(
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-        List<Guid> owners = await dbContext.Users
+        // From the membership, so this keeps finding the owner once users.tenant_id and
+        // users.is_owner are gone — and so it finds the owner of *this* company rather
+        // than anybody whose account happens to be marked one.
+        List<Guid> owners = await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(user => user.TenantId == tenantId && user.IsOwner)
-            .Select(user => user.Id)
+            .Where(membership => membership.TenantId == tenantId
+                && membership.IsOwner
+                && membership.Status == Motee.Domain.Tenants.MembershipStatus.Active)
+            .Select(membership => membership.UserId)
             .ToListAsync(cancellationToken);
 
         return [.. holders.Concat(owners).Distinct()];

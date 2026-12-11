@@ -13,15 +13,25 @@ internal sealed class EmployeeInviteEmailTemplate : IEmailTemplate<EmployeeInvit
         string expires = $"{model.ExpiresAt:d MMMM yyyy}";
         bool credentialsOnly = model.Purpose == InvitationPurpose.Credentials;
 
-        string subject = credentialsOnly
-            ? "Set up your Motee password"
-            : "You have been invited to Motee";
+        // Three readers, not two. Somebody already on Motee is choosing nothing and
+        // being set up with nothing: they confirm with the password they have. Telling
+        // them to pick one would send them to the reset flow for no reason.
+        string subject = model.AccountExists
+            ? "You have been invited to join a company on Motee"
+            : credentialsOnly
+                ? "Set up your Motee password"
+                : "You have been invited to Motee";
 
-        string opening = credentialsOnly
-            ? "Your employer has set up your Motee account. Choose a password to sign in."
-            : "You have been invited to complete your onboarding.";
+        string opening = model.AccountExists
+            ? "You have been invited to join a company on Motee. "
+                + "Confirm with your existing Motee password to accept."
+            : credentialsOnly
+                ? "Your employer has set up your Motee account. Choose a password to sign in."
+                : "You have been invited to complete your onboarding.";
 
-        string label = credentialsOnly ? "Choose your password" : "Start onboarding";
+        string label = model.AccountExists
+            ? "Accept the invitation"
+            : credentialsOnly ? "Choose your password" : "Start onboarding";
 
         return new EmailContent
         {

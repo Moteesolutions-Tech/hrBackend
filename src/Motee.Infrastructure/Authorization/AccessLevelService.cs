@@ -187,7 +187,9 @@ internal sealed class AccessLevelService(
         // it does not make the check optional.
         bool userInThisTenant = await dbContext.Users.AnyAsync(
             user => user.Id == userId
-                && user.TenantId == currentTenant.TenantId
+                && dbContext.TenantMemberships.Any(membership =>
+                    membership.UserId == user.Id
+                    && membership.TenantId == currentTenant.TenantId)
                 && !user.IsPlatformStaff,
             cancellationToken);
 

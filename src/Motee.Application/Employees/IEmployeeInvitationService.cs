@@ -197,6 +197,15 @@ public sealed record InvitationPreview
 
     public string? CompanyName { get; init; }
 
+    // They are already on Motee, at another company. Orthogonal to Purpose, which says
+    // what the page shows: somebody invited through Send Invite still has a profile to
+    // complete here whether or not they hold an account elsewhere. This says only what
+    // the password field is for — proving the password they have, not choosing one.
+    //
+    // Computed on every read rather than stored on the invitation, because an account
+    // can be created in the fortnight a link lives and the answer would go stale.
+    public bool AccountExists { get; init; }
+
     public bool Valid => Outcome == InvitationOutcome.Valid;
 }
 
@@ -262,8 +271,18 @@ public enum AcceptInviteOutcome
     Revoked,
     WeakPassword,
 
-    // An account already exists for this address, so there is nothing to create.
+    // They already belong to this company, so there is nothing to accept. An account
+    // existing at some *other* company is not this: that one joins, and the purpose of
+    // the link says so.
     AccountExists,
+
+    // They are already on Motee and the password offered is not theirs. Reported apart
+    // from WeakPassword because the two ask for opposite things — one for a better
+    // password, this one for the password they already have.
+    //
+    // Nothing is disclosed by saying so. The link already told them an account exists,
+    // and the link only ever reached their own mailbox.
+    WrongPassword,
 }
 
 public sealed record AcceptInviteResult

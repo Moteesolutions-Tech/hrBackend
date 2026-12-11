@@ -615,9 +615,17 @@ internal sealed class ChecklistService(
             return [];
         }
 
+        // Narrowed to accounts that are members here. The tenant clause used to read the
+        // account's own column; membership is what says "belongs to this company" now, and
+        // it still stops a name from another company leaking into this list.
+        IQueryable<Guid> here = dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.TenantId == tenantId)
+            .Select(membership => membership.UserId);
+
         return await dbContext.Users
             .AsNoTracking()
-            .Where(user => userIds.Contains(user.Id) && user.TenantId == tenantId)
+            .Where(user => userIds.Contains(user.Id) && here.Contains(user.Id))
             .ToDictionaryAsync(
                 user => user.Id,
                 user => (user.FirstName + " " + user.LastName).Trim(),

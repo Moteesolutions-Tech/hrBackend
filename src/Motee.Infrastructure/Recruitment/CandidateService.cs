@@ -794,10 +794,13 @@ internal sealed class CandidateService(
             return null;
         }
 
-        return await dbContext.Users
+        // Who the caller is *at this company*, which is the membership's answer now:
+        // the same account has a different employee record at each.
+        return await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(user => user.Id == userId && user.TenantId == tenantId)
-            .Select(user => user.EmployeeId)
+            .Where(membership => membership.UserId == userId
+                && membership.TenantId == tenantId)
+            .Select(membership => membership.EmployeeId)
             .FirstOrDefaultAsync(cancellationToken);
     }
 
@@ -808,10 +811,17 @@ internal sealed class CandidateService(
             return null;
         }
 
-        return await dbContext.Users
+        // Only if they belong here. A name is harmless, but answering for a caller with
+        // no membership at this company would be answering about somebody else's staff.
+        return await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(user => user.Id == userId && user.TenantId == tenantId)
-            .Select(user => (user.FirstName + " " + user.LastName).Trim())
+            .Where(membership => membership.UserId == userId
+                && membership.TenantId == tenantId)
+            .Join(
+                dbContext.Users.AsNoTracking(),
+                membership => membership.UserId,
+                user => user.Id,
+                (_, user) => (user.FirstName + " " + user.LastName).Trim())
             .FirstOrDefaultAsync(cancellationToken);
     }
 

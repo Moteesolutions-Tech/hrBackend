@@ -517,7 +517,7 @@ public class SettingsServiceTests(PostgresFixture fixture)
         await ConfirmAsync();
 
         IssuedRefreshToken issued = await Resolve<IRefreshTokenService>(provider)
-            .IssueAsync(_ownerUserId, "127.0.0.1");
+            .IssueAsync(_ownerUserId, _tenantId, "127.0.0.1");
 
         Assert.Equal(_clock.GetUtcNow().AddMinutes(60), issued.ExpiresAt);
     }
@@ -533,7 +533,7 @@ public class SettingsServiceTests(PostgresFixture fixture)
         await ConfirmAsync();
 
         IssuedRefreshToken issued = await Resolve<IRefreshTokenService>(provider)
-            .IssueAsync(_ownerUserId, "127.0.0.1");
+            .IssueAsync(_ownerUserId, _tenantId, "127.0.0.1");
 
         _clock.Advance(TimeSpan.FromMinutes(61));
 
@@ -995,7 +995,7 @@ public class SettingsServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         IssuedRefreshToken issued = await Resolve<IRefreshTokenService>(provider)
-            .IssueAsync(_ownerUserId, "127.0.0.1");
+            .IssueAsync(_ownerUserId, _tenantId, "127.0.0.1");
 
         DeviceSessionDto device = (await Security(provider).SessionsAsync()).Single();
 
@@ -1015,7 +1015,7 @@ public class SettingsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await Resolve<IRefreshTokenService>(provider).IssueAsync(_ownerUserId, "127.0.0.1");
+        await Resolve<IRefreshTokenService>(provider).IssueAsync(_ownerUserId, _tenantId, "127.0.0.1");
 
         DeviceSessionDto device = (await Security(provider).SessionsAsync()).Single();
 
@@ -1035,7 +1035,7 @@ public class SettingsServiceTests(PostgresFixture fixture)
 
         Guid otherUserId = await AccountAsync("ada");
 
-        await Resolve<IRefreshTokenService>(provider).IssueAsync(otherUserId, "127.0.0.1");
+        await Resolve<IRefreshTokenService>(provider).IssueAsync(otherUserId, _tenantId, "127.0.0.1");
 
         await using MoteeDbContext context = fixture.CreateContext(_tenantId);
 
@@ -1052,7 +1052,7 @@ public class SettingsServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await Resolve<IRefreshTokenService>(provider).IssueAsync(_ownerUserId, "127.0.0.1");
+        await Resolve<IRefreshTokenService>(provider).IssueAsync(_ownerUserId, _tenantId, "127.0.0.1");
 
         _clock.Advance(TimeSpan.FromDays(15));
 
@@ -1291,7 +1291,6 @@ public class SettingsServiceTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
             FirstName = handle,
             LastName = "Okafor",
             Email = $"{handle}@acme.com",
@@ -1299,6 +1298,16 @@ public class SettingsServiceTests(PostgresFixture fixture)
             NormalizedEmail = $"{handle.ToUpperInvariant()}@ACME.COM",
             EmailConfirmed = true,
             CreatedAt = _clock.GetUtcNow(),
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
         });
 
         await seed.SaveChangesAsync();

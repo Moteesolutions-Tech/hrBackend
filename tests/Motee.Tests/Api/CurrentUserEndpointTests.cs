@@ -42,13 +42,23 @@ public class CurrentUserEndpointTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = tenantId,
                 FirstName = "Ada",
                 LastName = "Okafor",
                 Email = "ada@acme.com",
                 UserName = "ada@acme.com",
                 NormalizedEmail = "ADA@ACME.COM",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // The owner flag lives on the membership now, so the account alone cannot
+            // say it: owning one company must not carry the bypass into another.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = tenantId,
                 IsOwner = isOwner,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 
@@ -92,7 +102,18 @@ public class CurrentUserEndpointTests(PostgresFixture fixture)
             await context.SaveChangesAsync();
         }
 
-        return (userId, new ApiFactory(fixture.ConnectionString!) { ActingAs = userId });
+        // ActingTenant matters now. Permissions are resolved per company, so a caller
+        // with no tenant claim holds nothing anywhere — which is correct, and which a
+        // real token never is: TokenClaimsBuilder always writes one. Leaving it unset
+        // simulated a caller that cannot exist, and the tests passed only because the
+        // permission read used to ignore the company entirely.
+        return (
+            userId,
+            new ApiFactory(fixture.ConnectionString!)
+            {
+                ActingAs = userId,
+                ActingTenant = tenantId,
+            });
     }
 
     private static async Task<JsonElement> MeAsync(ApiFactory api)

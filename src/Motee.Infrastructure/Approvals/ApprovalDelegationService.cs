@@ -69,7 +69,8 @@ internal sealed class ApprovalDelegationService(
             .Select(employee => new
             {
                 employee.Status,
-                HasAccount = dbContext.Users.Any(user => user.EmployeeId == employee.Id),
+                HasAccount = dbContext.TenantMemberships.Any(
+                    membership => membership.EmployeeId == employee.Id),
             })
             .FirstOrDefaultAsync(cancellationToken);
 

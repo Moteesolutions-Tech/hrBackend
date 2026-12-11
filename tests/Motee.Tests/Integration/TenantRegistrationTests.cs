@@ -44,8 +44,13 @@ public class TenantRegistrationTests(PostgresFixture fixture)
         Assert.NotNull(tenant);
         Assert.NotNull(user);
         Assert.Equal("acme-corporation", tenant.Slug);
-        Assert.Equal(tenant.Id, user.TenantId);
         Assert.False(user.IsPlatformStaff);
+
+        // Where the account belongs is the membership's to say, not the account's.
+        Assert.Equal(
+            tenant.Id,
+            (await context.TenantMemberships.SingleAsync(
+                membership => membership.UserId == user.Id)).TenantId);
     }
 
     [SkippableFact]

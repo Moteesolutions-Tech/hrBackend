@@ -19,12 +19,7 @@ internal sealed class ApplicationUserConfiguration : IEntityTypeConfiguration<Ap
         builder.Property(user => user.MiddleName).HasMaxLength(100);
         builder.Property(user => user.LastName).HasMaxLength(100).IsRequired();
 
-        builder.HasOne<Tenant>()
-            .WithMany()
-            .HasForeignKey(user => user.TenantId)
-            .OnDelete(DeleteBehavior.Restrict);
-
-        // One address belongs to one company. Identity leaves its email index
+        // One address, one account. Identity leaves its email index
         // non-unique and relies on a validator; the constraint is enforced in the
         // database here so a race between two sign-ups cannot slip past it.
         builder.HasIndex(user => user.NormalizedEmail)
@@ -37,8 +32,5 @@ internal sealed class ApplicationUserConfiguration : IEntityTypeConfiguration<Ap
         // entity, since UserName lives on IdentityUser itself.
         builder.Ignore(user => user.UserName);
         builder.Ignore(user => user.NormalizedUserName);
-
-        builder.HasIndex(user => user.TenantId)
-            .HasDatabaseName("ix_users_tenant");
     }
 }

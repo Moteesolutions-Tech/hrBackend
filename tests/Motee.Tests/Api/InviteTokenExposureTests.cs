@@ -43,13 +43,25 @@ public class InviteTokenExposureTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = tenantId,
                 FirstName = "Ada",
                 LastName = "Okafor",
                 Email = "ada@acme.com",
                 UserName = "ada@acme.com",
                 NormalizedEmail = "ADA@ACME.COM",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // The membership is what makes the bypass apply here. The flag on the
+            // account is no longer enough, because owning one company must not carry
+            // the bypass into another — without this the caller holds nothing and the
+            // endpoint answers 403, which is not what this test is measuring.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = tenantId,
                 IsOwner = true,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

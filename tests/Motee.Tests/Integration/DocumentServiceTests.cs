@@ -84,13 +84,22 @@ public class DocumentServiceTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
             FirstName = handle,
             LastName = "Okafor",
             Email = $"{handle}-login@acme.com",
             NormalizedEmail = $"{handle.ToUpperInvariant()}-LOGIN@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 
@@ -1063,10 +1072,14 @@ public class DocumentServiceTests(PostgresFixture fixture)
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
-            ApplicationUser owner = await seed.Users.FirstAsync(
-                user => user.TenantId == _tenantId && user.EmployeeId == null);
-
-            ownerUserId = owner.Id;
+            // The account that belongs here and answers to no employee record: the
+            // owner. Asked of the membership, which is where both halves of that
+            // sentence live now.
+            ownerUserId = await seed.TenantMemberships
+                .Where(membership => membership.TenantId == _tenantId
+                    && membership.EmployeeId == null)
+                .Select(membership => membership.UserId)
+                .FirstAsync();
         }
 
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =

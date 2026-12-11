@@ -8,6 +8,7 @@ namespace Motee.Infrastructure.Approvals;
 
 internal sealed class ApproverResolution(
     MoteeDbContext dbContext,
+    Application.Tenancy.ICurrentTenant currentTenant,
     TimeProvider timeProvider) : IApproverResolution
 {
     public async Task<ResolvedApprover> ResolveAsync(
@@ -65,8 +66,18 @@ internal sealed class ApproverResolution(
         !await EligibleHolders(roleId).AnyAsync(cancellationToken)
             && await Owners().AnyAsync(owner => owner == userId, cancellationToken);
 
+    // The owner of *this* company.
+    //
+    // Read from the membership, and filtered by the current company explicitly, because
+    // memberships sit outside the tenant query filter. The account-level flag this used
+    // to read was every owner on the platform: a step here with no holder would have
+    // fallen to somebody who owns an unrelated company and merely happens to work here.
     private IQueryable<Guid> Owners() =>
-        dbContext.Users.Where(user => user.IsOwner).Select(user => user.Id);
+        dbContext.TenantMemberships
+            .Where(membership => membership.TenantId == currentTenant.TenantId
+                && membership.IsOwner
+                && membership.Status == Domain.Tenants.MembershipStatus.Active)
+            .Select(membership => membership.UserId);
 
     private async Task<ResolvedApprover> RoleAsync(
         Guid? roleId,
@@ -112,9 +123,10 @@ internal sealed class ApproverResolution(
         // queue they were the only holder, and there is genuinely no second pair of eyes.
         if (subjectEmployeeId is Guid subject)
         {
-            Guid? theirUserId = await dbContext.Users
-                .Where(user => user.EmployeeId == subject)
-                .Select(user => (Guid?)user.Id)
+            Guid? theirUserId = await dbContext.TenantMemberships
+                .AsNoTracking()
+                .Where(membership => membership.EmployeeId == subject)
+                .Select(membership => (Guid?)membership.UserId)
                 .FirstOrDefaultAsync(cancellationToken);
 
             if (theirUserId is Guid self && holders.All(holder => holder == self))
@@ -280,9 +292,9 @@ internal sealed class ApproverResolution(
 
                 // The account that can actually act. Somebody in the org chart without
                 // a login cannot approve anything.
-                UserId = dbContext.Users
-                    .Where(user => user.EmployeeId == employee.Id)
-                    .Select(user => (Guid?)user.Id)
+                UserId = dbContext.TenantMemberships
+                    .Where(membership => membership.EmployeeId == employee.Id)
+                    .Select(membership => (Guid?)membership.UserId)
                     .FirstOrDefault(),
             })
             .FirstOrDefaultAsync(cancellationToken);

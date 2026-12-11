@@ -59,6 +59,11 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 {
     public DbSet<Tenant> Tenants => Set<Tenant>();
 
+    // Which accounts belong to which companies. Outside the tenant query filter on
+    // purpose — see TenantMembership — because the chooser reads it before a company
+    // has been chosen.
+    public DbSet<TenantMembership> TenantMemberships => Set<TenantMembership>();
+
     public DbSet<OtpChallengeRecord> OtpChallenges => Set<OtpChallengeRecord>();
 
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
