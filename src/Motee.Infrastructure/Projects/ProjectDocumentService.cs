@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Common;
 using Motee.Application.Files;
 using Motee.Application.Projects;
+using Motee.Domain.Authorization;
 using Motee.Domain.Files;
 using Motee.Domain.Projects;
 using Motee.Infrastructure.Persistence;
@@ -114,7 +115,9 @@ internal sealed class ProjectDocumentService(
 
         return document is null
             ? null
-            : await files.OpenAsync(document.StoredFileId, cancellationToken);
+            // Already narrowed: the project this document hangs off was resolved
+            // through the caller's reach before we got here.
+            : await files.OpenAsync(document.StoredFileId, Viewer.Everything, cancellationToken);
     }
 
     public async Task<ProjectDocumentResult> DeleteAsync(

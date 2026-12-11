@@ -12,9 +12,7 @@ public interface IFileStorage
 
     Task<Stream?> OpenReadAsync(string key, CancellationToken cancellationToken = default);
 
-    // A time-limited link the recipient can open directly, without the API in the
-    // path. Unauthenticated by nature: whoever holds the URL can fetch the object
-    // until it expires, so the window is kept short.
+
     Task<string> GetDownloadUrlAsync(
         string key,
         TimeSpan validFor,

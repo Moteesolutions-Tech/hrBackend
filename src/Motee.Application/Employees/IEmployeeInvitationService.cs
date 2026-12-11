@@ -1,6 +1,8 @@
 using Motee.Application.Auth;
+using Motee.Application.Onboarding;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
+using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
 
 namespace Motee.Application.Employees;
@@ -43,7 +45,20 @@ public interface IEmployeeInvitationService
     // is what lets the file be stored against the right company at all.
     Task<JoinPhotoResult> UploadPhotoAsync(
         string token,
-        JoinPhotoUpload upload,
+        JoinFileUpload upload,
+        CancellationToken cancellationToken = default);
+
+    // A document for their pack, with the link as the only credential.
+    //
+    // Takes the file itself rather than an id, which is the whole point. The id form of
+    // this — attach a file that POST /files already stored — cannot be reached by a
+    // joiner: that endpoint requires a session they do not have until they accept, and
+    // once they accept this token is spent. So a route needing both was a route nobody
+    // could use, and the flow only worked from a browser signed in as somebody else.
+    Task<JoinDocumentResult> UploadDocumentAsync(
+        string token,
+        JoinerDocumentKind kind,
+        JoinFileUpload upload,
         CancellationToken cancellationToken = default);
 
     Task<AcceptInviteResult> AcceptAsync(
@@ -236,7 +251,7 @@ public sealed record JoinerScope
     public bool Usable => Outcome == InvitationOutcome.Valid && OnboardingRecordId is not null;
 }
 
-public sealed record JoinPhotoUpload
+public sealed record JoinFileUpload
 {
     public required string FileName { get; init; }
 
@@ -260,6 +275,30 @@ public sealed record JoinPhotoResult
     public bool Succeeded => Outcome == InvitationOutcome.Valid && Rejection is null;
 
     public static JoinPhotoResult Failed(InvitationOutcome outcome) => new() { Outcome = outcome };
+}
+
+// Three ways to fail, kept apart because they are three different things to tell somebody:
+// the link is no good, the file is no good, or the pack will not take it yet.
+public sealed record JoinDocumentResult
+{
+    public required InvitationOutcome Outcome { get; init; }
+
+    public JoinerPackOutcome Pack { get; init; } = JoinerPackOutcome.Succeeded;
+
+    public FileRejection? Rejection { get; init; }
+
+    public Guid? FileId { get; init; }
+
+    public bool Succeeded =>
+        Outcome == InvitationOutcome.Valid
+        && Rejection is null
+        && Pack == JoinerPackOutcome.Succeeded;
+
+    public static JoinDocumentResult Failed(InvitationOutcome outcome) =>
+        new() { Outcome = outcome };
+
+    public static JoinDocumentResult Refused(JoinerPackOutcome pack) =>
+        new() { Outcome = InvitationOutcome.Valid, Pack = pack };
 }
 
 public enum AcceptInviteOutcome

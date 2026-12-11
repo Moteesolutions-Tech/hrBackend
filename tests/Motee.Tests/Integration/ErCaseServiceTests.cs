@@ -7,6 +7,7 @@ using Motee.Application.Employees;
 using Motee.Application.Files;
 using Motee.Application.Organisation;
 using Motee.Application.Relations;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Organisation;
@@ -691,7 +692,7 @@ public class ErCaseServiceTests(PostgresFixture fixture)
         Assert.Empty(removed.Case!.Evidence);
         Assert.Equal(0, removed.Case.Case.EvidenceCount);
 
-        Assert.Null(await Resolve<IFileUploadService>(provider).GetAsync(storedFileId));
+        Assert.Null(await Resolve<IFileUploadService>(provider).GetAsync(storedFileId, Viewer.Everything));
     }
 
     // ── the history ─────────────────────────────────────────────────────────

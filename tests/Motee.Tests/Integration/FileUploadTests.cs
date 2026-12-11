@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Files;
+using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Files;
 using Motee.Domain.Tenants;
@@ -71,7 +72,7 @@ public class FileUploadTests(PostgresFixture fixture)
         Assert.Equal("logo.png", result.File!.FileName);
         Assert.Equal(Png.Length, result.File.SizeBytes);
 
-        FileContent? content = await Files(owned).OpenAsync(result.File.Id);
+        FileContent? content = await Files(owned).OpenAsync(result.File.Id, Viewer.Everything);
 
         using MemoryStream buffer = new();
         await content!.Content.CopyToAsync(buffer);
@@ -173,7 +174,7 @@ public class FileUploadTests(PostgresFixture fixture)
         Guid id = (await Files(owned).UploadAsync(Upload(Png))).File!.Id;
 
         Assert.True(await Files(owned).DeleteAsync(id));
-        Assert.Null(await Files(owned).GetAsync(id));
+        Assert.Null(await Files(owned).GetAsync(id, Viewer.Everything));
         Assert.Empty(owned.GetRequiredService<PostgresFixture.InMemoryFileStorage>().Keys);
     }
 
@@ -203,8 +204,8 @@ public class FileUploadTests(PostgresFixture fixture)
 
         owned.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = otherTenantId;
 
-        Assert.Null(await Files(owned).GetAsync(id));
-        Assert.Null(await Files(owned).OpenAsync(id));
+        Assert.Null(await Files(owned).GetAsync(id, Viewer.Everything));
+        Assert.Null(await Files(owned).OpenAsync(id, Viewer.Everything));
         Assert.False(await Files(owned).DeleteAsync(id));
     }
 

@@ -12,6 +12,7 @@ using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Identity;
+using Motee.Domain.Onboarding;
 using Motee.Infrastructure.Common;
 using Motee.Infrastructure.Identity;
 using Motee.Domain.Tenants;
@@ -23,6 +24,7 @@ internal sealed class EmployeeInvitationService(
     MoteeDbContext dbContext,
     IEmployeeService employees,
     Application.Onboarding.IOnboardingService onboarding,
+    Application.Onboarding.IJoinerPackService pack,
     UserManager<ApplicationUser> userManager,
     ISessionIssuer sessionIssuer,
     IEmailDispatcher emailDispatcher,
@@ -431,32 +433,46 @@ internal sealed class EmployeeInvitationService(
             };
     }
 
-    public async Task<JoinPhotoResult> UploadPhotoAsync(
+    // Whoever the link belongs to, or why it cannot be used. Everything a joiner does
+    // before they have an account resolves through here: the token is the only credential
+    // they hold, and the employee it names is what says which company the work belongs to.
+    private async Task<(InvitationOutcome Outcome, Employee? Employee)> JoinerAsync(
         string token,
-        JoinPhotoUpload upload,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
         EmployeeInvitation? invitation = await FindAsync(token, cancellationToken);
 
         if (invitation is null)
         {
-            return JoinPhotoResult.Failed(InvitationOutcome.Revoked);
+            return (InvitationOutcome.Revoked, null);
         }
 
         InvitationOutcome outcome = InvitationPolicy.Evaluate(invitation, timeProvider.GetUtcNow());
 
         if (outcome != InvitationOutcome.Valid)
         {
-            return JoinPhotoResult.Failed(outcome);
+            return (outcome, null);
         }
 
         Employee? employee = await dbContext.Employees
             .IgnoreQueryFilters()
             .FirstOrDefaultAsync(candidate => candidate.Id == invitation.EmployeeId, cancellationToken);
 
+        return employee is null
+            ? (InvitationOutcome.Revoked, null)
+            : (InvitationOutcome.Valid, employee);
+    }
+
+    public async Task<JoinPhotoResult> UploadPhotoAsync(
+        string token,
+        JoinFileUpload upload,
+        CancellationToken cancellationToken = default)
+    {
+        (InvitationOutcome outcome, Employee? employee) = await JoinerAsync(token, cancellationToken);
+
         if (employee is null)
         {
-            return JoinPhotoResult.Failed(InvitationOutcome.Revoked);
+            return JoinPhotoResult.Failed(outcome);
         }
 
         // The token identifies the company. Without this the upload has no tenant and
@@ -498,6 +514,82 @@ internal sealed class EmployeeInvitationService(
             Outcome = InvitationOutcome.Valid,
             FileId = stored.File.Id,
         };
+    }
+
+    public async Task<JoinDocumentResult> UploadDocumentAsync(
+        string token,
+        JoinerDocumentKind kind,
+        JoinFileUpload upload,
+        CancellationToken cancellationToken = default)
+    {
+        (InvitationOutcome outcome, Employee? employee) = await JoinerAsync(token, cancellationToken);
+
+        if (employee is null)
+        {
+            return JoinDocumentResult.Failed(outcome);
+        }
+
+        using IDisposable tenant = AmbientTenant.Use(employee.TenantId);
+
+        Guid? recordId = await dbContext.OnboardingRecords
+            .IgnoreQueryFilters()
+            .Where(record => record.EmployeeId == employee.Id
+                && record.TenantId == employee.TenantId)
+            .Select(record => (Guid?)record.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (recordId is null)
+        {
+            return JoinDocumentResult.Refused(Application.Onboarding.JoinerPackOutcome.NotFound);
+        }
+
+        // Asked before the file is stored rather than after. A slot this country does not
+        // use, or a privacy notice nobody has accepted, should leave nothing behind in the
+        // bucket for a request that was never going to be allowed.
+        Application.Onboarding.JoinerPackOutcome admissible =
+            await pack.CanAcceptAsync(recordId.Value, kind, cancellationToken);
+
+        if (admissible != Application.Onboarding.JoinerPackOutcome.Succeeded)
+        {
+            return JoinDocumentResult.Refused(admissible);
+        }
+
+        FileUploadResult stored = await files.UploadAsync(
+            new FileUpload
+            {
+                // FilePolicy decides size and type, the same as for a file an employee
+                // uploads once they are in — 20MB, documents and images.
+                Purpose = FilePurpose.EmployeeDocument,
+                OwnerId = employee.Id,
+                FileName = upload.FileName,
+                ContentType = upload.ContentType,
+                Content = upload.Content,
+                SizeBytes = upload.SizeBytes,
+            },
+            cancellationToken);
+
+        if (!stored.Succeeded)
+        {
+            return new JoinDocumentResult
+            {
+                Outcome = InvitationOutcome.Valid,
+                Rejection = stored.Rejection,
+            };
+        }
+
+        Application.Onboarding.JoinerPackResult attached = await pack.AttachDocumentAsync(
+            recordId.Value,
+            kind,
+            stored.File!.Id,
+            cancellationToken);
+
+        return attached.Succeeded
+            ? new JoinDocumentResult
+            {
+                Outcome = InvitationOutcome.Valid,
+                FileId = stored.File.Id,
+            }
+            : JoinDocumentResult.Refused(attached.Outcome);
     }
 
     public async Task<AcceptInviteResult> AcceptAsync(

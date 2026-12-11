@@ -68,32 +68,46 @@ internal sealed class JoinerPackService(
         return JoinerPackResult.Ok(await DescribeAsync(record, cancellationToken));
     }
 
-    public async Task<JoinerPackResult> AttachDocumentAsync(
+    public async Task<JoinerPackOutcome> CanAcceptAsync(
         Guid onboardingRecordId,
         JoinerDocumentKind kind,
-        Guid fileId,
         CancellationToken cancellationToken = default)
     {
         OnboardingRecord? record = await FindAsync(onboardingRecordId, cancellationToken);
 
         if (record is null)
         {
-            return JoinerPackResult.Failed(JoinerPackOutcome.NotFound);
+            return JoinerPackOutcome.NotFound;
         }
 
         if (record.PrivacyConsent is null)
         {
-            return JoinerPackResult.Failed(JoinerPackOutcome.ConsentMissing);
+            return JoinerPackOutcome.ConsentMissing;
         }
 
         CountryCode country = await CountryAsync(cancellationToken);
 
         // A slot offered to one country must not be accepted from the other. Without this
         // a UK joiner could file a guarantor ID nobody will ever look at.
-        if (!JoinerDocumentCatalogue.Accepts(country, kind))
+        return JoinerDocumentCatalogue.Accepts(country, kind)
+            ? JoinerPackOutcome.Succeeded
+            : JoinerPackOutcome.NotApplicable;
+    }
+
+    public async Task<JoinerPackResult> AttachDocumentAsync(
+        Guid onboardingRecordId,
+        JoinerDocumentKind kind,
+        Guid fileId,
+        CancellationToken cancellationToken = default)
+    {
+        JoinerPackOutcome admissible = await CanAcceptAsync(onboardingRecordId, kind, cancellationToken);
+
+        if (admissible != JoinerPackOutcome.Succeeded)
         {
-            return JoinerPackResult.Failed(JoinerPackOutcome.NotApplicable);
+            return JoinerPackResult.Failed(admissible);
         }
+
+        OnboardingRecord record = (await FindAsync(onboardingRecordId, cancellationToken))!;
 
         bool usable = await dbContext.StoredFiles.AnyAsync(
             file => file.Id == fileId && file.Purpose == FilePurpose.EmployeeDocument,
@@ -156,27 +170,57 @@ internal sealed class JoinerPackService(
         return JoinerPackOutcome.Succeeded;
     }
 
+    public async Task<IReadOnlyList<JoinerDocumentDto>> DocumentsForEmployeeAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        Guid recordId = await NewestRecordAsync(employeeId, cancellationToken);
+
+        return recordId == Guid.Empty
+            ? []
+            : await DocumentsAsync(recordId, cancellationToken);
+    }
+
     public async Task<IReadOnlyList<GuarantorDto>> GuarantorsForEmployeeAsync(
         Guid employeeId,
         CancellationToken cancellationToken = default)
     {
-        // Through the onboarding record, because that is what a guarantor hangs off.
-        // The newest record, so somebody rehired does not get the guarantors they
-        // named the first time round shown against the current engagement.
-        Guid recordId = await dbContext.OnboardingRecords
+        Guid recordId = await NewestRecordAsync(employeeId, cancellationToken);
+
+        return recordId == Guid.Empty
+            ? []
+            : await GuarantorsAsync(recordId, cancellationToken);
+    }
+
+    // Through the onboarding record, because that is what the pack hangs off. The newest
+    // one, so somebody rehired does not get the guarantors they named the first time
+    // round, or the passport they filed then, shown against the current engagement.
+    private Task<Guid> NewestRecordAsync(Guid employeeId, CancellationToken cancellationToken) =>
+        dbContext.OnboardingRecords
             .AsNoTracking()
             .Where(record => record.EmployeeId == employeeId)
             .OrderByDescending(record => record.CreatedAt)
             .Select(record => record.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (recordId == Guid.Empty)
-        {
-            return [];
-        }
-
-        return await GuarantorsAsync(recordId, cancellationToken);
-    }
+    private Task<List<JoinerDocumentDto>> DocumentsAsync(
+        Guid recordId,
+        CancellationToken cancellationToken) =>
+        dbContext.JoinerDocuments
+            .AsNoTracking()
+            .Where(document => document.OnboardingRecordId == recordId)
+            .OrderBy(document => document.Kind)
+            .Select(document => new JoinerDocumentDto
+            {
+                Kind = document.Kind,
+                FileId = document.FileId,
+                FileName = dbContext.StoredFiles
+                    .Where(file => file.Id == document.FileId)
+                    .Select(file => file.FileName)
+                    .FirstOrDefault() ?? "Unknown",
+                UploadedAt = document.UploadedAt,
+            })
+            .ToListAsync(cancellationToken);
 
     private async Task<List<GuarantorDto>> GuarantorsAsync(
         Guid onboardingRecordId,
@@ -462,21 +506,7 @@ internal sealed class JoinerPackService(
         OnboardingRecord record,
         CancellationToken cancellationToken)
     {
-        List<JoinerDocumentDto> documents = await dbContext.JoinerDocuments
-            .AsNoTracking()
-            .Where(document => document.OnboardingRecordId == record.Id)
-            .OrderBy(document => document.Kind)
-            .Select(document => new JoinerDocumentDto
-            {
-                Kind = document.Kind,
-                FileId = document.FileId,
-                FileName = dbContext.StoredFiles
-                    .Where(file => file.Id == document.FileId)
-                    .Select(file => file.FileName)
-                    .FirstOrDefault() ?? "Unknown",
-                UploadedAt = document.UploadedAt,
-            })
-            .ToListAsync(cancellationToken);
+        List<JoinerDocumentDto> documents = await DocumentsAsync(record.Id, cancellationToken);
 
         List<GuarantorDto> guarantors = await GuarantorsAsync(record.Id, cancellationToken);
 

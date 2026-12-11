@@ -240,6 +240,33 @@ public class EmployeesController(
         return Ok(await joinerPacks.GuarantorsForEmployeeAsync(id, cancellationToken));
     }
 
+    // What they filed during onboarding: passport, proof of address, guarantor IDs.
+    //
+    // Same reach check as the guarantors above, and for a stronger reason — these are
+    // identity documents, and the permission attribute alone would let any member of
+    // staff read a colleague's passport by putting their id in the URL.
+    //
+    // Each document carries its file id and no link. The file is fetched through
+    // GET /files/{id}/download, which re-checks permission per request rather than
+    // handing out a presigned URL that is unauthenticated for its whole lifetime.
+    [HttpGet("{id:guid}/joiner-documents")]
+    [ProducesResponseType<IReadOnlyList<JoinerDocumentDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> JoinerDocuments(Guid id, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<EmployeeListItemDto> reachable = await employees.ExportAsync(
+            new EmployeeQuery { Scope = GrantedScope(), ViewerEmployeeId = ViewerEmployeeId() },
+            cancellationToken);
+
+        if (!reachable.Any(employee => employee.Id == id))
+        {
+            return Failure<IReadOnlyList<JoinerDocumentDto>>(
+                MoteeStatusCodes.NotFound, "Employee not found.");
+        }
+
+        return Ok(await joinerPacks.DocumentsForEmployeeAsync(id, cancellationToken));
+    }
+
     // The log of what this person has asked to have corrected, and what was decided.
     //
     // Narrowed through the same reach as the profile, and for the same reason the
