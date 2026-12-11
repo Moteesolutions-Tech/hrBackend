@@ -307,23 +307,38 @@ internal sealed class EmployeeService(
     {
         string email = employee.Email;
 
-        // Users are not tenant-filtered — login has to find one before any tenant is
-        // known — so the tenant is matched explicitly. An address that happens to
-        // belong to a user at another company must not link.
-        ApplicationUser? user = await dbContext.Users
+        // Matched through the membership, not the account.
+        //
+        // The question is "is there an account that already belongs to this company and
+        // is not yet anybody's employee record", and the membership is the only thing
+        // that can answer it now. Asking the account instead — users.tenant_id, as this
+        // did — asks which company the address *registered* with, which is a different
+        // question with a coincidentally similar answer while nobody worked at two.
+        //
+        // The distinction is the whole safeguard here. An address on Motee at another
+        // company must not be linked by typing it into this company's employee form:
+        // that would attach somebody else's account, with access to this company's
+        // data, without their ever agreeing. They join through the invitation, which
+        // reaches their mailbox and asks for their password.
+        //
+        // Owners are excluded by the is_owner clause for the reason above: an owner
+        // runs the company rather than working there, and the database refuses the
+        // pairing anyway.
+        TenantMembership? membership = await dbContext.TenantMemberships
             .FirstOrDefaultAsync(
                 candidate => candidate.TenantId == employee.TenantId
                     && candidate.EmployeeId == null
                     && !candidate.IsOwner
-                    && candidate.NormalizedEmail == email.ToUpperInvariant(),
+                    && dbContext.Users.Any(user => user.Id == candidate.UserId
+                        && user.NormalizedEmail == email.ToUpperInvariant()),
                 cancellationToken);
 
-        if (user is null)
+        if (membership is null)
         {
             return;
         }
 
-        user.EmployeeId = employee.Id;
+        membership.EmployeeId = employee.Id;
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 

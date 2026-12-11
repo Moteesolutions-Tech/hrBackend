@@ -811,13 +811,22 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
             FirstName = char.ToUpperInvariant(handle[0]) + handle[1..],
             LastName = "Okafor",
             Email = $"{handle}-login@acme.com",
             NormalizedEmail = $"{handle.ToUpperInvariant()}-LOGIN@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 
@@ -839,10 +848,10 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
     {
         await using MoteeDbContext read = fixture.CreateContext(_tenantId);
 
-        return await read.Users
-            .IgnoreQueryFilters()
-            .Where(user => user.EmployeeId == employeeId && user.TenantId == _tenantId)
-            .Select(user => user.Id)
+        return await read.TenantMemberships
+            .Where(membership => membership.EmployeeId == employeeId
+                && membership.TenantId == _tenantId)
+            .Select(membership => membership.UserId)
             .FirstAsync();
     }
 

@@ -255,10 +255,19 @@ internal sealed class SettingsService(
         // disagrees with the user list the moment somebody is deactivated.
         // Platform staff are excluded: they are Motee's people, not the
         // company's, and the tenant filter does not apply to users.
-        int seats = await dbContext.Users
-            .CountAsync(
-                user => user.TenantId == tenant.Id && !user.IsPlatformStaff,
-                cancellationToken);
+        // Counted from memberships, which is what "a seat at this company" means now
+        // that one account can hold several. Counting users by their own tenant column
+        // would miss anybody registered elsewhere and employed here — and undercount
+        // the bill.
+        int seats = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.TenantId == tenant.Id)
+            .Join(
+                dbContext.Users.AsNoTracking().Where(user => !user.IsPlatformStaff),
+                membership => membership.UserId,
+                user => user.Id,
+                (membership, _) => membership.Id)
+            .CountAsync(cancellationToken);
 
         return new SubscriptionView
         {

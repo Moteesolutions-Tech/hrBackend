@@ -128,9 +128,9 @@ public class OnboardingGapsTests(PostgresFixture fixture)
         Assert.True(created.Succeeded, created.Outcome.ToString());
 
         await using MoteeDbContext context = fixture.CreateContext(tenantId);
-        ApplicationUser user = await context.Users.SingleAsync(candidate => candidate.Id == userId);
 
-        Assert.Null(user.EmployeeId);
+        Assert.Null((await context.TenantMemberships
+            .SingleAsync(candidate => candidate.UserId == userId)).EmployeeId);
     }
 
     // The owner reaches everything through the bypass, so Self scope is moot for them —
@@ -165,7 +165,8 @@ public class OnboardingGapsTests(PostgresFixture fixture)
 
         await using MoteeDbContext context = fixture.CreateContext(tenantId);
 
-        Assert.Null((await context.Users.SingleAsync(candidate => candidate.Id == userId)).EmployeeId);
+        Assert.Null((await context.TenantMemberships
+            .SingleAsync(candidate => candidate.UserId == userId)).EmployeeId);
     }
 
 
@@ -184,12 +185,21 @@ public class OnboardingGapsTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = tenantId,
                 FirstName = "Bola",
                 LastName = "Okafor",
                 Email = "bola@acme.com",
                 NormalizedEmail = "BOLA@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = tenantId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 
@@ -201,9 +211,12 @@ public class OnboardingGapsTests(PostgresFixture fixture)
 
         await using MoteeDbContext context = fixture.CreateContext(tenantId);
 
+        // The link lands on the membership, not the account: which employee record an
+        // account answers to is a per-company fact now.
         Assert.Equal(
             created.Employee!.Id,
-            (await context.Users.SingleAsync(candidate => candidate.Id == userId)).EmployeeId);
+            (await context.TenantMemberships
+                .SingleAsync(candidate => candidate.UserId == userId)).EmployeeId);
     }
 
     // Day one, the whole way through: the owner invites the first person, that person

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
 using Motee.Application.Employees;
@@ -65,6 +66,27 @@ public class PerformanceFeedbackTests(PostgresFixture fixture)
     // being exercised.
     private async Task ActAsAsync(ServiceProvider provider, Guid employeeId, string handle)
     {
+        // An employee has one login, which ux_tenant_memberships_employee enforces. So
+        // acting as somebody twice reuses their account rather than making a second —
+        // the tests that switch back and forth between two people were the only reason
+        // this was ever called twice for the same employee.
+        await using (MoteeDbContext read = fixture.CreateContext(_tenantId))
+        {
+            Guid? already = await read.TenantMemberships
+                .AsNoTracking()
+                .Where(membership => membership.EmployeeId == employeeId)
+                .Select(membership => (Guid?)membership.UserId)
+                .FirstOrDefaultAsync();
+
+            if (already is Guid existing)
+            {
+                provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+                    existing.ToString();
+
+                return;
+            }
+        }
+
         Guid userId = Guid.NewGuid();
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
@@ -72,13 +94,22 @@ public class PerformanceFeedbackTests(PostgresFixture fixture)
             seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
-                EmployeeId = employeeId,
                 FirstName = handle,
                 LastName = "Okafor",
                 Email = $"{handle}-login@acme.com",
                 NormalizedEmail = $"{handle.ToUpperInvariant()}-LOGIN@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

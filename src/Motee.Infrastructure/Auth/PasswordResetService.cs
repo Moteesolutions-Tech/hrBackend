@@ -119,18 +119,21 @@ internal sealed class PasswordResetService(
     // password hashes that no rule reads is a liability with no purpose.
     private async Task RememberAsync(ApplicationUser user, CancellationToken cancellationToken)
     {
-        PasswordPolicy policy = PasswordPolicy.Default;
+        // How much history to keep is the strictest any of this account's companies
+        // asks for, matching how the requirement itself is resolved: one password, so
+        // the company wanting five remembered gets five even if the other wants none.
+        List<Domain.Tenants.TenantSettings> everyCompany = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.UserId == user.Id)
+            .Join(
+                dbContext.Tenants.AsNoTracking(),
+                membership => membership.TenantId,
+                tenant => tenant.Id,
+                (_, tenant) => tenant.Settings)
+            .ToListAsync(cancellationToken);
 
-        if (user.TenantId is Guid tenantId)
-        {
-            Domain.Tenants.TenantSettings? settings = await dbContext.Tenants
-                .AsNoTracking()
-                .Where(tenant => tenant.Id == tenantId)
-                .Select(tenant => tenant.Settings)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            policy = settings?.PasswordPolicy ?? PasswordPolicy.Default;
-        }
+        PasswordPolicy policy = PasswordRules.Strictest(
+            everyCompany.Select(settings => PasswordRules.Clamp(settings.PasswordPolicy)));
 
         // One fewer row than the policy forbids. The password being set now is
         // the one in users.password_hash, and the validator checks that

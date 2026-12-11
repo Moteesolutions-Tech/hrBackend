@@ -1056,13 +1056,22 @@ public class SicknessServiceTests(PostgresFixture fixture)
             seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
             {
                 Id = managerUserId,
-                TenantId = _tenantId,
-                EmployeeId = _caraId,
                 FirstName = "Cara",
                 LastName = "Approver",
                 Email = "cara-approver@acme.com",
                 NormalizedEmail = "CARA-APPROVER@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = managerUserId,
+                TenantId = _tenantId,
+                EmployeeId = _caraId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

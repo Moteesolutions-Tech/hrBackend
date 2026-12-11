@@ -26,12 +26,22 @@ internal sealed class TenantUserService(
             return [];
         }
 
-        // Platform staff carry no tenant and operate across all of them. The clause
-        // above already excludes them; this states it, so a later change to how the
-        // tenant is resolved cannot quietly let them through.
+        // Driven from the memberships at this company rather than from each account's own
+        // tenant column, which is the only way to list the right people now that an
+        // address can belong to several companies. Reading users.tenant_id would have
+        // omitted anybody whose account row names a different company — a contractor
+        // employed here but registered elsewhere would simply not appear on this screen.
+        //
+        // Platform staff carry no membership anywhere and operate across all companies,
+        // so they fall out of this join rather than needing excluding.
+        IQueryable<Guid> here = dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.TenantId == tenantId)
+            .Select(membership => membership.UserId);
+
         return await dbContext.Users
             .AsNoTracking()
-            .Where(user => user.TenantId == tenantId && !user.IsPlatformStaff)
+            .Where(user => here.Contains(user.Id) && !user.IsPlatformStaff)
             .OrderBy(user => user.FirstName)
             .ThenBy(user => user.LastName)
             .Select(user => new TenantUserDto
@@ -40,25 +50,42 @@ internal sealed class TenantUserService(
                 Name = user.FirstName + " " + user.LastName,
                 Initials = user.FirstName.Substring(0, 1) + user.LastName.Substring(0, 1),
                 Email = user.Email!,
-                IsOwner = user.IsOwner,
-                EmployeeId = user.EmployeeId,
+                // Of this company. Somebody who owns another one is not an owner here.
+                IsOwner = dbContext.TenantMemberships
+                    .Where(membership => membership.UserId == user.Id
+                        && membership.TenantId == tenantId)
+                    .Select(membership => membership.IsOwner)
+                    .FirstOrDefault(),
+
+                EmployeeId = dbContext.TenantMemberships
+                    .Where(membership => membership.UserId == user.Id
+                        && membership.TenantId == tenantId)
+                    .Select(membership => membership.EmployeeId)
+                    .FirstOrDefault(),
 
                 // Read through from the employee record rather than stored on the user,
                 // so a promotion or a transfer shows here without a second write.
                 JobTitle = dbContext.Employees
-                    .Where(employee => employee.Id == user.EmployeeId)
+                    .Where(employee => dbContext.TenantMemberships
+                        .Any(membership => membership.UserId == user.Id
+                            && membership.TenantId == tenantId
+                            && membership.EmployeeId == employee.Id))
                     .Select(employee => employee.JobTitle)
                     .FirstOrDefault(),
 
                 DepartmentName = dbContext.Employees
-                    .Where(employee => employee.Id == user.EmployeeId)
+                    .Where(employee => dbContext.TenantMemberships
+                        .Any(membership => membership.UserId == user.Id
+                            && membership.TenantId == tenantId
+                            && membership.EmployeeId == employee.Id))
                     .SelectMany(employee => dbContext.Departments
                         .Where(department => department.Id == employee.DepartmentId)
                         .Select(department => department.Name))
                     .FirstOrDefault(),
 
                 AccessLevels = dbContext.UserAccessLevels
-                    .Where(assignment => assignment.UserId == user.Id)
+                    .Where(assignment => assignment.UserId == user.Id
+                        && assignment.TenantId == tenantId)
                     .SelectMany(assignment => dbContext.AccessLevels
                         .Where(level => level.Id == assignment.AccessLevelId)
                         .Select(level => new HeldAccessLevelDto

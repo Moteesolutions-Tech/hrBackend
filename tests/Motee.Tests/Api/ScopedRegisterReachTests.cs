@@ -131,14 +131,23 @@ public class ScopedRegisterReachTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = _hanaUserId,
-                TenantId = _tenantId,
                 FirstName = "Hana",
                 LastName = "Okafor",
                 Email = "hana@acme.com",
                 UserName = "hana@acme.com",
                 NormalizedEmail = "HANA@ACME.COM",
-                EmployeeId = hanaId,
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = _hanaUserId,
+                TenantId = _tenantId,
+                EmployeeId = hanaId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

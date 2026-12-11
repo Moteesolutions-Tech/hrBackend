@@ -145,13 +145,22 @@ public class DashboardReachTests(PostgresFixture fixture)
             seed.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = _tenantId,
-                EmployeeId = _adaId,
                 FirstName = "Ada",
                 LastName = "Adeyemi",
                 Email = "ada-hr@acme.com",
                 NormalizedEmail = "ADA-HR@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = _adaId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

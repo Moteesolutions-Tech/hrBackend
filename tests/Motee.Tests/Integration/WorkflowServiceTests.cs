@@ -594,13 +594,22 @@ public class WorkflowServiceTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = _adaId,
             FirstName = "Ada",
             LastName = "Okafor",
             Email = "ada-login@acme.com",
             NormalizedEmail = "ADA-LOGIN@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = _adaId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 

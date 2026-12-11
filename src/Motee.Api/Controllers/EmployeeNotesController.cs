@@ -38,7 +38,10 @@ public class EmployeeNotesController(
         Guid employeeId,
         CancellationToken cancellationToken) =>
         Ok(await notes.ForAsync(
-            employeeId, await CanReadPrivateAsync(cancellationToken), cancellationToken));
+            employeeId,
+            await CanReadPrivateAsync(cancellationToken),
+            Caller(),
+            cancellationToken));
 
     [HttpPost]
     [ProducesResponseType<EmployeeNoteDto>(StatusCodes.Status201Created)]
@@ -48,7 +51,7 @@ public class EmployeeNotesController(
         EmployeeNoteRequest request,
         CancellationToken cancellationToken)
     {
-        NoteResult result = await notes.AddAsync(employeeId, request, cancellationToken);
+        NoteResult result = await notes.AddAsync(employeeId, request, Caller(), cancellationToken);
 
         return result.Succeeded
             ? CreatedEnvelope(result.Note!, "Note added.")
@@ -64,7 +67,7 @@ public class EmployeeNotesController(
         EmployeeNoteRequest request,
         CancellationToken cancellationToken) =>
         Respond(
-            await notes.UpdateAsync(employeeId, noteId, request, cancellationToken),
+            await notes.UpdateAsync(employeeId, noteId, request, Caller(), cancellationToken),
             "Note updated.");
 
     // Its own route, because pinning is the only ordering control the panel has
@@ -79,7 +82,7 @@ public class EmployeeNotesController(
         [FromQuery] bool pinned = true,
         CancellationToken cancellationToken = default) =>
         Respond(
-            await notes.PinAsync(employeeId, noteId, pinned, cancellationToken),
+            await notes.PinAsync(employeeId, noteId, pinned, Caller(), cancellationToken),
             pinned ? "Note pinned." : "Note unpinned.");
 
     [HttpDelete("{noteId:guid}")]
@@ -90,7 +93,7 @@ public class EmployeeNotesController(
         Guid noteId,
         CancellationToken cancellationToken)
     {
-        NoteOutcome outcome = await notes.RemoveAsync(employeeId, noteId, cancellationToken);
+        NoteOutcome outcome = await notes.RemoveAsync(employeeId, noteId, Caller(), cancellationToken);
 
         return outcome == NoteOutcome.Succeeded
             ? Ok<object?>(null, "Note removed.")

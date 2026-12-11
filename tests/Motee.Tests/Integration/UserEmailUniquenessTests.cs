@@ -23,7 +23,6 @@ public class UserEmailUniquenessTests(PostgresFixture fixture)
     private static ApplicationUser NewUser(Guid? tenantId, string email) => new()
     {
         Id = Guid.NewGuid(),
-        TenantId = tenantId,
         IsPlatformStaff = tenantId is null,
 
         // Paired with the flag, which the users table now requires: the flag removes

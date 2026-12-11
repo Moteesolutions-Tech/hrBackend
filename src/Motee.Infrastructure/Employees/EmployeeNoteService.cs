@@ -4,6 +4,7 @@ using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Tenancy;
 using Motee.Domain.Audit;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Infrastructure.Common;
 using Motee.Infrastructure.Persistence;
@@ -21,17 +22,43 @@ internal sealed class EmployeeNoteService(
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
     IAuditTrail audit,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IEmployeeNoteService
 {
     private const string Module = "employee.notes";
+
+    // Whether this employee is somebody the caller may act on at all.
+    //
+    // One check rather than a row filter, because every method here is already about one
+    // named employee: either they are in reach or the call is not the caller's to make.
+    //
+    // employee.notes is seeded only to HR Admin and SuperAdmin, and both hold Everything,
+    // so nothing is reachable with the levels a new tenant gets. It becomes reachable the
+    // moment a company builds its own level — AccessLevelPermissions carries one Scope
+    // for the whole level, so a "Regional HR" level scoped to a branch applies that scope
+    // to every module in it, this one included. Before this, the register ignored it.
+    private async Task<bool> InReachAsync(
+        Guid employeeId,
+        Viewer viewer,
+        CancellationToken cancellationToken) =>
+        viewer.ReachesEveryone
+            || await reach.IdsOf(viewer).AnyAsync(id => id == employeeId, cancellationToken);
 
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
 
     public async Task<IReadOnlyList<EmployeeNoteDto>> ForAsync(
         Guid employeeId,
         bool includePrivate,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        // Empty rather than refused: a refusal would confirm there are notes on somebody
+        // this caller is not supposed to be looking at.
+        if (!await InReachAsync(employeeId, viewer, cancellationToken))
+        {
+            return [];
+        }
+
         List<EmployeeNote> notes = await dbContext.EmployeeNotes
             .AsNoTracking()
             .Where(note => note.EmployeeId == employeeId)
@@ -50,8 +77,17 @@ internal sealed class EmployeeNoteService(
     public async Task<NoteResult> AddAsync(
         Guid employeeId,
         EmployeeNoteRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        // The write matters more than the read. A note is a permanent record on somebody's
+        // file that they cannot see, so filing one is not something a scope should permit
+        // by omission.
+        if (!await InReachAsync(employeeId, viewer, cancellationToken))
+        {
+            return NoteResult.Failed(NoteOutcome.NotFound);
+        }
+
         Employee? employee = await dbContext.Employees
             .AsNoTracking()
             .FirstOrDefaultAsync(row => row.Id == employeeId, cancellationToken);
@@ -112,8 +148,14 @@ internal sealed class EmployeeNoteService(
         Guid employeeId,
         Guid noteId,
         EmployeeNoteRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        if (!await InReachAsync(employeeId, viewer, cancellationToken))
+        {
+            return NoteResult.Failed(NoteOutcome.NotFound);
+        }
+
         EmployeeNote? note = await dbContext.EmployeeNotes
             .FirstOrDefaultAsync(
                 row => row.Id == noteId && row.EmployeeId == employeeId, cancellationToken);
@@ -172,8 +214,14 @@ internal sealed class EmployeeNoteService(
         Guid employeeId,
         Guid noteId,
         bool pinned,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        if (!await InReachAsync(employeeId, viewer, cancellationToken))
+        {
+            return NoteResult.Failed(NoteOutcome.NotFound);
+        }
+
         EmployeeNote? note = await dbContext.EmployeeNotes
             .FirstOrDefaultAsync(
                 row => row.Id == noteId && row.EmployeeId == employeeId, cancellationToken);
@@ -194,8 +242,14 @@ internal sealed class EmployeeNoteService(
     public async Task<NoteOutcome> RemoveAsync(
         Guid employeeId,
         Guid noteId,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        if (!await InReachAsync(employeeId, viewer, cancellationToken))
+        {
+            return NoteOutcome.NotFound;
+        }
+
         EmployeeNote? note = await dbContext.EmployeeNotes
             .FirstOrDefaultAsync(
                 row => row.Id == noteId && row.EmployeeId == employeeId, cancellationToken);

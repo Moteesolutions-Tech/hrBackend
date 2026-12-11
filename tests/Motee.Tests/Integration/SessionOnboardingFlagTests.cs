@@ -89,7 +89,11 @@ public class SessionOnboardingFlagTests(PostgresFixture fixture)
 
         await ConfirmAsync(userId);
 
-        IssuedSession? session = await Resolve<ISessionIssuer>(owned).IssueAsync(userId, null);
+        // The sole-company issuer, which is what verify-otp calls: this is the moment
+        // just after sign-up, when the only company that can exist is the one the
+        // registration created.
+        IssuedSession? session = await Resolve<ISessionIssuer>(owned)
+            .IssueForOnlyCompanyAsync(userId, null);
 
         Assert.NotNull(session);
         Assert.False(session.OnboardingCompleted);

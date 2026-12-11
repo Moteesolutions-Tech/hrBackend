@@ -26,9 +26,17 @@ public sealed class ApiFactory(string connectionString) : WebApplicationFactory<
     // session tests, and what these exercise is what happens after it.
     public Guid? ActingAs { get; set; }
 
-    // Needed by anything the tenant query filter touches. /auth/me resolves the user
-    // directly and works without it; every tenant-scoped table does not, and its
-    // absence presents as a 404 rather than as a missing claim.
+    // Needed by anything the tenant query filter touches. Its absence presents as a 404
+    // rather than as a missing claim.
+    //
+    // Left unset, it is resolved from the acting account's membership rather than left
+    // out — because a real token always carries the company. TokenClaimsBuilder writes
+    // it unconditionally, so a request without one is not a state the product can be in,
+    // and tests that omitted it were exercising a caller that cannot exist. They passed
+    // only while permissions were resolved per account instead of per company; once that
+    // changed, they all answered 403.
+    //
+    // Set it explicitly to test a particular company, or to test the absence on purpose.
     public Guid? ActingTenant { get; set; }
 
     // The employee behind the account, which TokenClaimsBuilder puts on a real token
@@ -39,6 +47,35 @@ public sealed class ApiFactory(string connectionString) : WebApplicationFactory<
     // for the account owner, who has no employee record — which is the distinction
     // several of these tests exist to cover.
     public Guid? ActingEmployee { get; set; }
+
+    // The acting account's company, when the test did not name one.
+    //
+    // Read straight through Npgsql rather than through a DbContext: this runs while the
+    // authentication handler is building a principal, before any scope exists to resolve
+    // one from. Null where there is a choice, so a test about a multi-company account has
+    // to say which one it means — guessing there would hide exactly the bug worth finding.
+    internal Guid? SoleCompanyOf(Guid userId)
+    {
+        using Npgsql.NpgsqlConnection connection = new(connectionString);
+        connection.Open();
+
+        using Npgsql.NpgsqlCommand command = new(
+            "SELECT tenant_id FROM tenant_memberships WHERE user_id = @u LIMIT 2",
+            connection);
+
+        command.Parameters.AddWithValue("u", userId);
+
+        List<Guid> companies = [];
+
+        using Npgsql.NpgsqlDataReader reader = command.ExecuteReader();
+
+        while (reader.Read())
+        {
+            companies.Add(reader.GetGuid(0));
+        }
+
+        return companies.Count == 1 ? companies[0] : null;
+    }
 
     // Anything logged at Error, so an opaque 500 can say what actually threw.
     public List<string> Failures { get; } = [];
@@ -139,7 +176,9 @@ public sealed class ApiFactory(string connectionString) : WebApplicationFactory<
             // downstream still derives permissions from one.
             List<Claim> claims = [new Claim(MoteeClaimTypes.Subject, userId.ToString())];
 
-            if (factory.ActingTenant is Guid tenantId)
+            Guid? company = factory.ActingTenant ?? factory.SoleCompanyOf(userId);
+
+            if (company is Guid tenantId)
             {
                 claims.Add(new Claim(MoteeClaimTypes.TenantId, tenantId.ToString()));
             }

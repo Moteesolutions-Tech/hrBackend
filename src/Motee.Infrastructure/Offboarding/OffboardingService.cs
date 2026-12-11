@@ -373,9 +373,15 @@ internal sealed class OffboardingService(
             return OffboardingResult.Failed(OffboardingOutcome.NotAllowed);
         }
 
-        Guid? userId = await dbContext.Users
-            .Where(user => user.EmployeeId == record.EmployeeId)
-            .Select(user => (Guid?)user.Id)
+        // The account behind this employee, through the membership that links them.
+        //
+        // employee_id moved off the account precisely because one account can hold
+        // several — so this lookup has to go the other way round now. The unique index
+        // on tenant_memberships.employee_id is what makes it a single answer.
+        Guid? userId = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.EmployeeId == record.EmployeeId)
+            .Select(membership => (Guid?)membership.UserId)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (userId is Guid account)

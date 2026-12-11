@@ -84,13 +84,22 @@ public class NotificationServiceTests(PostgresFixture fixture)
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
             Id = userId,
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
             FirstName = first,
             LastName = "Okafor",
             Email = $"login-{email}",
             NormalizedEmail = $"LOGIN-{email.ToUpperInvariant()}",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 

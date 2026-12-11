@@ -273,15 +273,28 @@ public class AuditTrailTests(PostgresFixture fixture)
         {
             MoteeDbContext context = scope.ServiceProvider.GetRequiredService<MoteeDbContext>();
 
+            // Named rather than inline, so the membership below points at
+            // this same account.
+            Guid seededUserId = Guid.NewGuid();
+
             context.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
             {
-                Id = Guid.NewGuid(),
-                TenantId = _tenantId,
+                Id = seededUserId,
                 FirstName = "Ada",
                 LastName = "Okafor",
                 Email = "ada@acme.com",
                 NormalizedEmail = "ADA@ACME.COM",
                 PasswordHash = "hash-before",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            context.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = seededUserId,
+                TenantId = _tenantId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

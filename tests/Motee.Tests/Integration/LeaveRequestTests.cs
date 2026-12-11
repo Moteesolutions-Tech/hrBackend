@@ -421,13 +421,22 @@ public class LeaveRequestTests(PostgresFixture fixture)
             seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
             {
                 Id = managerUserId,
-                TenantId = _tenantId,
-                EmployeeId = managerId,
                 FirstName = "Cara",
                 LastName = "Nwosu",
                 Email = "cara@acme.com",
                 NormalizedEmail = "CARA@ACME.COM",
                 EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = managerUserId,
+                TenantId = _tenantId,
+                EmployeeId = managerId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

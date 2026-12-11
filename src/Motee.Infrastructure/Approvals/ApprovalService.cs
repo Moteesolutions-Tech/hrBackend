@@ -19,6 +19,7 @@ internal sealed class ApprovalService(
     // the positional resolvers need — "their line manager", "the head of their
     // department". A module-driven chain passes its own subject instead.
     ICurrentEmployee currentEmployee,
+    Application.Tenancy.ICurrentTenant currentTenant,
     Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IApprovalService
 {
@@ -301,8 +302,16 @@ internal sealed class ApprovalService(
         // request stalls exactly as it would have without it. Both halves of the condition
         // are the ones ApproverResolution.StandsInForAsync decides by, which is what keeps
         // the queue and the decision from disagreeing.
-        bool amOwner = await dbContext.Users
-            .AnyAsync(user => user.Id == userId && user.IsOwner, cancellationToken);
+        // Owner of this company. The account-level flag would have put an unrelated
+        // company's owner into this queue on the strength of their own company.
+        bool amOwner = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .AnyAsync(
+                membership => membership.UserId == userId
+                    && membership.TenantId == currentTenant.TenantId
+                    && membership.IsOwner
+                    && membership.Status == Domain.Tenants.MembershipStatus.Active,
+                cancellationToken);
 
         IQueryable<Guid> heldLevels = Common.AccessLevelHolders.HeldLevelIds(dbContext);
 
@@ -381,7 +390,9 @@ internal sealed class ApprovalService(
         {
             instances = instances.Where(instance => dbContext.Users
                 .Any(user => user.Id == instance.SubmittedByUserId
-                    && user.EmployeeId == requester));
+                    && dbContext.TenantMemberships.Any(membership =>
+                        membership.UserId == user.Id
+                        && membership.EmployeeId == requester)));
         }
 
         if (query.From is DateOnly from)
@@ -1310,7 +1321,10 @@ internal sealed class ApprovalService(
             ? []
             : await dbContext.Users
                 .AsNoTracking()
-                .Where(user => user.TenantId == instance.TenantId && actors.Contains(user.Id))
+                .Where(user => dbContext.TenantMemberships.Any(membership =>
+                        membership.UserId == user.Id
+                        && membership.TenantId == instance.TenantId)
+                    && actors.Contains(user.Id))
                 .ToDictionaryAsync(
                     user => user.Id,
                     user => user.FirstName + " " + user.LastName,
@@ -1410,7 +1424,12 @@ internal sealed class ApprovalService(
                 .AsNoTracking()
                 .Where(user => user.Id == submittedBy)
                 .Select(user => new Submitter(
-                    user.EmployeeId, user.FirstName + " " + user.LastName))
+                    dbContext.TenantMemberships
+                        .Where(membership => membership.UserId == user.Id
+                            && membership.TenantId == instance.TenantId)
+                        .Select(membership => membership.EmployeeId)
+                        .FirstOrDefault(),
+                    user.FirstName + " " + user.LastName))
                 .FirstOrDefaultAsync(cancellationToken)
             : null;
 

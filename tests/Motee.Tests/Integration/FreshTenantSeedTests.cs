@@ -85,7 +85,9 @@ public class FreshTenantSeedTests(PostgresFixture fixture)
 
         await using MoteeDbContext read = Read();
 
-        Assert.True(await read.Users.AnyAsync(user => user.Id == _ownerUserId && user.IsOwner));
+        // The bypass is a per-company fact, so the membership is what carries it.
+        Assert.True(await read.TenantMemberships.AnyAsync(
+            membership => membership.UserId == _ownerUserId && membership.IsOwner));
 
         // Holding no level at all is the expected state, not a gap.
         Assert.False(await read.UserAccessLevels.AnyAsync(held => held.UserId == _ownerUserId));
@@ -138,9 +140,9 @@ public class FreshTenantSeedTests(PostgresFixture fixture)
 
         await using MoteeDbContext read = Read();
 
-        Guid? employeeId = await read.Users
-            .Where(user => user.Id == _ownerUserId)
-            .Select(user => user.EmployeeId)
+        Guid? employeeId = await read.TenantMemberships
+            .Where(membership => membership.UserId == _ownerUserId)
+            .Select(membership => membership.EmployeeId)
             .FirstAsync();
 
         Assert.Null(employeeId);
@@ -492,11 +494,13 @@ public class FreshTenantSeedTests(PostgresFixture fixture)
         Assert.All(routedTo, levelId => Assert.DoesNotContain(levelId, held));
 
         // And the account that catches them. One per tenant, holding no level itself.
-        ApplicationUser owner = Assert.Single(
-            await read.Users.AsNoTracking().Where(user => user.IsOwner).ToListAsync());
+        TenantMembership owner = Assert.Single(
+            await read.TenantMemberships.AsNoTracking()
+                .Where(membership => membership.IsOwner)
+                .ToListAsync());
 
         Assert.DoesNotContain(
-            owner.Id,
+            owner.UserId,
             await read.UserAccessLevels.AsNoTracking()
                 .Select(assignment => assignment.UserId)
                 .ToListAsync());

@@ -202,7 +202,10 @@ internal sealed class SchemeNotifier(
         CancellationToken cancellationToken) =>
         await dbContext.Users
             .AsNoTracking()
-            .Where(user => user.EmployeeId != null && employeeIds.Contains(user.EmployeeId.Value))
+            .Where(user => dbContext.TenantMemberships
+                .Any(membership => membership.UserId == user.Id
+                    && membership.EmployeeId != null
+                    && employeeIds.Contains(membership.EmployeeId.Value)))
             .Select(user => user.Id)
             .ToListAsync(cancellationToken);
 
@@ -238,11 +241,23 @@ internal sealed class SchemeNotifier(
         return holders;
     }
 
+    // The owner of *this* company.
+    //
+    // This read was never tenant-filtered — users are deliberately outside the global
+    // filter, so `Where(user => user.IsOwner)` was every owner on the platform. An
+    // absence notified to "administrator" therefore addressed every other company's
+    // owner too, carrying an employee's name and dates with it.
+    //
+    // Pre-existing rather than introduced by memberships, and latent only because
+    // notifications are read back per company. Fixed properly here: the owner is a
+    // property of a membership now, so there is a company to filter by.
     private async Task<List<Guid>> OwnersAsync(CancellationToken cancellationToken) =>
-        await dbContext.Users
+        await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(user => user.IsOwner)
-            .Select(user => user.Id)
+            .Where(membership => membership.TenantId == currentTenant.TenantId
+                && membership.IsOwner
+                && membership.Status == Domain.Tenants.MembershipStatus.Active)
+            .Select(membership => membership.UserId)
             .ToListAsync(cancellationToken);
 
     // Whoever can act on the approval in flight for this record.

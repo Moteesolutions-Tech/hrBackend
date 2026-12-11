@@ -14,6 +14,7 @@ using Motee.Domain.Files;
 using Motee.Domain.Identity;
 using Motee.Infrastructure.Common;
 using Motee.Infrastructure.Identity;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Employees;
@@ -28,6 +29,7 @@ internal sealed class EmployeeInvitationService(
     AppLinks links,
     IFileUploadService files,
     IRequestContext requestContext,
+    ICurrentTenant currentTenant,
     TimeProvider timeProvider) : IEmployeeInvitationService
 {
     private const int TokenBytes = 32;
@@ -43,6 +45,24 @@ internal sealed class EmployeeInvitationService(
             && !await AssignableAsync(level, cancellationToken))
         {
             return InviteResult.Failed(EmployeeOutcome.UnknownAccessLevel);
+        }
+
+        // Whether the address is on Motee already. Looked up once here and used for two
+        // different things, which are worth keeping apart.
+        //
+        // Belonging to *this* company is a refusal, and it is taken before the employee
+        // record is written. The owner is the case that reaches it — they hold no
+        // employee record, so the duplicate-email check inside CreateAsync does not see
+        // them, and inviting your own address would otherwise create a record and then
+        // refuse at the far end. A saved record followed by a refusal is precisely the
+        // failure this migration exists to remove.
+        ApplicationUser? existing = await userManager.FindByEmailAsync(request.Email);
+
+        if (existing is not null
+            && currentTenant.TenantId is Guid here
+            && await BelongsAsync(existing.Id, here, cancellationToken))
+        {
+            return InviteResult.Failed(EmployeeOutcome.DuplicateEmail);
         }
 
         // The employee record exists immediately so the person appears in the
@@ -72,13 +92,16 @@ internal sealed class EmployeeInvitationService(
 
         DateTimeOffset now = timeProvider.GetUtcNow();
 
+        // The other use: an account at another company is no reason to refuse, and
+        // only changes what the email asks for. They join with the password they have.
         string token = await IssueTokenAsync(
             created.Employee!.Id,
             created.Employee.Email,
             InvitationPurpose.Onboarding,
             now,
             cancellationToken,
-            request.AccessLevelId);
+            request.AccessLevelId,
+            existing is not null);
 
         return new InviteResult
         {
@@ -109,9 +132,16 @@ internal sealed class EmployeeInvitationService(
             return IssueInviteResult.Failed(IssueInviteOutcome.EmployeeNotJoinable);
         }
 
-        // Accepting creates the account, so someone who already has one has nothing to
-        // accept. They sign in, or reset their password.
-        if (await userManager.FindByEmailAsync(employee.Email) is not null)
+        // Belonging to this company already is the one case with nothing to accept.
+        //
+        // It used to be asked as "does an account exist anywhere", which was the same
+        // question while a user row named its one company and is the wrong one now: an
+        // address on Motee at another company has a membership to gain here, and
+        // refusing it is what made onboarding somebody already on Motee impossible.
+        ApplicationUser? existing = await userManager.FindByEmailAsync(employee.Email);
+
+        if (existing is not null
+            && await BelongsAsync(existing.Id, employee.TenantId, cancellationToken))
         {
             return IssueInviteResult.Failed(IssueInviteOutcome.AccountExists);
         }
@@ -144,7 +174,8 @@ internal sealed class EmployeeInvitationService(
             PurposeFor(employee),
             now,
             cancellationToken,
-            intendedLevel);
+            intendedLevel,
+            existing is not null);
 
         return new IssueInviteResult
         {
@@ -229,13 +260,25 @@ internal sealed class EmployeeInvitationService(
             level => level.Id == accessLevelId && level.Status == AccessLevelStatus.Active,
             cancellationToken);
 
+    // Whether an account already exists for an address, at any company. Not tenant
+    // scoped on purpose — that is the question "may they be invited", asked by
+    // BelongsAsync.
+    private Task<bool> BelongsAsync(
+        Guid userId,
+        Guid tenantId,
+        CancellationToken cancellationToken) =>
+        dbContext.TenantMemberships.AnyAsync(
+            membership => membership.UserId == userId && membership.TenantId == tenantId,
+            cancellationToken);
+
     private async Task<string> IssueTokenAsync(
         Guid employeeId,
         string email,
         InvitationPurpose purpose,
         DateTimeOffset now,
         CancellationToken cancellationToken,
-        Guid? accessLevelId = null)
+        Guid? accessLevelId = null,
+        bool accountExists = false)
     {
         await RevokeOutstandingAsync(employeeId, now, cancellationToken);
 
@@ -276,6 +319,7 @@ internal sealed class EmployeeInvitationService(
                 JoinUrl = links.Join(token),
                 ExpiresAt = InvitationPolicy.ExpiresAt(now),
                 Purpose = purpose,
+                AccountExists = accountExists,
             },
             new EmailAbout { Kind = EmailAbout.Invitation, Id = invitation.Id });
 
@@ -349,6 +393,11 @@ internal sealed class EmployeeInvitationService(
             return null;
         }
 
+        // Asked now rather than read off the invitation: a link lives a fortnight, and
+        // an account created inside that window would leave a stored answer telling
+        // somebody to choose a password they already have.
+        bool accountExists = await userManager.FindByEmailAsync(details.Email) is not null;
+
         // A password page needs only enough to know whose account this is and who set
         // it up. Job title, department, employment type and start date are what HR
         // recorded, and there is nothing for this person to do with them.
@@ -360,6 +409,7 @@ internal sealed class EmployeeInvitationService(
                 Purpose = InvitationPurpose.Credentials,
                 Email = details.Email,
                 CompanyName = details.CompanyName,
+                AccountExists = accountExists,
             };
         }
 
@@ -367,6 +417,7 @@ internal sealed class EmployeeInvitationService(
             {
                 Purpose = InvitationPurpose.Onboarding,
                 Outcome = InvitationOutcome.Valid,
+                AccountExists = accountExists,
                 FirstName = details.FirstName,
                 MiddleName = details.MiddleName,
                 LastName = details.LastName,
@@ -482,42 +533,96 @@ internal sealed class EmployeeInvitationService(
             return AcceptInviteResult.Failed(AcceptInviteOutcome.InvalidToken);
         }
 
-        if (await userManager.FindByEmailAsync(employee.Email) is not null)
+        ApplicationUser? existing = await userManager.FindByEmailAsync(employee.Email);
+
+        // Already here, so there is nothing to accept. Checked against this company
+        // rather than against the platform: an account at another one joins below.
+        if (existing is not null
+            && await BelongsAsync(existing.Id, employee.TenantId, cancellationToken))
         {
             return AcceptInviteResult.Failed(AcceptInviteOutcome.AccountExists);
         }
 
-        ApplicationUser user = new()
+        ApplicationUser user;
+
+        if (existing is not null)
+        {
+            // They are on Motee already. The password on this form is a check, never a
+            // change: an administrator here must not be able to rewrite the credential
+            // of an account that belongs to somebody else's company, and holding the
+            // link does not prove they hold the account.
+            //
+            // So this is the consent. The link proves the mailbox, the password proves
+            // the account, and neither alone is enough to attach a stranger.
+            if (!await userManager.CheckPasswordAsync(existing, request.Password))
+            {
+                return AcceptInviteResult.Failed(AcceptInviteOutcome.WrongPassword);
+            }
+
+            // Their account is their own: the password, the name they registered with
+            // and the stamp it is all measured from stay exactly as they were. This
+            // company gains a membership and nothing else.
+            user = existing;
+
+            // The one exception, and only in the direction that unblocks them. Somebody
+            // who registered and never verified would otherwise hold a membership they
+            // cannot use at either company — and the proof is already in hand, because
+            // the link reached their mailbox and they produced the password, which is
+            // everything the verification flow asks for.
+            user.EmailConfirmed = true;
+        }
+        else
+        {
+            user = new ApplicationUser
+            {
+                Id = Guid.NewGuid(),
+                UserName = employee.Email,
+                Email = employee.Email,
+
+                // Receiving the emailed link is itself proof of mailbox control, so there
+                // is no second code to enter.
+                EmailConfirmed = true,
+
+                FirstName = employee.FirstName,
+                LastName = employee.LastName,
+                CreatedAt = now,
+
+                // Stamped so the company's expiry policy has something to measure
+                // from. Without it the first password somebody sets never expires,
+                // however long the policy says.
+                PasswordChangedAt = now,
+            };
+
+            IdentityResult creation = await userManager.CreateAsync(user, request.Password);
+
+            if (!creation.Succeeded)
+            {
+                return AcceptInviteResult.Failed(
+                    creation.Errors.Any(error =>
+                        error.Code.StartsWith("Password", StringComparison.Ordinal))
+                        ? AcceptInviteOutcome.WeakPassword
+                        : AcceptInviteOutcome.AccountExists);
+            }
+        }
+
+        // Where the account belongs. Without this the account exists and belongs nowhere,
+        // and the session minted at the end of this method would come back null — an
+        // invitation that appears to be accepted and then cannot sign in.
+        //
+        // Carries the employee record, which is the per-company half of who they are: the
+        // same address accepting an invitation at a second company gets a second
+        // membership pointing at that company's employee record, and the two never meet.
+        dbContext.TenantMemberships.Add(new TenantMembership
         {
             Id = Guid.NewGuid(),
-            UserName = employee.Email,
-            Email = employee.Email,
+            UserId = user.Id,
             TenantId = employee.TenantId,
-
-            // Receiving the emailed link is itself proof of mailbox control, so there
-            // is no second code to enter.
-            EmailConfirmed = true,
-
             EmployeeId = employee.Id,
-            FirstName = employee.FirstName,
-            LastName = employee.LastName,
+            IsOwner = false,
+            Status = MembershipStatus.Active,
+            LastSelectedAt = now,
             CreatedAt = now,
-
-            // Stamped so the company's expiry policy has something to measure
-            // from. Without it the first password somebody sets never expires,
-            // however long the policy says.
-            PasswordChangedAt = now,
-        };
-
-        IdentityResult creation = await userManager.CreateAsync(user, request.Password);
-
-        if (!creation.Succeeded)
-        {
-            return AcceptInviteResult.Failed(
-                creation.Errors.Any(error => error.Code.StartsWith("Password", StringComparison.Ordinal))
-                    ? AcceptInviteOutcome.WeakPassword
-                    : AcceptInviteOutcome.AccountExists);
-        }
+        });
 
         // The level they were invited to hold, if they were invited to hold one.
         //
@@ -595,7 +700,8 @@ internal sealed class EmployeeInvitationService(
         return new AcceptInviteResult
         {
             Outcome = AcceptInviteOutcome.Succeeded,
-            Session = await sessionIssuer.IssueAsync(user.Id, null, cancellationToken),
+            Session = await sessionIssuer.IssueAsync(
+                user.Id, employee.TenantId, null, cancellationToken),
         };
     }
 

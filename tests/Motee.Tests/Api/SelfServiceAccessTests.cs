@@ -89,16 +89,29 @@ public class SelfServiceAccessTests(PostgresFixture fixture)
             scoped.Users.Add(new ApplicationUser
             {
                 Id = userId,
-                TenantId = tenantId,
                 FirstName = asOwner ? "Ada" : "Bola",
                 LastName = "Okafor",
                 Email = asOwner ? "ada@acme.com" : "bola@acme.com",
                 UserName = asOwner ? "ada@acme.com" : "bola@acme.com",
                 NormalizedEmail = asOwner ? "ADA@ACME.COM" : "BOLA@ACME.COM",
-                IsOwner = asOwner,
 
                 // The whole distinction, in one column.
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            scoped.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = tenantId,
+
+                // Who they are here, which is what ICurrentEmployee reads. The owner has
+                // no employee record and never gets one — that is the whole distinction
+                // this fixture exists to exercise.
                 EmployeeId = asOwner ? null : employeeId,
+                IsOwner = asOwner,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
 

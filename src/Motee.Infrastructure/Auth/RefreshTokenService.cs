@@ -26,6 +26,7 @@ internal sealed class RefreshTokenService(
 
     public async Task<IssuedRefreshToken> IssueAsync(
         Guid userId,
+        Guid tenantId,
         string? createdByIp,
         CancellationToken cancellationToken = default)
     {
@@ -33,12 +34,16 @@ internal sealed class RefreshTokenService(
         string raw = GenerateToken();
 
         DateTimeOffset expiresAt =
-            RefreshTokenPolicy.ExpiresAt(now, await SessionMinutesAsync(userId, cancellationToken));
+            RefreshTokenPolicy.ExpiresAt(now, await SessionMinutesAsync(tenantId, cancellationToken));
 
         dbContext.RefreshTokens.Add(new RefreshToken
         {
             Id = Guid.NewGuid(),
             UserId = userId,
+
+            // The session's company, so a refresh puts them back here rather than
+            // wherever the account row points.
+            TenantId = tenantId,
             TokenHash = Hash(raw),
             CreatedAt = now,
             ExpiresAt = expiresAt,
@@ -111,6 +116,40 @@ internal sealed class RefreshTokenService(
             return RefreshResult.Failed(RefreshOutcome.Revoked);
         }
 
+        // Which company this session was for.
+        //
+        // From the token, because only the session knows. Reading it off the account —
+        // which is what this did — moved somebody signed in at one company to whichever
+        // one their account row named, at the next automatic refresh, and labelled them
+        // owner if they owned it.
+        //
+        // Null means the row was issued before the column existed. Those fall back to the
+        // account's sole membership, and refuse where there is more than one: making
+        // somebody sign in again is the safe way to be wrong about which company they
+        // meant.
+        Guid? sessionTenant = token.TenantId ?? await SoleCompanyAsync(user.Id, cancellationToken);
+
+        if (sessionTenant is not Guid tenantId)
+        {
+            return RefreshResult.Failed(RefreshOutcome.Revoked);
+        }
+
+        // And that they are still welcome there. Without this, suspending somebody at one
+        // company leaves them refreshing a live session for the fourteen days the token
+        // chain lasts — the suspension would not take effect until they signed out.
+        bool stillAMember = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .AnyAsync(
+                membership => membership.UserId == user.Id
+                    && membership.TenantId == tenantId
+                    && membership.Status == Domain.Tenants.MembershipStatus.Active,
+                cancellationToken);
+
+        if (!stillAMember)
+        {
+            return RefreshResult.Failed(RefreshOutcome.Revoked);
+        }
+
         string replacementRaw = GenerateToken();
 
         // Re-read rather than carried over from the expiring token, so a
@@ -120,10 +159,14 @@ internal sealed class RefreshTokenService(
         {
             Id = Guid.NewGuid(),
             UserId = token.UserId,
+
+            // The same company. A refresh continues a session; it does not start a new
+            // one somewhere else.
+            TenantId = tenantId,
             TokenHash = Hash(replacementRaw),
             CreatedAt = now,
             ExpiresAt = RefreshTokenPolicy.ExpiresAt(
-                now, await SessionMinutesAsync(token.UserId, cancellationToken)),
+                now, await SessionMinutesAsync(tenantId, cancellationToken)),
             CreatedByIp = usedByIp,
             CreatedByUserAgent = Agent(),
         };
@@ -136,14 +179,16 @@ internal sealed class RefreshTokenService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         DateTimeOffset? onboardingCompletedAt = await dbContext.Tenants
-            .Where(tenant => tenant.Id == user.TenantId)
+            .Where(tenant => tenant.Id == tenantId)
             .Select(tenant => tenant.OnboardingCompletedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
         // Re-read on every refresh rather than copied from the expiring token, so a
         // level withdrawn an hour ago is gone from the label too.
         List<string> levels = await dbContext.UserAccessLevels
-            .Where(assignment => assignment.UserId == user.Id)
+            .IgnoreQueryFilters()
+            .Where(assignment => assignment.UserId == user.Id
+                && assignment.TenantId == tenantId)
             .Join(
                 dbContext.AccessLevels.Where(level =>
                     level.Status == Domain.Authorization.AccessLevelStatus.Active),
@@ -152,14 +197,31 @@ internal sealed class RefreshTokenService(
                 (_, level) => level.Name)
             .ToListAsync(cancellationToken);
 
-        string role = user.IsOwner ? "owner" : string.Join(", ", levels);
+        // Owner of *this* company, read from the membership. The account-level flag
+        // would have labelled somebody owner at a company they merely work for.
+        bool isOwner = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .AnyAsync(
+                membership => membership.UserId == user.Id
+                    && membership.TenantId == tenantId
+                    && membership.IsOwner,
+                cancellationToken);
+
+        string role = isOwner ? "owner" : string.Join(", ", levels);
 
         AccessToken accessToken = accessTokens.Issue(new TokenSubject
         {
             UserId = user.Id,
             Email = user.Email!,
-            TenantId = user.TenantId,
-            EmployeeId = user.EmployeeId,
+            TenantId = tenantId,
+
+            // Who they are at this company, which differs per company.
+            EmployeeId = await dbContext.TenantMemberships
+                .AsNoTracking()
+                .Where(membership => membership.UserId == user.Id
+                    && membership.TenantId == tenantId)
+                .Select(membership => membership.EmployeeId)
+                .FirstOrDefaultAsync(cancellationToken),
             // Matches LoginService: an unassigned user falls back to the narrowest role.
             Role = role ?? Roles.ToSlug(Role.ReadOnly),
             IsPlatformStaff = user.IsPlatformStaff,
@@ -176,9 +238,27 @@ internal sealed class RefreshTokenService(
                 ExpiresAt = replacement.ExpiresAt,
             },
             UserId = user.Id,
-            TenantId = user.TenantId,
+            TenantId = tenantId,
             OnboardingCompleted = onboardingCompletedAt is not null,
         };
+    }
+
+    // The account's only company, for refresh tokens issued before they carried one.
+    //
+    // Null where there is a choice to make. This path never asked which company the
+    // session was for, so it must not answer on the person's behalf — they sign in again
+    // and choose, which costs one login and cannot be wrong.
+    private async Task<Guid?> SoleCompanyAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        List<Guid> companies = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.UserId == userId
+                && membership.Status == Domain.Tenants.MembershipStatus.Active)
+            .Select(membership => membership.TenantId)
+            .Take(2)
+            .ToListAsync(cancellationToken);
+
+        return companies.Count == 1 ? companies[0] : null;
     }
 
     public async Task RevokeAllAsync(Guid userId, CancellationToken cancellationToken = default)
@@ -197,19 +277,21 @@ internal sealed class RefreshTokenService(
     // Read by user id rather than from the current tenant: a token is issued
     // during sign-in, before anything has resolved which company this is.
     // Null for platform staff, who belong to no company.
-    private async Task<int?> SessionMinutesAsync(Guid userId, CancellationToken cancellationToken)
+    private async Task<int?> SessionMinutesAsync(
+        Guid tenantId, CancellationToken cancellationToken)
     {
         // The whole settings document, then read in memory. It is a jsonb column
         // behind a value converter, so projecting one of its members cannot be
         // translated to SQL.
-        TenantSettings? settings = await dbContext.Users
+        //
+        // Read from the company directly rather than joined through the account, which
+        // is both simpler and the only correct version: the session timeout is the
+        // policy of the company being signed in to, and an account belonging to two
+        // would otherwise take whichever one its own column named.
+        TenantSettings? settings = await dbContext.Tenants
             .AsNoTracking()
-            .Where(user => user.Id == userId && user.TenantId != null)
-            .Join(
-                dbContext.Tenants.AsNoTracking(),
-                user => user.TenantId,
-                tenant => tenant.Id,
-                (_, tenant) => tenant.Settings)
+            .Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Settings)
             .FirstOrDefaultAsync(cancellationToken);
 
         return settings?.PasswordPolicy.SessionTimeoutMinutes;

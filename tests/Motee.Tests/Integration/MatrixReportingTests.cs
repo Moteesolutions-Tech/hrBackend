@@ -68,16 +68,29 @@ public class MatrixReportingTests(PostgresFixture fixture)
     {
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
+        // Named rather than inline, so the membership below points at
+        // this same account.
+        Guid seededUserId = Guid.NewGuid();
+
         seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
         {
-            Id = Guid.NewGuid(),
-            TenantId = _tenantId,
-            EmployeeId = employeeId,
+            Id = seededUserId,
             FirstName = handle,
             LastName = "Adeyemi",
             Email = $"{handle}-login@acme.com",
             NormalizedEmail = $"{handle.ToUpperInvariant()}-LOGIN@ACME.COM",
             EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Ties this account to the company: ICurrentEmployee reads the membership.
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = seededUserId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
             CreatedAt = DateTimeOffset.UtcNow,
         });
 

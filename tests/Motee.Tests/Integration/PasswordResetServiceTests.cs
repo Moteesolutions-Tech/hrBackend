@@ -28,6 +28,10 @@ public class PasswordResetServiceTests(PostgresFixture fixture)
         public string LastCode => Regex.Match(Sent[^1].TextBody, @"\b\d{6}\b").Value;
     }
 
+    // The session's company. Refresh tokens carry it now rather than reading it off the
+    // account, so a test issuing one has to say which company it is for.
+    private Guid _tenantId;
+
     private async Task<(Guid UserId, RecordingEmailSender Mail, ServiceProvider Provider)> ArrangeAsync()
     {
         await fixture.ResetAsync();
@@ -43,6 +47,8 @@ public class PasswordResetServiceTests(PostgresFixture fixture)
         });
 
         Assert.True(registration.Succeeded, string.Join("; ", registration.Errors));
+
+        _tenantId = registration.TenantId;
 
         RecordingEmailSender mail = new();
         ServiceProvider provider = fixture.BuildProvider(services =>
@@ -100,7 +106,7 @@ public class PasswordResetServiceTests(PostgresFixture fixture)
         await using ServiceProvider owned = provider;
 
         IssuedRefreshToken session = await Resolve<IRefreshTokenService>(owned)
-            .IssueAsync(userId, null);
+            .IssueAsync(userId, _tenantId, null);
 
         await Resolve<IPasswordResetService>(owned).RequestAsync(Email);
         await Resolve<IPasswordResetService>(owned).ResetAsync(Email, mail.LastCode, NewPassword);

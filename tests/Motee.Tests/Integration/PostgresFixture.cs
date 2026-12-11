@@ -280,7 +280,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             + "employee_skills, position_skills, skills, "
             + "employee_qualifications, employee_background_checks, employee_preferences, "
             + "employee_bank_details, employee_identity_documents, employee_medical, "
-            + "employees, departments, users, tenants RESTART IDENTITY CASCADE;");
+            + "employees, departments, tenant_memberships, users, tenants RESTART IDENTITY CASCADE;");
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
