@@ -70,6 +70,12 @@ public class SelfServiceReadGateTests
         ["EmployeesController.List"] = "EmployeeQuery.Scope narrows this.",
         ["EmployeesController.Get"] = "Reachability checked against the granted scope.",
         ["EmployeesController.Guarantors"] = "Reachability narrowed in the controller.",
+
+        // Same narrowing as the guarantors beside it, and Self scope is what makes it
+        // serve self-service: somebody reading the documents they filed themselves.
+        // The files behind the ids are checked again on the way out, in
+        // FileUploadService.ReadableAsync.
+        ["EmployeesController.JoinerDocuments"] = "Reachability narrowed in the controller.",
         ["EmployeesController.ChangeRequests"] = "Reachability narrowed against the granted scope.",
         ["AssetsController.List"] = "AssetQuery.Scope narrows this.",
         ["AssetsController.Get"] = "AssetQuery.Scope narrows this.",
