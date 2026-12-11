@@ -47,6 +47,7 @@ public class FileReachTests(PostgresFixture fixture)
     private Guid _adasStrayUpload;
     private Guid _adasAvatar;
     private Guid _projectDocument;
+    private Guid _adasFiledDocument;
 
     private async Task<ApiFactory> ArrangeAsync()
     {
@@ -92,6 +93,12 @@ public class FileReachTests(PostgresFixture fixture)
             _adasStrayUpload = AddFile(scoped, FilePurpose.EmployeeDocument, _adaUserId);
 
             _adasAvatar = AddFile(scoped, FilePurpose.EmployeeAvatar, _adaUserId);
+
+            // How the Employee Documents panel files things: uploaded by whoever is at
+            // the keyboard, owned by the employee it is about, and referenced by no
+            // other table. The owner column is the only link there is.
+            _adasFiledDocument = AddFile(
+                scoped, FilePurpose.EmployeeDocument, Guid.NewGuid(), ownerId: _adaId);
 
             Employee ada = scoped.Employees.Local.First(employee => employee.Id == _adaId);
             ada.AvatarFileId = _adasAvatar;
@@ -218,6 +225,61 @@ public class FileReachTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    // The regression this nearly shipped with.
+    //
+    // A document filed against an employee through the Employee Documents panel is
+    // referenced by no table at all: the panel uploads it with the employee as owner and
+    // lists it back by owner, so stored_files.owner_id is the only link that exists.
+    // Reading only the referencing tables made every one of those files unreachable by
+    // anybody except whoever uploaded it — including the employee whose document it is.
+    [SkippableFact]
+    public async Task ADocumentFiledAgainstThemIsReadableByThemselves()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        using ApiFactory api = await ArrangeAsync();
+
+        api.ActingAs = _adaUserId;
+        api.ActingEmployee = _adaId;
+
+        HttpResponseMessage response = await api.CreateClient()
+            .GetAsync($"/api/v1/files/{_adasFiledDocument:D}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [SkippableFact]
+    public async Task ADocumentFiledAgainstThemIsReadableByWhoeverMayReadThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        using ApiFactory api = await ArrangeAsync();
+
+        Guid hrUserId = Guid.NewGuid();
+
+        await GrantEmployeesViewAsync(hrUserId);
+
+        api.ActingAs = hrUserId;
+        api.ActingEmployee = null;
+
+        HttpResponseMessage response = await api.CreateClient()
+            .GetAsync($"/api/v1/files/{_adasFiledDocument:D}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    // And still not by a colleague with no reach over them, which is the point of all
+    // of this.
+    [SkippableFact]
+    public async Task ADocumentFiledAgainstSomebodyElseStaysOutOfReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient()
+            .GetAsync($"/api/v1/files/{_adasFiledDocument:D}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
     // Reached through GET /projects/{id}/documents/{documentId}/download, which checks
     // the project's own permission. The generic route must not be a way around it.
     [SkippableFact]
@@ -338,7 +400,11 @@ public class FileReachTests(PostgresFixture fixture)
         return fileId;
     }
 
-    private Guid AddFile(MoteeDbContext seed, FilePurpose purpose, Guid uploadedBy)
+    private Guid AddFile(
+        MoteeDbContext seed,
+        FilePurpose purpose,
+        Guid uploadedBy,
+        Guid? ownerId = null)
     {
         Guid id = Guid.NewGuid();
 
@@ -347,6 +413,7 @@ public class FileReachTests(PostgresFixture fixture)
             Id = id,
             TenantId = _tenantId,
             Purpose = purpose,
+            OwnerId = ownerId,
             FileName = $"{purpose}-{id:N}.pdf",
             ContentType = "application/pdf",
             SizeBytes = 1024,
