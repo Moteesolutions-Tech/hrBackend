@@ -14,7 +14,7 @@ internal sealed class EmployeeInviteEmailTemplate : IEmailTemplate<EmployeeInvit
         bool credentialsOnly = model.Purpose == InvitationPurpose.Credentials;
 
         // Three readers, not two. Somebody already on Motee is choosing nothing and
-        // being set up with nothing: they confirm with the password they have. Telling
+        // being set up with nothing: they confirm with a code sent to this address. Telling
         // them to pick one would send them to the reset flow for no reason.
         string subject = model.AccountExists
             ? "You have been invited to join a company on Motee"
@@ -24,7 +24,8 @@ internal sealed class EmployeeInviteEmailTemplate : IEmailTemplate<EmployeeInvit
 
         string opening = model.AccountExists
             ? "You have been invited to join a company on Motee. "
-                + "Confirm with your existing Motee password to accept."
+                + "You will confirm with a code sent to this address — your password "
+                + "stays as it is."
             : credentialsOnly
                 ? "Your employer has set up your Motee account. Choose a password to sign in."
                 : "You have been invited to complete your onboarding.";

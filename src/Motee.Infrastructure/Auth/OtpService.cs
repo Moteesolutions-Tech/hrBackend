@@ -162,6 +162,7 @@ internal sealed class OtpService(
     {
         OtpPurpose.EmailVerification => "motee:email-verification",
         OtpPurpose.PasswordReset => "motee:password-reset",
+        OtpPurpose.JoinCompany => "motee:join-company",
         _ => throw new ArgumentOutOfRangeException(nameof(purpose)),
     };
 

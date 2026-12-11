@@ -197,4 +197,59 @@ public class AccessLevelMergeTests
             ["Line Manager", "Recruiter"],
             AccessLevelPermissions.WhichGrant(held, Employees, PermissionAction.View));
     }
+
+    // A level that opens nothing cannot narrow one that opens something.
+    //
+    // The Employee level is seeded with no modules and Self scope, to be assignable and
+    // visible rather than to grant anything — and an invitation with no level chosen now
+    // lands on it. Intersecting its scope with a real one clamped every later grant: an
+    // HR Admin added on top held the whole permission matrix and reached only their own
+    // record. Full permissions over nobody, and nothing on the screen said why.
+    //
+    // Levels that do grant modules still narrow each other. That rule is what stops
+    // "also make them a Recruiter" widening what a department-scoped level could reach.
+    [Fact]
+    public void ALevelGrantingNothingDoesNotNarrowOneThatGrantsSomething()
+    {
+        AccessLevelPermissions floor = Level(new DataScope { Kind = DataScopeKind.Self });
+
+        AccessLevelPermissions hrAdmin = Level(
+            DataScope.Everything,
+            Module(Employees, true, PermissionAction.View, PermissionAction.Edit));
+
+        AccessLevelPermissions merged = AccessLevelPermissions.Merge([floor, hrAdmin]);
+
+        Assert.Equal(DataScopeKind.All, merged.Scope.Kind);
+        Assert.Contains(PermissionAction.Edit, ActionsFor(merged, Employees));
+    }
+
+    // The safeguard the rule exists for, kept intact: two levels that both grant
+    // something still reach only as far as the narrower one.
+    [Fact]
+    public void TwoLevelsThatBothGrantSomethingStillTakeTheNarrowest()
+    {
+        AccessLevelPermissions departmentScoped = Level(
+            new DataScope { Kind = DataScopeKind.Department, DepartmentIds = [Engineering] },
+            Module(Employees, true, PermissionAction.View));
+
+        AccessLevelPermissions companyWide = Level(
+            DataScope.Everything,
+            Module(Leave, true, PermissionAction.View));
+
+        AccessLevelPermissions merged =
+            AccessLevelPermissions.Merge([departmentScoped, companyWide]);
+
+        Assert.Equal(DataScopeKind.Department, merged.Scope.Kind);
+    }
+
+    // Nobody holding only empty levels gets widened by this.
+    [Fact]
+    public void HoldingOnlyEmptyLevelsReachesNoFurtherThanTheyDid()
+    {
+        AccessLevelPermissions floor = Level(new DataScope { Kind = DataScopeKind.Self });
+
+        AccessLevelPermissions merged = AccessLevelPermissions.Merge([floor, floor]);
+
+        Assert.Equal(DataScopeKind.Self, merged.Scope.Kind);
+    }
 }

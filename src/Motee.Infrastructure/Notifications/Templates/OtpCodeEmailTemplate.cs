@@ -13,6 +13,7 @@ internal sealed class OtpCodeEmailTemplate : IEmailTemplate<OtpCodeEmail>
         {
             OtpPurpose.EmailVerification => "confirm your email address",
             OtpPurpose.PasswordReset => "reset your password",
+            OtpPurpose.JoinCompany => "join a company on the account you already have",
             _ => throw new ArgumentOutOfRangeException(nameof(model)),
         };
 
@@ -22,6 +23,7 @@ internal sealed class OtpCodeEmailTemplate : IEmailTemplate<OtpCodeEmail>
             {
                 OtpPurpose.EmailVerification => "Verify your Motee account",
                 OtpPurpose.PasswordReset => "Reset your Motee password",
+                OtpPurpose.JoinCompany => "Your code to join a company on Motee",
                 _ => throw new ArgumentOutOfRangeException(nameof(model)),
             },
 
