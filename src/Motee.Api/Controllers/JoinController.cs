@@ -282,6 +282,52 @@ public class JoinController(
             : Failure<object>(StatusFor(result.Outcome), MessageFor(result.Outcome));
     }
 
+    // A code for somebody who is already on Motee, so they can join this company without
+    // being asked for the password they use at another one.
+    //
+    // Takes no address. It goes to the one on the invitation, which is the mailbox the
+    // link already reached — accepting an address here would make this a way to send
+    // codes anywhere.
+    //
+    // Answers the same whether or not an account exists, except for saying which: that
+    // is not a disclosure, because the person holding this link was sent it, and the
+    // screen has to know whether to ask for a code or a new password.
+    [HttpPost("{token}/code")]
+    [ProducesResponseType<JoinCodeResponse>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> SendCode(string token, CancellationToken cancellationToken)
+    {
+        JoinCodeResult result = await invitations.SendJoinCodeAsync(token, cancellationToken);
+
+        if (result.Outcome != InvitationOutcome.Valid)
+        {
+            return Failure<object?>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+        }
+
+        if (!result.AccountExists)
+        {
+            return Ok(
+                new JoinCodeResponse { AccountExists = false, Sent = false },
+                "No account exists for this address yet, so no code is needed.");
+        }
+
+        // Refused during the cooldown. Said with the wait rather than silently, so the
+        // screen can count down instead of looking broken.
+        if (!result.Sent)
+        {
+            return Failure<object?>(
+                MoteeStatusCodes.TooManyRequests,
+                $"A code was sent recently. Ask again in {result.RetryAfter.TotalSeconds:F0} seconds.");
+        }
+
+        return Ok(
+            new JoinCodeResponse
+            {
+                AccountExists = true,
+                Sent = true,
+            },
+            "We have emailed you a code.");
+    }
+
     [HttpPost("{token}")]
     [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Accept(
@@ -361,9 +407,18 @@ public class JoinController(
         AcceptInviteOutcome.Expired => MoteeStatusCodes.Gone,
         AcceptInviteOutcome.AlreadyUsed or AcceptInviteOutcome.AccountExists => MoteeStatusCodes.Conflict,
 
-        // The address is already on Motee and the password offered is not its own. 401
+        // The address is already on Motee and the code offered is not the one sent. 401
         // for the same reason login uses it: the credential is wrong, not the request.
-        AcceptInviteOutcome.WrongPassword => MoteeStatusCodes.Unauthorized,
+        AcceptInviteOutcome.InvalidCode or AcceptInviteOutcome.CodeExpired =>
+            MoteeStatusCodes.Unauthorized,
+
+        // Nothing was offered to check. That is a malformed submission rather than a
+        // refused credential, so the client can tell "ask them for the code" from
+        // "the code they gave is wrong".
+        AcceptInviteOutcome.CodeRequired => MoteeStatusCodes.InvalidRequest,
+
+        // Closed for now, not wrong forever. 429 says to wait and ask for another.
+        AcceptInviteOutcome.TooManyAttempts => MoteeStatusCodes.TooManyRequests,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -379,11 +434,16 @@ public class JoinController(
             "Password must be at least 8 characters.",
 
         // Named, because the generic fallback sent somebody hunting through a server log
-        // for a message the API already knew: they are on Motee at another company and
-        // this is the one place a password is checked rather than chosen.
-        AcceptInviteOutcome.WrongPassword =>
-            "You already have a Motee account for this address. Enter the password you "
-            + "sign in with, or use Forgot password to reset it.",
+        // for a message the API already knew.
+        AcceptInviteOutcome.CodeRequired =>
+            "You already have a Motee account for this address. Enter the code we emailed "
+            + "you to join this company.",
+        AcceptInviteOutcome.InvalidCode =>
+            "That code is not right. Check the email we sent, or ask for a new code.",
+        AcceptInviteOutcome.CodeExpired =>
+            "That code has expired. Ask for a new one.",
+        AcceptInviteOutcome.TooManyAttempts =>
+            "Too many attempts. Ask for a new code and try again.",
         _ => "Could not complete your onboarding.",
     };
 }
@@ -417,6 +477,15 @@ public sealed record JoinPhotoResponse
 {
     // The stored file's id, to reference when the pack is submitted.
     public Guid? FileId { get; init; }
+}
+
+public sealed record JoinCodeResponse
+{
+    // Whether this address already has a Motee account, which is what decides the
+    // screen: a code to confirm with, or a password to choose.
+    public required bool AccountExists { get; init; }
+
+    public required bool Sent { get; init; }
 }
 
 public sealed record JoinDocumentResponse

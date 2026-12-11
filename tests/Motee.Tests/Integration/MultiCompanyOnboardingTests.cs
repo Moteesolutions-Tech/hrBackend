@@ -1,5 +1,7 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Notifications;
 using Motee.Application.Auth;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
@@ -26,9 +28,11 @@ namespace Motee.Tests.Integration;
 // then refused, which is why onboarding a contractor already on Motee produced a saved
 // employee and two conflicts.
 //
-// The second company never learns their password and never sets it. Accepting proves
-// they hold it, which is the consent — an administrator typing an address must not be
-// able to attach a stranger's account, or change its password.
+// The second company never learns their password, never sets it, and never asks for
+// it. Accepting is confirmed with a code mailed to the address the invitation reached
+// — an administrator typing an address must not be able to attach a stranger's
+// account, and nobody should be taught to type one employer's password into another
+// employer's form.
 [Collection(PostgresCollection.Name)]
 public class MultiCompanyOnboardingTests(PostgresFixture fixture)
 {
@@ -41,7 +45,24 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
         Guid AdaUserId,
         Guid Beta,
         Guid DepartmentId,
-        ServiceProvider Provider);
+        ServiceProvider Provider,
+        Mailbox Mail);
+
+    // Captures what was sent, so a test can read the code out of it the way the person
+    // joining reads it out of their inbox.
+    private sealed class Mailbox : IEmailSender
+    {
+        private readonly List<EmailMessage> _sent = [];
+
+        public Task SendAsync(EmailMessage message, CancellationToken cancellationToken = default)
+        {
+            _sent.Add(message);
+
+            return Task.CompletedTask;
+        }
+
+        public string LastCode => Regex.Match(_sent[^1].TextBody, @"\b\d{6}\b").Value;
+    }
 
     // Ada registers Acme, so she has an account and a password of her own. Beta is a
     // separate company that is about to hire her, and the provider is pointed at Beta
@@ -84,7 +105,11 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
             await seed.SaveChangesAsync();
         }
 
-        ServiceProvider provider = fixture.BuildProvider();
+        Mailbox mail = new();
+
+        ServiceProvider provider = fixture.BuildProvider(
+            services => services.AddSingleton<IEmailSender>(mail));
+
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = beta.TenantId;
 
         DepartmentResult department = await provider.CreateScope().ServiceProvider
@@ -96,7 +121,19 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
             acme.UserId,
             beta.TenantId,
             department.Department!.Id,
-            provider);
+            provider,
+            mail);
+    }
+
+    // What the person joining does: ask for a code, then read it out of their mail.
+    private static async Task<string> CodeForAsync(Scene scene, string token)
+    {
+        JoinCodeResult sent = await Invites(scene.Provider).SendJoinCodeAsync(token);
+
+        Assert.True(sent.Succeeded, $"{sent.Outcome} / account exists: {sent.AccountExists}");
+        Assert.True(sent.AccountExists);
+
+        return scene.Mail.LastCode;
     }
 
     private static IEmployeeInvitationService Invites(ServiceProvider provider) =>
@@ -173,11 +210,11 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
     }
 
     // There is no password for them to choose, so the page must not ask them to choose
-    // one. A flag rather than a third Purpose, because the two questions are
+    // one — nor for the one they already have, which belongs to another company. A flag rather than a third Purpose, because the two questions are
     // independent: Purpose says whether there is a profile to fill in, and somebody
     // invited through Send Invite has one whether or not they hold an account already.
     [SkippableFact]
-    public async Task TheirLinkAsksForThePasswordTheyAlreadyHave()
+    public async Task TheirLinkSaysTheyWillConfirmWithACode()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         Scene scene = await ArrangeAsync();
@@ -222,8 +259,9 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
         Guid employeeId = await HireAsync(owned, scene.DepartmentId);
         IssueInviteResult issued = await Invites(owned).IssueAsync(employeeId);
 
-        AcceptInviteResult accepted = await Invites(owned)
-            .AcceptAsync(issued.Token!, new AcceptInviteRequest { Password = TheirPassword });
+        AcceptInviteResult accepted = await Invites(owned).AcceptAsync(
+            issued.Token!,
+            new AcceptInviteRequest { Code = await CodeForAsync(scene, issued.Token!) });
 
         Assert.True(accepted.Succeeded, accepted.Outcome.ToString());
 
@@ -254,7 +292,7 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
     // The consent. Without it, typing an address into the employee form would be enough
     // to attach somebody else's account to your company.
     [SkippableFact]
-    public async Task TheWrongPasswordJoinsNobody()
+    public async Task TheWrongCodeJoinsNobody()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         Scene scene = await ArrangeAsync();
@@ -263,10 +301,13 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
         Guid employeeId = await HireAsync(owned, scene.DepartmentId);
         IssueInviteResult issued = await Invites(owned).IssueAsync(employeeId);
 
-        AcceptInviteResult accepted = await Invites(owned)
-            .AcceptAsync(issued.Token!, new AcceptInviteRequest { Password = "not-her-password" });
+        // A code was sent, so one exists to get wrong.
+        _ = await CodeForAsync(scene, issued.Token!);
 
-        Assert.Equal(AcceptInviteOutcome.WrongPassword, accepted.Outcome);
+        AcceptInviteResult accepted = await Invites(owned)
+            .AcceptAsync(issued.Token!, new AcceptInviteRequest { Code = "000000" });
+
+        Assert.Equal(AcceptInviteOutcome.InvalidCode, accepted.Outcome);
 
         Assert.Single(await MembershipsAsync(scene.AdaUserId));
     }
@@ -299,7 +340,9 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
         IssueInviteResult issued = await Invites(owned).IssueAsync(employeeId);
 
         Assert.True((await Invites(owned)
-                .AcceptAsync(issued.Token!, new AcceptInviteRequest { Password = TheirPassword }))
+                .AcceptAsync(
+                    issued.Token!,
+                    new AcceptInviteRequest { Code = await CodeForAsync(scene, issued.Token!) }))
             .Succeeded);
 
         ApplicationUser after = await SnapshotAsync(scene.AdaUserId);
@@ -337,9 +380,11 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
 
         Guid employeeId = await HireAsync(owned, scene.DepartmentId);
 
+        string token = (await Invites(owned).IssueAsync(employeeId)).Token!;
+
         await Invites(owned).AcceptAsync(
-            (await Invites(owned).IssueAsync(employeeId)).Token!,
-            new AcceptInviteRequest { Password = TheirPassword });
+            token,
+            new AcceptInviteRequest { Code = await CodeForAsync(scene, token) });
 
         Assert.True((await SnapshotAsync(scene.AdaUserId)).EmailConfirmed);
     }
@@ -356,7 +401,7 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
         IssueInviteResult issued = await Invites(owned).IssueAsync(employeeId);
 
         await Invites(owned).AcceptAsync(
-            issued.Token!, new AcceptInviteRequest { Password = TheirPassword });
+            issued.Token!, new AcceptInviteRequest { Code = await CodeForAsync(scene, issued.Token!) });
 
         LoginResult atBeta = await SignInAsync(owned, scene.Beta, TheirPassword);
 
@@ -375,9 +420,11 @@ public class MultiCompanyOnboardingTests(PostgresFixture fixture)
 
         Guid employeeId = await HireAsync(owned, scene.DepartmentId);
 
+        string token = (await Invites(owned).IssueAsync(employeeId)).Token!;
+
         await Invites(owned).AcceptAsync(
-            (await Invites(owned).IssueAsync(employeeId)).Token!,
-            new AcceptInviteRequest { Password = TheirPassword });
+            token,
+            new AcceptInviteRequest { Code = await CodeForAsync(scene, token) });
 
         IssueInviteResult again = await Invites(owned).IssueAsync(employeeId);
 

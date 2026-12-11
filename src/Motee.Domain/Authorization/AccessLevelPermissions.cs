@@ -72,8 +72,26 @@ public sealed record AccessLevelPermissions
             }
         }
 
-        DataScope scope = held
-            .Select(level => level.Scope)
+        // Only levels that actually open something get a say in how far the holder
+        // reaches. A level granting no module has no records to be narrow about, and
+        // letting it intersect clamped everything else to its scope.
+        //
+        // That is not hypothetical: the seeded Employee level grants nothing and is
+        // scoped to Self, and an invitation with no level chosen lands on it. Adding
+        // HR Admin on top then produced the whole permission matrix reaching one
+        // record — full rights over nobody, with nothing on screen to explain it.
+        //
+        // Levels that do grant modules still narrow one another, which is the rule
+        // that stops "also make them a Recruiter" widening what a department-scoped
+        // level could already read.
+        List<DataScope> opening =
+        [
+            .. held
+                .Where(level => level.Modules.Any(module => module.Access))
+                .Select(level => level.Scope),
+        ];
+
+        DataScope scope = (opening.Count > 0 ? opening : [.. held.Select(level => level.Scope)])
             .Aggregate(DataScope.Intersect);
 
         return new AccessLevelPermissions

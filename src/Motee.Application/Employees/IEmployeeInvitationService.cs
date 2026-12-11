@@ -61,6 +61,16 @@ public interface IEmployeeInvitationService
         JoinFileUpload upload,
         CancellationToken cancellationToken = default);
 
+    // Mails a code to somebody who is already on Motee, so they can join this company
+    // without being asked for the password they use at another one.
+    //
+    // The address is not a parameter and must not be: it comes from the invitation, so
+    // the code can only ever go where the link already went. Taking it from the caller
+    // would turn this into a way to post codes to arbitrary mailboxes.
+    Task<JoinCodeResult> SendJoinCodeAsync(
+        string token,
+        CancellationToken cancellationToken = default);
+
     Task<AcceptInviteResult> AcceptAsync(
         string token,
         AcceptInviteRequest request,
@@ -230,7 +240,19 @@ public sealed record InvitationPreview
 // move someone into another department.
 public sealed record AcceptInviteRequest : SelfProfileRequest
 {
-    public required string Password { get; init; }
+    // Chosen, for somebody who has no account yet. Ignored when they already have one:
+    // joining a second company does not set a password, and must not change the one
+    // they sign in with elsewhere.
+    public string? Password { get; init; }
+
+    // The code mailed to them, for somebody who is already on Motee.
+    //
+    // Their password is not asked for, and deliberately: an administrator at the
+    // inviting company must never be in a position to collect it, and the person
+    // joining should not have to type a credential belonging to another company into
+    // a form this one rendered. A code proves the same mailbox the invitation reached,
+    // which is already the thing that can reset that password.
+    public string? Code { get; init; }
 }
 
 // What a join token is allowed to touch. Resolved from the token alone, across tenants,
@@ -301,6 +323,23 @@ public sealed record JoinDocumentResult
         new() { Outcome = InvitationOutcome.Valid, Pack = pack };
 }
 
+public sealed record JoinCodeResult
+{
+    public required InvitationOutcome Outcome { get; init; }
+
+    // False when nobody holds this address yet, which is not a failure: that person
+    // chooses a password instead and needs no code at all.
+    public bool AccountExists { get; init; }
+
+    public bool Sent { get; init; }
+
+    // Set when a resend was refused during the cooldown, so the screen can say how long
+    // rather than appearing to do nothing.
+    public TimeSpan RetryAfter { get; init; }
+
+    public bool Succeeded => Outcome == InvitationOutcome.Valid && Sent;
+}
+
 public enum AcceptInviteOutcome
 {
     Succeeded,
@@ -317,11 +356,20 @@ public enum AcceptInviteOutcome
 
     // They are already on Motee and the password offered is not theirs. Reported apart
     // from WeakPassword because the two ask for opposite things — one for a better
-    // password, this one for the password they already have.
+    // password, this one for the code mailed to them.
     //
     // Nothing is disclosed by saying so. The link already told them an account exists,
     // and the link only ever reached their own mailbox.
-    WrongPassword,
+    CodeRequired,
+
+    // Wrong, or already spent. The two are reported as one: telling somebody a code was
+    // right but used is of no help to them and of some help to anybody guessing.
+    InvalidCode,
+
+    CodeExpired,
+
+    // Enough wrong attempts that the challenge is closed. They ask for a new code.
+    TooManyAttempts,
 }
 
 public sealed record AcceptInviteResult

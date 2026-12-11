@@ -8,6 +8,7 @@ using Motee.Application.Employees;
 using Motee.Application.Tenancy;
 using Motee.Application.Files;
 using Motee.Application.Notifications;
+using Motee.Domain.Auth;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
@@ -30,6 +31,7 @@ internal sealed class EmployeeInvitationService(
     IEmailDispatcher emailDispatcher,
     AppLinks links,
     IFileUploadService files,
+    IOtpService otp,
     IRequestContext requestContext,
     ICurrentTenant currentTenant,
     TimeProvider timeProvider) : IEmployeeInvitationService
@@ -533,6 +535,40 @@ internal sealed class EmployeeInvitationService(
         };
     }
 
+    public async Task<JoinCodeResult> SendJoinCodeAsync(
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        (InvitationOutcome outcome, Employee? employee) = await JoinerAsync(token, cancellationToken);
+
+        if (employee is null)
+        {
+            return new JoinCodeResult { Outcome = outcome };
+        }
+
+        // Platform-wide on purpose: the question is whether this address has an account
+        // anywhere, because that is what decides between a code and a chosen password.
+        ApplicationUser? existing = await userManager.FindByEmailAsync(employee.Email);
+
+        if (existing is null)
+        {
+            // Not a failure. Nobody holds this address, so there is nothing to confirm
+            // against and nothing to send — they pick a password instead.
+            return new JoinCodeResult { Outcome = InvitationOutcome.Valid, AccountExists = false };
+        }
+
+        OtpIssueResult issued = await otp.IssueAsync(
+            existing.Id, OtpPurpose.JoinCompany, cancellationToken);
+
+        return new JoinCodeResult
+        {
+            Outcome = InvitationOutcome.Valid,
+            AccountExists = true,
+            Sent = issued.Sent,
+            RetryAfter = issued.RetryAfter,
+        };
+    }
+
     public async Task<JoinDocumentResult> UploadDocumentAsync(
         string token,
         JoinerDocumentKind kind,
@@ -656,16 +692,33 @@ internal sealed class EmployeeInvitationService(
 
         if (existing is not null)
         {
-            // They are on Motee already. The password on this form is a check, never a
-            // change: an administrator here must not be able to rewrite the credential
-            // of an account that belongs to somebody else's company, and holding the
-            // link does not prove they hold the account.
+            // They are on Motee already, so a code is what they confirm with — never the
+            // password they use at their other company.
             //
-            // So this is the consent. The link proves the mailbox, the password proves
-            // the account, and neither alone is enough to attach a stranger.
-            if (!await userManager.CheckPasswordAsync(existing, request.Password))
+            // Asking for that password put it through a form this company rendered, for
+            // an account this company has nothing to do with. It also taught people that
+            // typing an existing Motee password into a new employer's page is normal,
+            // which is the habit every credential-phishing page relies on.
+            //
+            // A code is no weaker. It proves control of the mailbox the invitation
+            // reached, and that mailbox can already reset the password — so it stands
+            // for exactly the authority it needs to and no more.
+            if (string.IsNullOrWhiteSpace(request.Code))
             {
-                return AcceptInviteResult.Failed(AcceptInviteOutcome.WrongPassword);
+                return AcceptInviteResult.Failed(AcceptInviteOutcome.CodeRequired);
+            }
+
+            OtpAttemptOutcome verdict = await otp.VerifyAsync(
+                existing.Id, OtpPurpose.JoinCompany, request.Code, cancellationToken);
+
+            if (verdict != OtpAttemptOutcome.Verified)
+            {
+                return AcceptInviteResult.Failed(verdict switch
+                {
+                    OtpAttemptOutcome.Expired => AcceptInviteOutcome.CodeExpired,
+                    OtpAttemptOutcome.LockedOut => AcceptInviteOutcome.TooManyAttempts,
+                    _ => AcceptInviteOutcome.InvalidCode,
+                });
             }
 
             // Their account is their own: the password, the name they registered with
@@ -676,8 +729,8 @@ internal sealed class EmployeeInvitationService(
             // The one exception, and only in the direction that unblocks them. Somebody
             // who registered and never verified would otherwise hold a membership they
             // cannot use at either company — and the proof is already in hand, because
-            // the link reached their mailbox and they produced the password, which is
-            // everything the verification flow asks for.
+            // the link reached their mailbox and they produced a code sent to it, which
+            // is everything the verification flow asks for.
             user.EmailConfirmed = true;
         }
         else
@@ -701,6 +754,13 @@ internal sealed class EmployeeInvitationService(
                 // however long the policy says.
                 PasswordChangedAt = now,
             };
+
+            // Chosen here, and required here: nobody has an account to confirm against,
+            // so this is the one branch where the password field is the point.
+            if (string.IsNullOrWhiteSpace(request.Password))
+            {
+                return AcceptInviteResult.Failed(AcceptInviteOutcome.WeakPassword);
+            }
 
             IdentityResult creation = await userManager.CreateAsync(user, request.Password);
 
