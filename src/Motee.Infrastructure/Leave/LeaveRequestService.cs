@@ -102,6 +102,8 @@ internal sealed class LeaveRequestService(
             Reason = Trimmed(request.Reason),
             Notes = Trimmed(request.Notes),
             ReliefEmployeeId = request.ReliefEmployeeId,
+            ContactPhone = Trimmed(request.ContactPhone),
+            ContactAddress = Trimmed(request.ContactAddress),
             SubmittedByUserId = CurrentUser(),
             SubmittedAt = now,
             CreatedAt = now,
@@ -558,6 +560,8 @@ internal sealed class LeaveRequestService(
                 .Where(employee => employee.Id == request.ReliefEmployeeId)
                 .Select(employee => employee.FirstName + " " + employee.LastName)
                 .FirstOrDefault(),
+            ContactPhone = request.ContactPhone,
+            ContactAddress = request.ContactAddress,
             SubmittedAt = request.SubmittedAt,
             DecidedAt = request.DecidedAt,
             CancelledAt = request.CancelledAt,

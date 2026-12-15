@@ -91,6 +91,16 @@ public class LeaveRequest : ITenantScoped
     // absences should be able to see the clash.
     public Guid? ReliefEmployeeId { get; set; }
 
+    // Where to reach them while they are away, if it is not where they usually are.
+    //
+    // Kept on the request rather than on the employee on purpose: a number for one trip
+    // and an address for one fortnight are true of that absence and not afterwards.
+    // Writing them to the profile would overwrite the contact details the company
+    // actually holds, which are the ones to use when somebody is back.
+    public string? ContactPhone { get; set; }
+
+    public string? ContactAddress { get; set; }
+
     public Guid? SubmittedByUserId { get; set; }
 
     public DateTimeOffset SubmittedAt { get; set; }

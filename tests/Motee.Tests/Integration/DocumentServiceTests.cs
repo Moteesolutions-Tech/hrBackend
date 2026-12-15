@@ -1092,4 +1092,108 @@ public class DocumentServiceTests(PostgresFixture fixture)
             (await Resolve<IDocumentService>(provider).SaveMyFolderAsync(
                 null, new MyFolderRequest { Name = "Mine" })).Outcome);
     }
+
+    // ── one person's file, read by somebody else ────────────────────────────
+    //
+    // The same four routes as MineAsync, asked about a named person instead of the
+    // caller. HR opening a profile could not answer "what is on this person's file"
+    // without being that person: the library filter has no employee id to give it,
+    // because a document has no employee column — who it reaches is a matter of global
+    // assignment, a share row, a department, or who uploaded it, and only the service
+    // resolving all four can say.
+
+    [SkippableFact]
+    public async Task OnePersonsFileHoldsWhateverReachesThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid global = (await documents.CreateAsync(
+            await DocumentAsync(provider, assignment: AssignmentScope.Global))).Document!.Id;
+
+        Guid shared = (await documents.CreateAsync(await DocumentAsync(provider))).Document!.Id;
+
+        await documents.ShareAsync(shared, new ShareDocumentRequest
+        {
+            EmployeeId = _employeeId,
+            Permission = DocumentPermission.Download,
+        });
+
+        Guid uploaded = await UploadMineAsync(provider);
+
+        IReadOnlyList<DocumentDto> theirs =
+            (await documents.ForEmployeeAsync(Viewer.Everything, _employeeId))!;
+
+        Guid[] expected = [.. new[] { global, shared, uploaded }.Order()];
+        Guid[] onFile = [.. theirs.Select(document => document.Id).Order()];
+
+        Assert.Equal(expected, onFile);
+    }
+
+    // The same answer either way round, because it is the same resolution — if these
+    // two could diverge, HR and the employee would be looking at different files.
+    [SkippableFact]
+    public async Task ItIsTheSameListThePersonSeesThemselves()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        await documents.CreateAsync(
+            await DocumentAsync(provider, assignment: AssignmentScope.Global));
+
+        await UploadMineAsync(provider);
+
+        Guid[] mine = [.. (await documents.MineAsync()).Select(document => document.Id)];
+
+        Guid[] asked =
+        [
+            .. (await documents.ForEmployeeAsync(Viewer.Everything, _employeeId))!
+                .Select(document => document.Id),
+        ];
+
+        Assert.Equal(mine, asked);
+    }
+
+    // A document assigned to Sales is on Cara's file and not on Bola's. The department
+    // route is the one that cannot be asked in SQL, so it is the one most likely to be
+    // quietly dropped.
+    [SkippableFact]
+    public async Task TheDepartmentRouteIsResolvedForTheNamedPersonsDepartment()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        await documents.CreateAsync(
+            (await DocumentAsync(provider, assignment: AssignmentScope.Department)) with
+            {
+                AssignedDepartmentIds = [_otherDepartmentId],
+            });
+
+        Assert.Empty((await documents.ForEmployeeAsync(Viewer.Everything, _employeeId))!);
+        Assert.Single((await documents.ForEmployeeAsync(Viewer.Everything, _colleagueId))!);
+    }
+
+    // Narrowed by reach like every other by-id read, and null rather than empty so the
+    // endpoint can answer not found: "reachable, nothing on file" and "none of your
+    // business" must not read the same.
+    [SkippableFact]
+    public async Task AColleaguesFileIsOutOfReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Assert.Null(await documents.ForEmployeeAsync(
+            Viewer.Themselves(_employeeId), _colleagueId));
+
+        Assert.NotNull(await documents.ForEmployeeAsync(
+            Viewer.Themselves(_employeeId), _employeeId));
+    }
 }

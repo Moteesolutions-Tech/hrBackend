@@ -591,6 +591,11 @@ public sealed record ApprovalEventDto
 
     public string? ActorName { get; init; }
 
+    // Who to open when the name on the timeline is clicked. Null for an event with no
+    // account behind it, and for an account with no employee record at this company —
+    // an administrator who is not on the payroll, for one.
+    public Guid? ActorEmployeeId { get; init; }
+
     public string? Note { get; init; }
 
     public required DateTimeOffset At { get; init; }

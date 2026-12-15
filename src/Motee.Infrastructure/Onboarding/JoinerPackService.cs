@@ -20,6 +20,15 @@ internal sealed class JoinerPackService(
     {
         CountryCode country = await CountryAsync(cancellationToken);
 
+        // Tenant-filtered by the ambient tenant the token established, so a joiner sees
+        // their own company's list and no other.
+        List<string> skills = await dbContext.Skills
+            .AsNoTracking()
+            .Where(skill => skill.IsActive)
+            .OrderBy(skill => skill.Name)
+            .Select(skill => skill.Name)
+            .ToListAsync(cancellationToken);
+
         return new JoinerPackRequirementsDto
         {
             CountryCode = country.Value,
@@ -27,6 +36,7 @@ internal sealed class JoinerPackService(
             GuarantorsRequired = country == CountryCode.Nigeria ? 2 : 0,
             CollectsStarterTax = country == CountryCode.UnitedKingdom,
             PrivacyNoticeVersion = PrivacyNotice.CurrentVersion,
+            Skills = skills,
         };
     }
 

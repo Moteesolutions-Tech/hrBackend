@@ -30,6 +30,7 @@ internal sealed class TenantRegistrationService(
     Sickness.SicknessSchemeSeeder sicknessSchemes,
     Benefits.BenefitPlanSeeder benefitPlans,
     Checklists.ChecklistSeeder checklist,
+    Skills.SkillCatalogueSeeder skillCatalogue,
     Workflows.WorkflowSeeder workflows,
     IEmailDispatcher email,
     AppLinks links,
@@ -225,6 +226,17 @@ internal sealed class TenantRegistrationService(
             // same job everywhere, and what differs — the statutory documents
             // — is the joiner pack's business rather than this template's.
             checklist.Seed(tenant.Id);
+
+            // The starter skill catalogue. Not country dependent: "Data Protection" is
+            // the same competency under NDPR and UK GDPR, and the statute belongs in
+            // the policy rather than the name of a skill.
+            //
+            // Seeded rather than left to HR, unlike the other starter content, because
+            // this list is load-bearing. A joiner's skills are matched against it and
+            // against nothing else, and no screen in the product calls POST /skills —
+            // so an empty catalogue is one that stays empty, and every joiner finishes
+            // onboarding being told HR can add their skills for them.
+            skillCatalogue.Seed(tenant.Id);
 
             // Recruitment, preboarding, onboarding and offboarding, as
             // workflows the product fires itself. Seeded after the access

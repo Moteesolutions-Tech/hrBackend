@@ -1,0 +1,60 @@
+namespace Motee.Domain.Common;
+
+// Where a dashboard item or a notice sends somebody.
+//
+// These are the frontend's own paths. They are here because a notification has
+// to carry the place to go along with the thing it is about, and the item is
+// rendered as a real link rather than as something the screen resolves itself.
+//
+// Gathered into one list after five of them rotted unnoticed. Each had been
+// left behind by a reorganisation of the app's routes — assets moved from
+// /organization to /operations, an employee's leave and training moved under
+// /time-off and /growth, employee relations became /admin/grievance — and
+// nothing failed, because a wrong path is still a valid string. They were
+// scattered across six files, so there was nowhere to notice them together.
+//
+// Nothing on this side can check a path against the app's router. One list and
+// a test naming every value is the guard available: a change here is a change
+// the test states, and the pair is reviewed against the frontend's routes.
+public static class ClientRoutes
+{
+    // ── the HR console ──────────────────────────────────────────────────
+
+    public const string Employees = "/organization/employees";
+
+    public const string Assets = "/operations/assets";
+
+    public const string Contracts = "/operations/contracts";
+
+    public const string Documents = "/operations/documents";
+
+    public const string Submissions = "/hr-action-center/submissions";
+
+    // The grievance and disciplinary list. Not under hr-action-center, which is
+    // where it reads as though it should be.
+    public const string EmployeeRelations = "/admin/grievance";
+
+    public const string Attendance = "/time-payroll/attendance";
+
+    // The list. There is no screen for one request on its own, so a notice
+    // about a single booking lands on the list that holds it rather than on a
+    // route that does not exist.
+    public const string Leave = "/time-payroll/leave";
+
+    // ── what an employee is shown ───────────────────────────────────────
+    //
+    // Separate because the HR console refuses them. An employee's own notice
+    // pointing at an HR screen is a dead end even when the route is real.
+
+    public const string MyDocuments = "/employee/documents";
+
+    public const string MyLeave = "/time-off/request";
+
+    public const string MyTraining = "/growth/training";
+
+    public static string Employee(Guid employeeId) =>
+        $"{Employees}/{employeeId}";
+
+    public static string SicknessRecord(Guid recordId) =>
+        $"/time-payroll/sickness/records/{recordId}";
+}

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Motee.Domain.Common;
 using Motee.Domain.Leave;
 using Motee.Domain.Notifications;
 using Motee.Infrastructure.Notifications;
@@ -47,7 +48,7 @@ internal sealed class LeaveNotices(
                 SubjectType = LeaveSubject.Type,
                 Title = $"{name} requested {type}",
                 Body = Describe(booking),
-                Href = $"/time-payroll/leave/requests/{booking.Id}",
+                Href = ClientRoutes.Leave,
 
                 // The chain has started by the time this runs, so a list asking for
                 // "the approver" resolves to whoever it is actually waiting on.
@@ -90,7 +91,7 @@ internal sealed class LeaveNotices(
                 SubjectType = LeaveSubject.Type,
                 Title = $"{name}'s {type} was {verdict}",
                 Body = Describe(booking),
-                Href = $"/time-payroll/leave/requests/{booking.Id}",
+                Href = ClientRoutes.Leave,
                 ReliefEmployeeId = booking.ReliefEmployeeId,
             },
             cancellationToken);

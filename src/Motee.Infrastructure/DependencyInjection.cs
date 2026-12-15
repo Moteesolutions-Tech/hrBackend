@@ -270,6 +270,7 @@ public static class DependencyInjection
         services.AddScoped<
             IEmployeeProfileRecordService, Employees.EmployeeProfileRecordService>();
         services.AddScoped<Application.Skills.ISkillService, Skills.SkillService>();
+        services.AddScoped<Skills.SkillCatalogueSeeder>();
         services.AddScoped<
             Application.Recruitment.IInternalJobService, Recruitment.InternalJobService>();
         // The one copy of "which employees does this scope reach", used by every

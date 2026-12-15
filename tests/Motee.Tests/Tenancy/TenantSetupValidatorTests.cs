@@ -144,19 +144,30 @@ public class TenantSetupValidatorTests
     // more selected modules do not exist" — the interface offering what the backend
     // refuses. Counts also let a swap through unnoticed, so this names the ids: they are
     // the contract, and the order is what the grid renders in.
+    //
+    // Thirteen now, in the feature catalogue's order, because the wizard's list is
+    // derived from it rather than kept beside it. The same drift had happened once
+    // more in the other direction: five switchable features were never offered at
+    // setup, so finishing the wizard closed them. Written out by hand on purpose —
+    // a test that derives the expectation the same way the code does checks nothing.
     [Fact]
     public void TheCatalogueMatchesTheWizard()
     {
         Assert.Equal(
             [
                 "employee-management",
-                "attendance",
                 "leave-management",
-                "recruitment",
-                "performance",
-                "learning",
+                "attendance",
                 "payroll",
                 "benefits",
+                "recruitment",
+                "onboarding",
+                "performance",
+                "learning",
+                "assets",
+                "helpdesk",
+                "community",
+                "projects",
             ],
             TenantSetupCatalogue.Modules);
 

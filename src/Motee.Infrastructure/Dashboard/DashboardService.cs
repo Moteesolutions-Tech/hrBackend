@@ -1025,7 +1025,7 @@ internal sealed class DashboardService(
                 Title = "Missing emergency contact",
                 Detail = row.Name,
                 Severity = HrActionSeverity.Info,
-                Href = "/organization/employees",
+                Href = ClientRoutes.Employees,
                 EmployeeId = row.Id,
             }),
         ];
@@ -1083,7 +1083,7 @@ internal sealed class DashboardService(
                 Severity = today.DayNumber - row.RaisedOn.DayNumber > CaseAgeLimitDays
                     ? HrActionSeverity.Critical
                     : HrActionSeverity.Warning,
-                Href = "/hr-action-center/employee-relations",
+                Href = ClientRoutes.EmployeeRelations,
                 DueInDays = CaseAgeLimitDays - (today.DayNumber - row.RaisedOn.DayNumber),
                 EmployeeId = row.SubjectEmployeeId,
             }),
@@ -1134,7 +1134,7 @@ internal sealed class DashboardService(
             Detail = $"{who.GetValueOrDefault(sheet.EmployeeId, "Unknown")} · "
                 + $"week of {sheet.WeekStart:d MMM}",
             Severity = HrActionSeverity.Warning,
-            Href = "/time-payroll/attendance",
+            Href = ClientRoutes.Attendance,
             EmployeeId = sheet.EmployeeId,
         }));
 
@@ -1153,7 +1153,7 @@ internal sealed class DashboardService(
                 Title = "Attendance corrections awaiting review",
                 Detail = $"{corrections} pending",
                 Severity = HrActionSeverity.Warning,
-                Href = "/time-payroll/attendance",
+                Href = ClientRoutes.Attendance,
             });
         }
 
@@ -1248,7 +1248,7 @@ internal sealed class DashboardService(
                 Title = "Asset still issued to a leaver",
                 Detail = $"{row.Tag} {row.Name} · {who.GetValueOrDefault(row.Holder, "Unknown")}",
                 Severity = HrActionSeverity.Critical,
-                Href = "/organization/assets",
+                Href = ClientRoutes.Assets,
                 EmployeeId = row.Holder,
             }),
         ];
@@ -1280,7 +1280,7 @@ internal sealed class DashboardService(
                 Title = "Approval waiting on nobody",
                 Detail = row.DocumentType,
                 Severity = HrActionSeverity.Critical,
-                Href = "/hr-action-center/submissions",
+                Href = ClientRoutes.Submissions,
             }),
         ];
     }
@@ -1507,7 +1507,7 @@ internal sealed class DashboardService(
             Kind = "leave-request",
             Label = "Leave request pending",
             Detail = $"{request.StartDate:d MMM} to {request.EndDate:d MMM}",
-            Href = "/employee/leave",
+            Href = ClientRoutes.MyLeave,
 
             // Starting before it has been decided. Nobody can plan around a
             // request that is still pending on the morning it begins.
@@ -1535,7 +1535,7 @@ internal sealed class DashboardService(
                 Kind = "course",
                 Label = course.DueOn < today ? "Course overdue" : "Course due",
                 Detail = course.Title,
-                Href = "/employee/training",
+                Href = ClientRoutes.MyTraining,
                 Urgent = course.DueOn < today,
             }));
 
@@ -1562,7 +1562,7 @@ internal sealed class DashboardService(
                 Kind = "acknowledgement",
                 Label = "Policy acknowledgement",
                 Detail = title,
-                Href = "/employee/documents",
+                Href = ClientRoutes.MyDocuments,
 
                 // Not urgent on its own: an unsigned policy has no date, and
                 // marking everything urgent is the same as marking nothing.

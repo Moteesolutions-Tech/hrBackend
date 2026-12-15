@@ -48,6 +48,20 @@ public interface ILeaveBalanceService
     Task<LeaveAdjustmentResult> AdjustAsync(
         LeaveAdjustmentRequest request,
         CancellationToken cancellationToken = default);
+
+    // The rows behind the Adjustments figure. Written since the first release and read
+    // by nothing: a balance could say "Adjustments: −2" with no route by which either HR
+    // or the employee could find out why, which defeats the point of recording each one
+    // with a reason instead of editing a number.
+    //
+    // Narrowed to one leave year, like the balance it explains, so the rows sum to the
+    // figure shown rather than to every adjustment ever made. Null for somebody out of
+    // reach, as with ForEmployeeAsync.
+    Task<IReadOnlyList<LeaveAdjustmentDto>?> AdjustmentsAsync(
+        Viewer viewer,
+        Guid employeeId,
+        DateOnly? asAt = null,
+        CancellationToken cancellationToken = default);
 }
 
 public enum LeaveAdjustmentOutcome
@@ -100,6 +114,28 @@ public sealed record LeaveAdjustmentResult
 
     public static LeaveAdjustmentResult Ok(LeaveBalanceDto balance) =>
         new() { Outcome = LeaveAdjustmentOutcome.Succeeded, Balance = balance };
+}
+
+public sealed record LeaveAdjustmentDto
+{
+    public required Guid Id { get; init; }
+
+    public required Guid LeaveTypeId { get; init; }
+
+    public required string LeaveTypeName { get; init; }
+
+    // Signed, as stored: negative took days away.
+    public required decimal Days { get; init; }
+
+    public required string Reason { get; init; }
+
+    // Null for an adjustment made by an account since deleted, and for one written by a
+    // job rather than a person.
+    public string? AddedBy { get; init; }
+
+    public required DateTimeOffset AddedAt { get; init; }
+
+    public required DateOnly LeaveYearStart { get; init; }
 }
 
 // Every part shown separately rather than a single number, because "you have 12 days" is

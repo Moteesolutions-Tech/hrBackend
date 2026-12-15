@@ -67,6 +67,16 @@ internal sealed class RecurringJobRegistrar(
                     job => job.RunAsync(CancellationToken.None),
                     "0 6 * * *");
 
+                // Every minute, unlike the two above, because it is not a daily
+                // report: it asks people who are clocked in right now whether they
+                // are still there. The shortest interval a company may configure is
+                // a minute, and a slower sweep would quietly round that up. Most
+                // runs find nothing — presence checking is off until switched on.
+                recurringJobs.AddOrUpdate<PresenceCheckJob>(
+                    PresenceCheckJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "* * * * *");
+
                 logger.LogInformation(
                     "Recurring jobs registered on attempt {Attempt}.", attempt);
 

@@ -63,6 +63,38 @@ public class LeaveBalancesController(
             : Ok(held);
     }
 
+    // The rows behind the Adjustments figure on their own balance. Unguarded for the
+    // same reason as the balance itself.
+    [HttpGet("mine/adjustments")]
+    [RequiresEmployee]
+    [ProducesResponseType<IReadOnlyList<LeaveAdjustmentDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> MyAdjustments(
+        [FromQuery] DateOnly? asAt,
+        CancellationToken cancellationToken)
+    {
+        Guid employeeId = (await currentEmployee.IdAsync(cancellationToken))!.Value;
+
+        return Ok(await balances.AdjustmentsAsync(
+            Viewer.Themselves(employeeId), employeeId, asAt, cancellationToken));
+    }
+
+    [HttpGet("{employeeId:guid}/adjustments")]
+    [ProducesResponseType<IReadOnlyList<LeaveAdjustmentDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> AdjustmentsForEmployee(
+        Guid employeeId,
+        [FromQuery] DateOnly? asAt,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LeaveAdjustmentDto>? ledger = await balances.AdjustmentsAsync(
+            Caller(), employeeId, asAt, cancellationToken);
+
+        return ledger is null
+            ? Failure<IReadOnlyList<LeaveAdjustmentDto>>(
+                MoteeStatusCodes.NotFound, "Employee not found.")
+            : Ok(ledger);
+    }
+
     // Granting or docking days by hand. Recorded as its own row with a reason, so "why do
     // I have 23 days when the policy says 25" stays answerable.
     [HttpPost("adjust")]

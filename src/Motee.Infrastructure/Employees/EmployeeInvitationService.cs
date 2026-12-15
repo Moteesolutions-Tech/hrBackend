@@ -264,6 +264,27 @@ internal sealed class EmployeeInvitationService(
             level => level.Id == accessLevelId && level.Status == AccessLevelStatus.Active,
             cancellationToken);
 
+    // The same question asked from where the joiner stands, which is nowhere.
+    //
+    // /join is anonymous, so no tenant resolves and the global filter on the overload
+    // above matches nothing — it answered "no" for a level that was sitting there
+    // Active, and every invited HR Admin was quietly demoted to Employee on the way in.
+    //
+    // The tenant is named rather than merely unfiltered. Dropping the filter without
+    // replacing it would accept a level belonging to another company, which is the one
+    // thing the filter was doing here.
+    private Task<bool> AssignableAsync(
+        Guid accessLevelId,
+        Guid tenantId,
+        CancellationToken cancellationToken) =>
+        dbContext.AccessLevels
+            .IgnoreQueryFilters()
+            .AnyAsync(
+                level => level.Id == accessLevelId
+                    && level.TenantId == tenantId
+                    && level.Status == AccessLevelStatus.Active,
+                cancellationToken);
+
     // The level somebody holds when nobody chose one for them.
     //
     // Seeded per company as "Employee" and granting nothing beyond the self-service
@@ -814,7 +835,7 @@ internal sealed class EmployeeInvitationService(
         // is seeded for exactly this and grants nothing beyond that floor, so this
         // changes what the Users screen can show rather than what anybody can do.
         Guid? level = invitation.AccessLevelId is Guid intended
-                && await AssignableAsync(intended, cancellationToken)
+                && await AssignableAsync(intended, employee.TenantId, cancellationToken)
             ? intended
             : await DefaultLevelAsync(employee.TenantId, cancellationToken);
 

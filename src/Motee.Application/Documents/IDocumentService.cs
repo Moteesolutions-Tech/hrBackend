@@ -117,6 +117,18 @@ public interface IDocumentService
     // employee's problem.
     Task<IReadOnlyList<DocumentDto>> MineAsync(CancellationToken cancellationToken = default);
 
+    // The same four routes, asked about a named person rather than the caller — what HR
+    // see on somebody's profile.
+    //
+    // Here rather than as a filter on the library list because a document has no
+    // employee column to filter by: who it reaches is global assignment, a share row, a
+    // department, or who uploaded it, and only resolving all four answers the question.
+    // Null for somebody out of the viewer's reach.
+    Task<IReadOnlyList<DocumentDto>?> ForEmployeeAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CancellationToken cancellationToken = default);
+
     // ── self-service ────────────────────────────────────────────────────────
     //
     // Everything below acts as the signed-in employee, on their own drawer. The rule

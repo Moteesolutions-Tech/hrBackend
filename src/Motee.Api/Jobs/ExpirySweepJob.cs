@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Notifications;
 using Motee.Application.Tenancy;
 using Motee.Domain.Authorization;
+using Motee.Domain.Common;
 using Motee.Domain.Contracts;
 using Motee.Domain.Employees;
 using Motee.Domain.Notifications;
@@ -123,7 +124,7 @@ public sealed class ExpirySweepJob(
                             Body =
                                 $"{names.GetValueOrDefault(contract.EmployeeId) ?? "An employee"}"
                                 + $"'s contract ends in {days} day{(days == 1 ? string.Empty : "s")}.",
-                            Href = "/operations/contracts",
+                            Href = ClientRoutes.Contracts,
                             SubjectType = "contract",
                             SubjectId = contract.Id,
                         },
@@ -169,7 +170,7 @@ public sealed class ExpirySweepJob(
                         Severity = NotificationSeverity.Warning,
                         Title = "Document expired",
                         Body = $"\"{name}\" is past its expiry date.",
-                        Href = "/operations/documents",
+                        Href = ClientRoutes.Documents,
                         SubjectType = "document",
                         SubjectId = id,
                     },
@@ -211,7 +212,7 @@ public sealed class ExpirySweepJob(
                         Body =
                             $"You asked to be reminded about "
                             + $"{about.GetValueOrDefault(note.EmployeeId) ?? "an employee"}.",
-                        Href = $"/organization/employees/{note.EmployeeId}",
+                        Href = ClientRoutes.Employee(note.EmployeeId),
                         SubjectType = "employee-note",
                         SubjectId = note.Id,
                     },

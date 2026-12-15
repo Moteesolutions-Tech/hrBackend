@@ -6,6 +6,7 @@ using Motee.Application.Tenancy;
 using Motee.Domain.Approvals;
 using Motee.Domain.Attendance;
 using Motee.Domain.Authorization;
+using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
 using Motee.Domain.Sickness;
@@ -482,7 +483,7 @@ internal sealed class SicknessService(
                 // follows: a bell read by a manager, a payroll clerk and an HR admin
                 // is not where somebody's diagnosis belongs.
                 Body = Describe(record),
-                Href = $"/time-payroll/sickness/records/{record.Id}",
+                Href = ClientRoutes.SicknessRecord(record.Id),
                 ApprovalSubjectType = SicknessSubject.Type,
                 ApprovalSubjectId = record.Id,
             },
@@ -693,7 +694,7 @@ internal sealed class SicknessService(
                 Body = record.RtwStatus == RtwStatus.Pending
                     ? "Back at work — return-to-work interview still to be held."
                     : "Back at work.",
-                Href = $"/time-payroll/sickness/records/{record.Id}",
+                Href = ClientRoutes.SicknessRecord(record.Id),
             },
             cancellationToken);
 

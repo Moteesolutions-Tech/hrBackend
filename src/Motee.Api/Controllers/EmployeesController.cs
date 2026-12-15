@@ -9,9 +9,11 @@ using Motee.Api.Contracts;
 using Motee.Api.Contracts.Employees;
 using Motee.Application.Auth;
 using Motee.Application.Common;
+using Motee.Application.Documents;
 using Motee.Application.Employees;
 using Motee.Application.Exports;
 using Motee.Application.Onboarding;
+using Motee.Application.Work;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 
@@ -29,6 +31,11 @@ public class EmployeesController(
     private const string Module = "organization.employees";
 
     private const string MedicalModule = "employee.medical";
+
+    // The filing module, not this one: what is on somebody's file is a documents
+    // question asked from a profile, and whoever cannot see filing at all should not
+    // reach it by way of an employee id.
+    private const string DocumentsModule = "operations.documents";
 
     private const string MedicalDenied =
         "You do not have permission to record medical details for an employee.";
@@ -265,6 +272,60 @@ public class EmployeesController(
         }
 
         return Ok(await joinerPacks.DocumentsForEmployeeAsync(id, cancellationToken));
+    }
+
+    // Everything on this person's file: assigned to everybody, assigned to their
+    // department, shared with them by name, or uploaded by them.
+    //
+    // Not a filter on the documents list, because a document has no employee column to
+    // filter by — which of those four routes reached them is the answer, and only the
+    // service resolving all four can give it.
+    //
+    // Self-service grants every employee View on the filing module at Self scope, so the
+    // attribute says somebody may read a file without saying whose. The reach check
+    // inside the service is what names it, and it is also what lets this one route serve
+    // both My Profile and HR's view of a colleague.
+    [HttpGet("{id:guid}/documents")]
+    [ProducesResponseType<IReadOnlyList<DocumentDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(DocumentsModule, PermissionAction.View)]
+    public async Task<IActionResult> Documents(
+        Guid id,
+        [FromServices] IDocumentService documents,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<DocumentDto>? onFile = await documents.ForEmployeeAsync(
+            Caller(), id, cancellationToken);
+
+        return onFile is null
+            ? Failure<IReadOnlyList<DocumentDto>>(
+                MoteeStatusCodes.NotFound, "Employee not found.")
+            : Ok(onFile);
+    }
+
+    // The Tasks tile on a profile.
+    //
+    // Here rather than as an assignee filter on GET /tasks, which carries no permission
+    // module at all — a task list is somebody's own work, so that route resolves the
+    // person from the session and takes no id. An assignee id there would let any
+    // signed-in employee read a colleague's. This widens the rule only for somebody who
+    // can already open the profile, and the reach check is what holds that line: with
+    // self-service's Self scope it resolves to their own list and nothing else.
+    [HttpGet("{id:guid}/tasks")]
+    [ProducesResponseType<PagedResult<TaskItemDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Tasks(
+        Guid id,
+        [FromQuery] TaskQuery query,
+        [FromServices] ITaskService tasks,
+        CancellationToken cancellationToken)
+    {
+        PagedResult<TaskItemDto>? theirs = await tasks.ForEmployeeAsync(
+            Caller(), id, query, cancellationToken);
+
+        return theirs is null
+            ? Failure<PagedResult<TaskItemDto>>(
+                MoteeStatusCodes.NotFound, "Employee not found.")
+            : Ok(theirs);
     }
 
     // The log of what this person has asked to have corrected, and what was decided.

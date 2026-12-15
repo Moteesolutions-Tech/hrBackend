@@ -15,8 +15,15 @@ public sealed record ModuleOption
 
     public required string Label { get; init; }
 
+    // The line the wizard prints under the name.
+    public required string Description { get; init; }
 
     public bool EnabledByDefault { get; init; }
+
+    // Cannot be unticked. FeatureState forces essentials on whatever was
+    // posted, so a card that accepts the click and changes nothing is worse
+    // than one that declines it.
+    public bool Essential { get; init; }
 }
 
 
@@ -52,18 +59,28 @@ public static class TenantSetupCatalogue
         });
 
 
+    // Derived, not written out again.
+    //
+    // This list and the feature catalogue were maintained separately and
+    // drifted: the wizard offered eight of the thirteen switches. Finishing
+    // setup stores whatever was picked, and a stored list means exactly itself
+    // where an empty one means the defaults — so completing the wizard is
+    // precisely what closed onboarding, offboarding, employee-checklist,
+    // assets, helpdesk, knowledge, community, announcements, kudos,
+    // suggestions, surveys and projects on every endpoint. The only way back
+    // was Settings → Modules, which a new company has no reason to open.
+    //
+    // Kept in the catalogue's order so the wizard and the settings panel name
+    // the same switches, in the same words, in the same order.
     public static readonly IReadOnlyList<ModuleOption> ModuleOptions =
-    [
-
-        new() { Id = "employee-management", Label = "Employee Management", EnabledByDefault = true },
-        new() { Id = "attendance", Label = "Attendance" },
-        new() { Id = "leave-management", Label = "Leave Management", EnabledByDefault = true },
-        new() { Id = "recruitment", Label = "Recruitment" },
-        new() { Id = "performance", Label = "Performance" },
-        new() { Id = "learning", Label = "Learning" },
-        new() { Id = "payroll", Label = "Payroll" },
-        new() { Id = "benefits", Label = "Benefits" },
-    ];
+        [.. Settings.FeatureCatalogue.All.Select(feature => new ModuleOption
+        {
+            Id = feature.Id,
+            Label = feature.Label,
+            Description = feature.Description,
+            EnabledByDefault = feature.OnByDefault || feature.Essential,
+            Essential = feature.Essential,
+        })];
 
 
     public static readonly IReadOnlyList<string> DefaultModules =

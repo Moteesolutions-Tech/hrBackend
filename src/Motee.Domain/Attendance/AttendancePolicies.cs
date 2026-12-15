@@ -239,4 +239,38 @@ public static class AttendancePolicies
     // Whether a run of missed prompts is long enough to log as inactive.
     public static bool IsInactiveRun(int consecutiveMissed, int missThreshold) =>
         consecutiveMissed >= Math.Max(1, missThreshold);
+
+    // When the next prompt falls due, counting from the last one — or from clocking
+    // in, for the first of a stretch.
+    //
+    // Drawn from the range rather than fixed, because that range is the whole point:
+    // a cadence an employee can learn is one they are simply present for. Drawn from
+    // a seed rather than at random, because the sweep asks this every minute and the
+    // answer has to be the same each time. Re-rolling per call would turn "due" into
+    // a coin toss on every tick — a different policy, and a far noisier one, that
+    // nobody chose.
+    //
+    // The seed is the previous prompt, or the attendance record for the first, so a
+    // stretch keeps one due time without storing it alongside the prompt.
+    public static DateTimeOffset NextPromptDueAt(
+        PresenceCheckSettings settings,
+        DateTimeOffset since,
+        Guid seed)
+    {
+        // Read either way round. The table forbids an inverted range, so this is not
+        // correcting for real data — it is so that a pure function given nonsense
+        // returns an interval rather than counting backwards from a negative span.
+        int low = Math.Max(1, Math.Min(settings.IntervalMinMinutes, settings.IntervalMaxMinutes));
+        int high = Math.Max(low, Math.Max(settings.IntervalMinMinutes, settings.IntervalMaxMinutes));
+
+        Span<byte> bytes = stackalloc byte[16];
+        seed.TryWriteBytes(bytes);
+
+        // Taken from the bytes rather than GetHashCode, which is only promised to be
+        // stable within one run of the process. This has to agree across restarts and
+        // across the two workers that might both sweep the same minute.
+        uint draw = BitConverter.ToUInt32(bytes[..4]) ^ BitConverter.ToUInt32(bytes[12..]);
+
+        return since.AddMinutes(low + (draw % (uint)(high - low + 1)));
+    }
 }

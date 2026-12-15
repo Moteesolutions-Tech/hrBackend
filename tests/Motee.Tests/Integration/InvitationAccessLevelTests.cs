@@ -71,6 +71,43 @@ public class InvitationAccessLevelTests(PostgresFixture fixture)
         Assert.Equal("hrAdmin", await HeldSlugAsync(TheirEmail));
     }
 
+    // The same, from where the joiner actually stands.
+    //
+    // AChosenLevelIsTheOneTheyHold accepts on the inviting company's own provider, which
+    // has a tenant resolved — and that is not the join endpoint. /join is anonymous: the
+    // person holding the link has no session and no company, so nothing resolves a
+    // tenant and every query filtered by one matches nothing.
+    //
+    // So the check that the chosen level could still be granted answered "no" for a
+    // level that was sitting there Active, and the fallback demoted every invited HR
+    // Admin to Employee on the way in. From the outside that is the 403-everywhere
+    // failure again, now with the level visibly chosen on the invitation — which is a
+    // worse place to be than before, because the screen says they have it.
+    [SkippableFact]
+    public async Task AnAnonymousJoinerStillGetsTheLevelTheyWereInvitedWith()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid hrAdmin = await LevelIdAsync("hrAdmin");
+
+        InviteResult invited = await Invites(owned)
+            .InviteAsync(Request(departmentId) with { AccessLevelId = hrAdmin });
+
+        Assert.True(invited.Succeeded, invited.Outcome.ToString());
+
+        // No tenant set on this one: the joiner's own standing.
+        await using ServiceProvider anonymous = fixture.BuildProvider();
+
+        AcceptInviteResult accepted =
+            await Invites(anonymous).AcceptAsync(invited.Token!, Accept());
+
+        Assert.True(accepted.Succeeded, accepted.Outcome.ToString());
+
+        Assert.Equal("hrAdmin", await HeldSlugAsync(TheirEmail));
+    }
+
     // Exactly one, because two levels is a merged matrix nobody asked for.
     private async Task<string?> HeldSlugAsync(string email)
     {
