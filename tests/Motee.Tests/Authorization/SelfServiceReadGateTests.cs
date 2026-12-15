@@ -61,6 +61,8 @@ public class SelfServiceReadGateTests
         ["ApprovalsController.ForSubject"] = "Narrowed by the same rule as ApprovalsController.Get.",
         ["LeaveBalancesController.ForEmployee"] =
             "Narrowed by Viewer in LeaveBalanceService.ForEmployeeAsync.",
+        ["LeaveBalancesController.AdjustmentsForEmployee"] =
+            "Narrowed by Viewer in LeaveBalanceService.AdjustmentsAsync, as the balance it explains.",
         ["LeaveSchemesController.ForEmployee"] =
             "Narrowed by Viewer in LeaveSchemeService.ForEmployeeAsync; the register itself is gated.",
 
@@ -77,6 +79,15 @@ public class SelfServiceReadGateTests
         // FileUploadService.ReadableAsync.
         ["EmployeesController.JoinerDocuments"] = "Reachability narrowed in the controller.",
         ["EmployeesController.ChangeRequests"] = "Reachability narrowed against the granted scope.",
+
+        // What is on one person's file, and the work on their list. Both narrowed by
+        // Viewer in the service rather than gated, and for the same reason as the
+        // profile record sets above: at Self scope each resolves to the caller's own,
+        // which is what makes one route serve both My Profile and HR's view of a
+        // colleague. Requiring more than the floor would take the first away.
+        ["EmployeesController.Documents"] =
+            "Narrowed by Viewer in DocumentService.ForEmployeeAsync.",
+        ["EmployeesController.Tasks"] = "Narrowed by Viewer in TaskService.ForEmployeeAsync.",
         ["AssetsController.List"] = "AssetQuery.Scope narrows this.",
         ["AssetsController.Get"] = "AssetQuery.Scope narrows this.",
 
