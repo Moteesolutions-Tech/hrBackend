@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Common;
 using Motee.Application.Leave;
+using Motee.Application.Tenancy;
 using Motee.Domain.Authorization;
 using Motee.Domain.Leave;
 using Motee.Infrastructure.Persistence;
@@ -12,6 +13,7 @@ internal sealed class LeaveBalanceService(
     LeaveYearResolver leaveYears,
     LeaveSchemeResolver leaveSchemes,
     IRequestContext requestContext,
+    ICurrentTenant currentTenant,
     Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ILeaveBalanceService
 {
@@ -141,6 +143,84 @@ internal sealed class LeaveBalanceService(
         return balance is null
             ? LeaveAdjustmentResult.Failed(LeaveAdjustmentOutcome.NotFound)
             : LeaveAdjustmentResult.Ok(balance);
+    }
+
+    public async Task<IReadOnlyList<LeaveAdjustmentDto>?> AdjustmentsAsync(
+        Viewer viewer,
+        Guid employeeId,
+        DateOnly? asAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return null;
+        }
+
+        LeaveYear year = await leaveYears.ForAsync(asAt ?? Today(), cancellationToken);
+
+        List<LeaveAdjustment> entries = await dbContext.LeaveAdjustments
+            .AsNoTracking()
+            .Where(adjustment => adjustment.EmployeeId == employeeId
+                && adjustment.LeaveYearStart == year.Start)
+
+            // Newest first: the most recent change is the one somebody querying their
+            // balance is asking about.
+            .OrderByDescending(adjustment => adjustment.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+        if (entries.Count == 0)
+        {
+            return [];
+        }
+
+        Dictionary<Guid, string> types = await dbContext.LeaveTypes
+            .AsNoTracking()
+            .Where(type => entries.Select(entry => entry.LeaveTypeId).Contains(type.Id))
+            .ToDictionaryAsync(type => type.Id, type => type.Name, cancellationToken);
+
+        // Read off the account rather than the employee directory, because an owner who
+        // was never added as an employee can still adjust somebody's leave, and
+        // "adjusted by nobody" is a worse answer than their name.
+        //
+        // Filtered by membership of this tenant explicitly: ApplicationUser is not
+        // ITenantScoped, so no query filter applies and an unfiltered read by id would
+        // reach another company's users.
+        List<Guid> actors =
+        [
+            .. entries.Select(entry => entry.CreatedByUserId).OfType<Guid>().Distinct(),
+        ];
+
+        Dictionary<Guid, string> names = await dbContext.Users
+            .AsNoTracking()
+            .Where(user => actors.Contains(user.Id)
+                && dbContext.TenantMemberships.Any(membership =>
+                    membership.UserId == user.Id
+                    && membership.TenantId == currentTenant.TenantId))
+            .ToDictionaryAsync(
+                user => user.Id,
+                user => user.FirstName + " " + user.LastName,
+                cancellationToken);
+
+        return
+        [
+            .. entries.Select(entry => new LeaveAdjustmentDto
+            {
+                Id = entry.Id,
+                LeaveTypeId = entry.LeaveTypeId,
+                LeaveTypeName = types.TryGetValue(entry.LeaveTypeId, out string? name)
+                    ? name
+                    : "Unknown",
+                Days = entry.Days,
+                Reason = entry.Reason,
+                AddedBy = entry.CreatedByUserId is Guid actor
+                    && names.TryGetValue(actor, out string? who)
+                    && !string.IsNullOrWhiteSpace(who)
+                        ? who
+                        : null,
+                AddedAt = entry.CreatedAt,
+                LeaveYearStart = entry.LeaveYearStart,
+            }),
+        ];
     }
 
     // One pass over a set of people, in four queries rather than four per person per

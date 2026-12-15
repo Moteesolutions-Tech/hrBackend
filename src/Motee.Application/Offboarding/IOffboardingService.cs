@@ -93,6 +93,11 @@ public sealed record OffboardingQuery : PagedQuery
 
     public Guid? DepartmentId { get; init; }
 
+    // One person's record, for the exit tile on their profile. The register is read by
+    // HR only, so this narrows a list the caller may already see rather than opening
+    // one they may not.
+    public Guid? EmployeeId { get; init; }
+
     // Named Reason rather than ExitReason because a property sharing its type's name
     // makes every later use of that type inside the record ambiguous.
     public ExitReason? Reason { get; init; }

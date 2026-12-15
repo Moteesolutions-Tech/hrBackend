@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Common;
 using Motee.Application.Tenancy;
 using Motee.Application.Work;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Tenants;
 using Motee.Domain.Work;
@@ -23,6 +24,7 @@ internal sealed class TaskService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ITaskService
 {
     private string? _zone;
@@ -61,6 +63,27 @@ internal sealed class TaskService(
                     && task.AssigneeEmployeeId != me),
             query,
             me,
+            cancellationToken);
+    }
+
+    public async Task<PagedResult<TaskItemDto>?> ForEmployeeAsync(
+        Viewer viewer,
+        Guid employeeId,
+        TaskQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return null;
+        }
+
+        // Described as the list's owner rather than as the caller, so the tab a task
+        // falls on is worked out from their point of view: work Bola gave Ngozi is
+        // assigned on Ngozi's list, whoever is reading it.
+        return await PageAsync(
+            dbContext.TaskItems.AsNoTracking().Where(task => task.AssigneeEmployeeId == employeeId),
+            query,
+            employeeId,
             cancellationToken);
     }
 

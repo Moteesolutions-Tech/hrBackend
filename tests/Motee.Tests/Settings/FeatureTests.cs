@@ -253,4 +253,73 @@ public class FeatureTests
             FeatureCatalogue.Defaults,
             id => Assert.NotNull(FeatureCatalogue.Find(id)));
     }
+
+    // ── the wizard offers what the catalogue governs ────────────────────────
+    //
+    // These two lists were written separately and drifted. The wizard offered
+    // eight of the thirteen features, and finishing setup is the step that
+    // stores a list — an empty list means the defaults, a stored one means
+    // exactly itself. So completing the wizard was what refused onboarding,
+    // offboarding, employee-checklist, assets, helpdesk, knowledge, community,
+    // announcements, kudos, suggestions, surveys and projects, on every
+    // endpoint, until somebody found Settings → Modules.
+
+    [Fact]
+    public void EveryFeatureIsOfferedBySetup()
+    {
+        Assert.Equal(
+            FeatureCatalogue.Ids.Order(StringComparer.Ordinal),
+            TenantSetupCatalogue.Modules.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void NothingTheWizardOffersIsUnknownToTheCatalogue()
+    {
+        Assert.All(
+            TenantSetupCatalogue.Modules,
+            id => Assert.NotNull(FeatureCatalogue.Find(id)));
+    }
+
+    [Fact]
+    public void TheWizardsDefaultsAreTheCataloguesDefaults()
+    {
+        Assert.Equal(
+            FeatureCatalogue.Defaults.Order(StringComparer.Ordinal),
+            TenantSetupCatalogue.DefaultModules.Order(StringComparer.Ordinal));
+    }
+
+    // What the drift actually cost, stated as the thing a company does: pick a
+    // module in the wizard and its endpoints answer. Each of these was
+    // unpickable, so each was closed to every company that finished setup.
+    [Theory]
+    [InlineData("onboarding", "talent.onboarding")]
+    [InlineData("onboarding", "talent.offboarding")]
+    [InlineData("onboarding", "organization.employee-checklist")]
+    [InlineData("assets", "operations.assets")]
+    [InlineData("helpdesk", "workspace.helpdesk")]
+    [InlineData("helpdesk", "workspace.knowledge")]
+    [InlineData("community", "workspace.community")]
+    [InlineData("community", "workspace.announcements")]
+    [InlineData("community", "workspace.kudos")]
+    [InlineData("community", "workspace.suggestions")]
+    [InlineData("community", "workspace.surveys")]
+    [InlineData("projects", "workspace.projects")]
+    public void AModuleChosenInTheWizardOpensItsEndpoints(string moduleId, string moduleKey)
+    {
+        Assert.Contains(moduleId, TenantSetupCatalogue.Modules);
+
+        FeatureState chosen = FeatureState.Of([moduleId], hidden: []);
+
+        Assert.True(chosen.Allows(moduleKey));
+    }
+
+    // The whole point of the wizard's list: a company that ticks everything it
+    // is shown has nothing left refusing it.
+    [Fact]
+    public void ACompanyThatPicksEverythingOfferedIsRefusedNothing()
+    {
+        FeatureState everything = FeatureState.Of(TenantSetupCatalogue.Modules, hidden: []);
+
+        Assert.All(ModuleCatalogue.All, key => Assert.True(everything.Allows(key), key));
+    }
 }

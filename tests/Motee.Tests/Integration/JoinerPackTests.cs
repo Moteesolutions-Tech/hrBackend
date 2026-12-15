@@ -11,6 +11,7 @@ using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
+using Motee.Domain.Skills;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Tests.Integration;
@@ -221,6 +222,82 @@ public class JoinerPackTests(PostgresFixture fixture)
 
         Assert.Equal(2, requirements.GuarantorsRequired);
         Assert.False(requirements.CollectsStarterTax);
+    }
+
+    // The joiner picks skills from the company's list rather than typing them, so the
+    // list has to reach a page nobody is signed in to.
+    //
+    // It travels with the requirements because that is the one call the wizard already
+    // makes on the token alone. GET /skills needs a session, and a joiner has none
+    // until they accept — which is the last thing they do, so the dropdown was empty
+    // for everybody.
+    [SkippableFact]
+    public async Task TheRequirementsCarryTheCompanysSkills()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Skills.Add(new Skill
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                Name = "Payroll processing",
+                Category = SkillCategory.Domain,
+                IsActive = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Retired, so it must not be offered to somebody joining today.
+            seed.Skills.Add(new Skill
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                Name = "Fax operation",
+                Category = SkillCategory.Technical,
+                IsActive = false,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        JoinerPackRequirementsDto requirements = await Pack(provider).RequirementsAsync();
+
+        // Named rather than compared whole: registration seeds a starter catalogue, so
+        // the company's list is these two plus those. What this is about is which of
+        // the two is offered.
+        Assert.Contains("Payroll processing", requirements.Skills);
+        Assert.DoesNotContain("Fax operation", requirements.Skills);
+    }
+
+    // A company with nothing to offer, and the step has to cope rather than demand
+    // something unpickable.
+    //
+    // This used to be a company that had simply never defined any, which was every new
+    // tenant. Registration seeds a starter catalogue now, so the way to arrive here is
+    // to retire the lot — which a company curating its own list can do, and which has
+    // to behave the same way.
+    [SkippableFact]
+    public async Task ACompanyWithNoSkillsOffersNone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            foreach (Skill skill in await seed.Skills.ToListAsync())
+            {
+                skill.IsActive = false;
+            }
+
+            await seed.SaveChangesAsync();
+        }
+
+        Assert.Empty((await Pack(provider).RequirementsAsync()).Skills);
     }
 
     [SkippableFact]

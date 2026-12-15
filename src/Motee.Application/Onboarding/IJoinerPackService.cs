@@ -194,6 +194,18 @@ public sealed record JoinerPackRequirementsDto
     public required bool CollectsStarterTax { get; init; }
 
     public required string PrivacyNoticeVersion { get; init; }
+
+    // The company's skills, by name, for the joiner to rate themselves against.
+    //
+    // Carried here because this is the only call the wizard can make on the token
+    // alone. The catalogue's own endpoint needs a session, and a joiner has none until
+    // they accept — which is the last thing they do, so a dropdown fed from there was
+    // empty for everybody. Retired skills are left out: nobody joining today should be
+    // asked to rate something the company has stopped using.
+    //
+    // Empty is normal. A new company has defined none, and the step says so rather
+    // than asking for something that cannot be picked.
+    public required IReadOnlyList<string> Skills { get; init; }
 }
 
 public sealed record JoinerPackDto

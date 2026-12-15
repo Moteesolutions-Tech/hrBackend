@@ -518,6 +518,11 @@ internal sealed class OffboardingService(
                 record.ExitInterviewWouldRecommend == recommends);
         }
 
+        if (query.EmployeeId is Guid employeeId)
+        {
+            matching = matching.Where(record => record.EmployeeId == employeeId);
+        }
+
         if (query.DepartmentId is Guid departmentId)
         {
             matching = matching.Where(record => dbContext.Employees

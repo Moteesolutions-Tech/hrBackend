@@ -67,6 +67,13 @@ public class SkillServiceTests(PostgresFixture fixture)
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
+            // Registration seeds a starter catalogue. These tests are about what the
+            // service does with a catalogue — added, retired, deleted, counted — so
+            // they own theirs outright rather than asserting around twenty-eight rows
+            // they did not put there. That the starter list arrives at all is
+            // FreshTenantSeedTests' business, and nothing is pointing at these yet.
+            seed.Skills.RemoveRange(await seed.Skills.ToListAsync());
+
             _adaId = Add(seed, "Ada", "Okafor", _engineeringId);
             _benId = Add(seed, "Ben", "Adeyemi", _engineeringId);
             _salesPersonId = Add(seed, "Chidi", "Nwosu", _salesId);

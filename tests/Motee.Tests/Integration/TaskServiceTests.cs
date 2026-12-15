@@ -5,6 +5,7 @@ using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Application.Work;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
 using Motee.Domain.Work;
@@ -713,5 +714,81 @@ public class TaskServiceTests(PostgresFixture fixture)
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = other.TenantId;
 
         Assert.Empty((await Tasks(provider).MineAsync(new TaskQuery())).Items);
+    }
+
+    // ── somebody else's list, asked for by id ───────────────────────────────
+    //
+    // The one route here that is not about the caller. It exists for the Tasks tile on
+    // an employee's profile, and it is deliberately not a filter on the ordinary list:
+    // that route carries no permission module at all, so an assignee id on it would let
+    // any signed-in employee read a colleague's work. This one is gated at the route and
+    // narrowed by reach, so what it widens is "HR looking at a profile" and nothing else.
+
+    [SkippableFact]
+    public async Task OnePersonsListCanBeAskedForById()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await AddedAsync(provider, Asking(title: "Bola's own", assignee: _managerId));
+        await AddedAsync(provider, Asking(title: "For Ngozi", assignee: _reportId));
+
+        PagedResult<TaskItemDto> theirs = (await Tasks(provider).ForEmployeeAsync(
+            Viewer.Everything, _reportId, new TaskQuery()))!;
+
+        TaskItemDto only = Assert.Single(theirs.Items);
+
+        Assert.Equal("For Ngozi", only.Title);
+        Assert.Equal(_reportId, only.AssigneeEmployeeId);
+
+        // The tab is derived from whoever the list belongs to, not from the caller:
+        // Bola wrote this one for Ngozi, so on Ngozi's list it is assigned work.
+        Assert.Equal(TaskSource.Assigned, only.Source);
+    }
+
+    // The query still applies — a tile showing open work must not have to filter a
+    // closed task out in the browser.
+    [SkippableFact]
+    public async Task TheQueryStillNarrowsSomebodyElsesList()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        TaskItemDto done = await AddedAsync(
+            provider, Asking(title: "Finished", assignee: _reportId));
+
+        await AddedAsync(provider, Asking(title: "Outstanding", assignee: _reportId));
+
+        await ActAsync(provider, _reportId);
+
+        Assert.True((await Tasks(provider).CompleteAsync(done.Id)).Succeeded);
+
+        await ActAsync(provider, _managerId);
+
+        PagedResult<TaskItemDto> open = (await Tasks(provider).ForEmployeeAsync(
+            Viewer.Everything, _reportId, new TaskQuery { Done = false }))!;
+
+        Assert.Equal("Outstanding", Assert.Single(open.Items).Title);
+    }
+
+    // Narrowed by reach like every other by-id read, and null rather than empty so the
+    // endpoint can answer not found.
+    [SkippableFact]
+    public async Task AColleaguesListIsOutOfReach()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await AddedAsync(provider, Asking(title: "For Ngozi", assignee: _reportId));
+
+        Assert.Null(await Tasks(provider).ForEmployeeAsync(
+            Viewer.Themselves(_strangerId), _reportId, new TaskQuery()));
+
+        // Their own, which is the same list MineAsync gives them.
+        Assert.NotNull(await Tasks(provider).ForEmployeeAsync(
+            Viewer.Themselves(_reportId), _reportId, new TaskQuery()));
     }
 }

@@ -127,6 +127,12 @@ public sealed record LeaveRequestSubmission
 
     public Guid? ReliefEmployeeId { get; init; }
 
+    // Where to reach them while they are away. Both optional: most leave needs neither,
+    // and the profile already holds the details that apply when somebody is back.
+    public string? ContactPhone { get; init; }
+
+    public string? ContactAddress { get; init; }
+
     // Evidence for the chain — a fit note. Passed through to the approval engine, which
     // enforces whether the workflow requires one.
     public IReadOnlyList<Guid> FileIds { get; init; } = [];
@@ -227,6 +233,10 @@ public sealed record LeaveRequestDto
     public Guid? ReliefEmployeeId { get; init; }
 
     public string? ReliefEmployeeName { get; init; }
+
+    public string? ContactPhone { get; init; }
+
+    public string? ContactAddress { get; init; }
 
     // The chain, straight from the engine — who it is with, what has been decided, the
     // history and any attachments. Null when no workflow was configured.

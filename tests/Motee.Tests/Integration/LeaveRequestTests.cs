@@ -596,6 +596,61 @@ public class LeaveRequestTests(PostgresFixture fixture)
         Assert.All(quote.NonWorkingDays, day => Assert.Equal("Weekend", day.Reason));
     }
 
+    // ── where they can be reached ───────────────────────────────────────────
+    //
+    // A number and an address for the duration, which is the one thing a leave form asks
+    // for that nothing in the record answers: the phone on their profile is the one they
+    // leave behind, and the address is where they live rather than where they will be.
+    // Both optional — most leave needs neither — and both kept with the request rather
+    // than on the employee, because they are true for one trip and not afterwards.
+
+    [SkippableFact]
+    public async Task ARequestCanSayWhereToReachThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await Resolve<ILeaveRequestService>(provider)
+            .SubmitAsync(new LeaveRequestSubmission
+            {
+                EmployeeId = _employeeId,
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(4),
+                Reason = "Holiday",
+                ContactPhone = "08098765432",
+                ContactAddress = "14 Marina Road, Lagos",
+            });
+
+        Assert.True(booked.Succeeded, booked.Outcome.ToString());
+        Assert.Equal("08098765432", booked.Request!.ContactPhone);
+        Assert.Equal("14 Marina Road, Lagos", booked.Request.ContactAddress);
+
+        // And on the way back out, which is where an approver reads them.
+        LeaveRequestDto reread = (await Resolve<ILeaveRequestService>(provider)
+            .GetAsync(booked.Request.Id, Viewer.Everything))!;
+
+        Assert.Equal("08098765432", reread.ContactPhone);
+        Assert.Equal("14 Marina Road, Lagos", reread.ContactAddress);
+    }
+
+    [SkippableFact]
+    public async Task ARequestWithoutThemIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        Assert.True(booked.Succeeded, booked.Outcome.ToString());
+        Assert.Null(booked.Request!.ContactPhone);
+        Assert.Null(booked.Request.ContactAddress);
+    }
+
     private static DateOnly NextMonday(DateOnly from)
     {
         DateOnly day = from;

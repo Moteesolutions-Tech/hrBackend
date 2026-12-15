@@ -781,6 +781,64 @@ public class SubmissionsRegisterTests(PostgresFixture fixture)
         Assert.Equal(["Cara Okafor", "Ada Okafor", "Ada Okafor"], actors);
     }
 
+    // A name on a timeline is not something you can click.
+    //
+    // The entry stores the account that acted; a profile is reached by employee id. The
+    // screen had only the name, so linking an entry to the person meant matching names
+    // against the employee list in the browser — which breaks on two Ada Okafors and on
+    // anyone who has since changed their name.
+    [SkippableFact]
+    public async Task TheHistorySaysWhichEmployeeActed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ApprovalDto raised = (await StartAsync(provider, _headUserId)).Approval!;
+
+        ApprovalResult decided = await As(provider, _managerUserId)
+            .DecideAsync(raised.Id, ApprovalStepStatus.Approved);
+
+        Assert.True(decided.Succeeded, $"{decided.Outcome} / {decided.Reason}");
+
+        Guid?[] actors = [.. decided.Approval!.History.Select(entry => entry.ActorEmployeeId)];
+
+        Assert.Equal([_headId, _managerId], actors);
+    }
+
+    // An event recorded by nobody — a system transition — still belongs on the
+    // timeline, and has no profile to point at.
+    [SkippableFact]
+    public async Task AnEventWithNoActorCarriesNoEmployee()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ApprovalDto raised = (await StartAsync(provider, _headUserId)).Approval!;
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.ApprovalEvents.Add(new ApprovalEvent
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                InstanceId = raised.Id,
+                Type = "Escalated",
+                At = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ApprovalDto reread = (await As(provider, _headUserId)
+            .GetAsync(raised.Id, Viewer.Everything))!;
+
+        ApprovalEventDto escalation = Assert.Single(
+            reread.History,
+            entry => entry.Type == "Escalated");
+
+        Assert.Null(escalation.ActorEmployeeId);
+    }
+
     // ── intake ──────────────────────────────────────────────────────────────
     //
     // Raising a request of a type with no module of its own. The six built-in types

@@ -11,6 +11,7 @@ using Motee.Domain.Employees;
 using Motee.Domain.Health;
 using Motee.Domain.Organisation;
 using Motee.Domain.Sickness;
+using Motee.Domain.Skills;
 using Motee.Domain.Tenants;
 using Motee.Infrastructure.Identity;
 using Motee.Infrastructure.Persistence;
@@ -590,8 +591,11 @@ public class FreshTenantSeedTests(PostgresFixture fixture)
     // ── optional starter content (items 31–34) ──────────────────────────────
     //
     // Grouped into one test because nothing breaks without any of them and the answer
-    // is the same for all four. Named so the reply can quote a number rather than a
+    // is the same for all three. Named so the reply can quote a number rather than a
     // guess.
+    //
+    // Skills used to be the fourth. They were moved out when it turned out nothing
+    // breaking is not the same as nothing suffering: see TheStarterSkillCatalogueIsSeeded.
     [SkippableFact]
     public async Task OptionalStarterContentIsAbsent()
     {
@@ -601,9 +605,41 @@ public class FreshTenantSeedTests(PostgresFixture fixture)
         await using MoteeDbContext read = Read();
 
         Assert.Empty(await read.Courses.AsNoTracking().ToListAsync());
-        Assert.Empty(await read.Skills.AsNoTracking().ToListAsync());
         Assert.Empty(await read.HelpdeskFaqs.AsNoTracking().ToListAsync());
         Assert.Empty(await read.KnowledgeArticles.AsNoTracking().ToListAsync());
+
+        _ = provider;
+    }
+
+    // Skills are the exception among the starter content, because the catalogue is not
+    // only content — it is the list a joiner's own skills are matched against, and the
+    // only list. POST /skills needs organization.employees + Create, which a joiner does
+    // not have and no screen calls anyway, so an empty catalogue is one that stays
+    // empty: no suggestions in the wizard, nothing for a listed skill to match, and a
+    // joiner finishing onboarding told that HR can add it for them.
+    [SkippableFact]
+    public async Task TheStarterSkillCatalogueIsSeeded()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await RegisterAsync();
+
+        await using MoteeDbContext read = Read();
+
+        List<Skill> seeded = await read.Skills.AsNoTracking().ToListAsync();
+
+        Assert.Equal(
+            [.. SkillCatalogueSeeds.All.Select(seed => seed.Name).Order()],
+            [.. seeded.Select(skill => skill.Name).Order()]);
+
+        // Active, or the catalogue the joiner is offered is empty for a different
+        // reason: the wizard filters to the ones still on offer.
+        Assert.All(seeded, skill => Assert.True(skill.IsActive));
+
+        // The tenant's own rows. Registration runs before any tenant is current, so
+        // nothing stamps this and a seeder that forgets writes them against Guid.Empty,
+        // where the query filter will never find them again.
+        Assert.All(seeded, skill => Assert.NotEqual(Guid.Empty, skill.TenantId));
+        Assert.Single(seeded.Select(skill => skill.TenantId).Distinct());
 
         _ = provider;
     }

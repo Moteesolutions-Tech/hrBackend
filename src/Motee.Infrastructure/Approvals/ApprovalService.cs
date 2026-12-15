@@ -1330,6 +1330,22 @@ internal sealed class ApprovalService(
                     user => user.FirstName + " " + user.LastName,
                     cancellationToken);
 
+        // The same memberships that tie an account to this company tie it to an
+        // employee record, which is what a profile link needs. Tenant-filtered for the
+        // reason above, and for the further one that the same account has a different
+        // employee id at each company it belongs to.
+        Dictionary<Guid, Guid> employees = actors.Count == 0
+            ? []
+            : await dbContext.TenantMemberships
+                .AsNoTracking()
+                .Where(membership => membership.TenantId == instance.TenantId
+                    && actors.Contains(membership.UserId)
+                    && membership.EmployeeId != null)
+                .ToDictionaryAsync(
+                    membership => membership.UserId,
+                    membership => membership.EmployeeId!.Value,
+                    cancellationToken);
+
         List<ApprovalEventDto> history =
         [
             .. entries.Select(entry => new ApprovalEventDto
@@ -1345,6 +1361,10 @@ internal sealed class ApprovalService(
                     && !string.IsNullOrWhiteSpace(name)
                         ? name
                         : entry.ActorName,
+                ActorEmployeeId = entry.ActorUserId is Guid acting
+                    && employees.TryGetValue(acting, out Guid employeeId)
+                        ? employeeId
+                        : null,
                 Note = entry.Note,
                 At = entry.At,
             }),

@@ -580,13 +580,26 @@ internal sealed class DocumentService(
     }
 
     public async Task<IReadOnlyList<DocumentDto>> MineAsync(
-        CancellationToken cancellationToken = default)
-    {
-        if (await currentEmployee.IdAsync(cancellationToken) is not Guid employeeId)
-        {
-            return [];
-        }
+        CancellationToken cancellationToken = default) =>
+        await currentEmployee.IdAsync(cancellationToken) is Guid employeeId
+            ? await ReachingAsync(employeeId, cancellationToken)
+            : [];
 
+    public async Task<IReadOnlyList<DocumentDto>?> ForEmployeeAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CancellationToken cancellationToken = default) =>
+
+        // Null for somebody out of reach, so the endpoint can answer not found. Empty
+        // already means "reachable, and nothing on their file".
+        await reach.ReachesAsync(viewer, employeeId, cancellationToken)
+            ? await ReachingAsync(employeeId, cancellationToken)
+            : null;
+
+    private async Task<IReadOnlyList<DocumentDto>> ReachingAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
         Guid? departmentId = await dbContext.Employees
             .AsNoTracking()
             .Where(employee => employee.Id == employeeId)

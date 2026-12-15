@@ -87,6 +87,40 @@ public class TenantSetupOptionsTests
             TenantSetupOptions.Current.Modules.First(m => m.Id == "employee-management").Label);
     }
 
+    // The wizard draws a card per module with a line of explanation under the
+    // name. It was carrying its own copy of all three — id, name and that line —
+    // which is how it came to offer eight of thirteen.
+    [Fact]
+    public void ModulesCarryADescriptionForTheCard()
+    {
+        Assert.All(TenantSetupOptions.Current.Modules, module =>
+            Assert.False(string.IsNullOrWhiteSpace(module.Description), module.Id));
+    }
+
+    // Marked rather than merely defaulted on. FeatureState forces essentials on
+    // whatever the payload said, so a card that can be unticked is a card that
+    // lies about what unticking it does.
+    [Fact]
+    public void EmployeeRecordsAreServedAsEssential()
+    {
+        Assert.True(
+            TenantSetupOptions.Current.Modules
+                .First(module => module.Id == "employee-management")
+                .Essential);
+    }
+
+    [Theory]
+    [InlineData("onboarding")]
+    [InlineData("assets")]
+    [InlineData("helpdesk")]
+    [InlineData("community")]
+    [InlineData("projects")]
+    public void TheModulesTheWizardUsedToOmitAreOffered(string moduleId)
+    {
+        Assert.Contains(moduleId, TenantSetupOptions.Current.Modules.Select(module => module.Id));
+        Assert.True(_validator.Validate(With(modules: [moduleId])).IsValid, moduleId);
+    }
+
     [Fact]
     public void ServesTheWholeCatalogue()
     {

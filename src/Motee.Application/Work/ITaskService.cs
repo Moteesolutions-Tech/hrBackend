@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Authorization;
 using Motee.Domain.Work;
 
 namespace Motee.Application.Work;
@@ -22,6 +23,20 @@ public interface ITaskService
     // What they have given out, which is what a manager needs and the client
     // has no screen for yet.
     Task<PagedResult<TaskItemDto>> AssignedByMeAsync(
+        TaskQuery query,
+        CancellationToken cancellationToken = default);
+
+    // One named person's list, for the Tasks tile on their profile — the only route
+    // here that is not about the caller.
+    //
+    // Deliberately not an assignee id on the two lists above: those carry no permission
+    // module, by the design note at the top, so a filter there would let any signed-in
+    // employee read a colleague's work. This is gated at the route and narrowed by the
+    // viewer's reach, which widens the rule for somebody looking at a profile they are
+    // already entitled to open, and for nobody else. Null for a person out of reach.
+    Task<PagedResult<TaskItemDto>?> ForEmployeeAsync(
+        Viewer viewer,
+        Guid employeeId,
         TaskQuery query,
         CancellationToken cancellationToken = default);
 

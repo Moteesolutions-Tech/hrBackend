@@ -85,6 +85,8 @@ internal sealed class LeaveRequestConfiguration : IEntityTypeConfiguration<Leave
         builder.Property(request => request.Reason).HasMaxLength(1000);
         builder.Property(request => request.Notes).HasMaxLength(2000);
         builder.Property(request => request.CancellationReason).HasMaxLength(500);
+        builder.Property(request => request.ContactPhone).HasMaxLength(40);
+        builder.Property(request => request.ContactAddress).HasMaxLength(500);
         builder.Property(request => request.TotalDays).HasPrecision(6, 2);
 
         // RESTRICT on both: a request is the record of somebody's absence, and it has to
