@@ -145,7 +145,7 @@ public static class ModuleCatalogue
             ["talent.workforce-requests"] = [Role.SuperAdmin, Role.HrAdmin, Role.HrManager, Role.LineManager, Role.Executive, Role.Finance, Role.Auditor, Role.ReadOnly],
             // Raising a vacancy and running the hiring are different jobs with
             // different grants: a line manager asks and Finance signs off,
-            // while the recruiter owns what happens next. Gating requisitions
+            // while the recruiter owns what happens next. Gating vacancies
             // on recruitment denied the two roles the module exists for and
             // handed it to the one it does not.
             ["talent.requisition"] = [Role.SuperAdmin, Role.HrAdmin, Role.HrManager, Role.LineManager, Role.Finance, Role.Auditor, Role.ReadOnly],

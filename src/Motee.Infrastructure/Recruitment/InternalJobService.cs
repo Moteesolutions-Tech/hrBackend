@@ -13,7 +13,7 @@ namespace Motee.Infrastructure.Recruitment;
 // The salary band is deliberately absent from everything this returns. An internal jobs
 // board is read by the colleagues of whoever currently holds the role, and the band is
 // close enough to their pay to be a disclosure nobody authorised. HR reads it on the
-// requisition itself, where it is already gated.
+// vacancy itself, where it is already gated.
 internal sealed class InternalJobService(
     MoteeDbContext dbContext,
     EmployeeReach reach,
@@ -23,10 +23,10 @@ internal sealed class InternalJobService(
         Guid? employeeId = null,
         CancellationToken cancellationToken = default)
     {
-        List<JobRequisition> openings = await dbContext.JobRequisitions
+        List<Vacancy> openings = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisition.OpenToInternalApplicants
-                && requisition.Status == RequisitionStatus.Approved)
+            .Where(vacancy => vacancy.OpenToInternalApplicants
+                && vacancy.Status == VacancyStatus.Approved)
             .ToListAsync(cancellationToken);
 
         if (openings.Count == 0)
@@ -59,7 +59,7 @@ internal sealed class InternalJobService(
             foreach (InternalApplication application in theirs
                 .Where(row => InternalApplications.IsOpen(row.Status)))
             {
-                mine[application.RequisitionId] = application.Status;
+                mine[application.VacancyId] = application.Status;
             }
         }
 
@@ -69,7 +69,7 @@ internal sealed class InternalJobService(
                 .OrderBy(row => row.PositionTitle)
                 .Select(row => new InternalJobDto
                 {
-                    RequisitionId = row.Id,
+                    VacancyId = row.Id,
                     Reference = row.Reference,
                     Title = row.PositionTitle,
                     DepartmentId = row.DepartmentId,
@@ -93,16 +93,16 @@ internal sealed class InternalJobService(
     }
 
     public async Task<InternalApplicationResult> ApplyAsync(
-        Guid requisitionId,
+        Guid vacancyId,
         Guid employeeId,
         string? statement,
         CancellationToken cancellationToken = default)
     {
-        JobRequisition? requisition = await dbContext.JobRequisitions
+        Vacancy? vacancy = await dbContext.Vacancies
             .AsNoTracking()
-            .FirstOrDefaultAsync(row => row.Id == requisitionId, cancellationToken);
+            .FirstOrDefaultAsync(row => row.Id == vacancyId, cancellationToken);
 
-        if (requisition is null)
+        if (vacancy is null)
         {
             return InternalApplicationResult.Failed(InternalJobOutcome.NotFound);
         }
@@ -111,7 +111,7 @@ internal sealed class InternalJobService(
         // since closed, and accepting an application to a filled vacancy wastes
         // somebody's hope.
         if (!InternalApplications.AcceptsInternalApplications(
-            requisition.OpenToInternalApplicants, requisition.Status))
+            vacancy.OpenToInternalApplicants, vacancy.Status))
         {
             return InternalApplicationResult.Refused(InternalApplicationRefusal.NotOpen);
         }
@@ -129,7 +129,7 @@ internal sealed class InternalJobService(
         List<InternalApplication> existing = await dbContext.InternalApplications
             .AsNoTracking()
             .Where(application => application.EmployeeId == employeeId
-                && application.RequisitionId == requisitionId)
+                && application.VacancyId == vacancyId)
             .ToListAsync(cancellationToken);
 
         if (existing.Any(application => InternalApplications.IsOpen(application.Status)))
@@ -144,7 +144,7 @@ internal sealed class InternalJobService(
         {
             Id = Guid.NewGuid(),
             EmployeeId = employeeId,
-            RequisitionId = requisitionId,
+            VacancyId = vacancyId,
             Status = InternalApplicationStatus.Submitted,
             Statement = Trimmed(statement),
             SubmittedAt = now,
@@ -231,13 +231,13 @@ internal sealed class InternalJobService(
         InternalApplication application,
         CancellationToken cancellationToken)
     {
-        var requisition = await dbContext.JobRequisitions
+        var vacancy = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(row => row.Id == application.RequisitionId)
+            .Where(row => row.Id == application.VacancyId)
             .Select(row => new { row.PositionTitle, row.Reference, row.DepartmentId })
             .FirstOrDefaultAsync(cancellationToken);
 
-        string? department = requisition?.DepartmentId is Guid departmentId
+        string? department = vacancy?.DepartmentId is Guid departmentId
             ? await dbContext.Departments
                 .AsNoTracking()
                 .Where(row => row.Id == departmentId)
@@ -249,9 +249,9 @@ internal sealed class InternalJobService(
         {
             Id = application.Id,
             EmployeeId = application.EmployeeId,
-            RequisitionId = application.RequisitionId,
-            Title = requisition?.PositionTitle ?? string.Empty,
-            Reference = requisition?.Reference,
+            VacancyId = application.VacancyId,
+            Title = vacancy?.PositionTitle ?? string.Empty,
+            Reference = vacancy?.Reference,
             DepartmentName = department,
             Status = application.Status,
             Statement = application.Statement,

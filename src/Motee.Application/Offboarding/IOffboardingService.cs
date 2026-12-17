@@ -40,9 +40,12 @@ public interface IOffboardingService
         Guid id,
         CancellationToken cancellationToken = default);
 
+    // interviewerEmployeeId is optional: a date can be fixed before anybody has
+    // been found to hold it, and leaving it null is how that looks.
     Task<OffboardingResult> ScheduleExitInterviewAsync(
         Guid id,
         DateTimeOffset scheduledAt,
+        Guid? interviewerEmployeeId = null,
         CancellationToken cancellationToken = default);
 
     // wouldRecommend is the one answer from an exit interview worth counting rather
@@ -224,6 +227,12 @@ public sealed record OffboardingDto
     public DateTimeOffset? SystemAccessRevokedAt { get; init; }
 
     public DateTimeOffset? ExitInterviewScheduledAt { get; init; }
+
+    // Who is holding it, and their name so a screen need not fetch the employee
+    // to render one line.
+    public Guid? ExitInterviewerEmployeeId { get; init; }
+
+    public string? ExitInterviewerName { get; init; }
 
     public DateTimeOffset? ExitInterviewCompletedAt { get; init; }
 

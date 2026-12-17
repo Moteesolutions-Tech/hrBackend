@@ -676,7 +676,7 @@ internal sealed class DashboardService(
         // offboarding — are narrowed to the employee reach this panel is gated on.
         //
         // The four before them are not, and that is a decision rather than an
-        // omission: a requisition count and a candidate count are figures about
+        // omission: a vacancy count and a candidate count are figures about
         // vacancies and applicants, which employee reach does not describe. They
         // have their own departments and their own modules, and narrowing them on
         // that axis is a separate piece of work. Nothing here carries a name, so
@@ -703,7 +703,7 @@ internal sealed class DashboardService(
             requests.Select(request => request.ApprovalInstanceId), cancellationToken);
 
         // Converted is the end of this stage, not a member of it: the request
-        // became a requisition and is counted there. Counting both would make
+        // became a vacancy and is counted there. Counting both would make
         // the funnel wider than the work going through it. Cancelled and
         // rejected have left the funnel altogether.
         int planning = requests.Count(request =>
@@ -712,22 +712,22 @@ internal sealed class DashboardService(
                 or WorkforceRequestStatus.Cancelled
                 or WorkforceRequestStatus.Rejected));
 
-        // Requisitions are two stages. Before they are out they are a request
+        // Vacancies are two stages. Before they are out they are a request
         // being approved; once recruiting they are the advert.
-        List<RequisitionStatus> requisitionStatuses = await dbContext.JobRequisitions
+        List<VacancyStatus> vacancyStatuses = await dbContext.Vacancies
             .AsNoTracking()
-            .Select(requisition => requisition.Status)
+            .Select(vacancy => vacancy.Status)
             .ToListAsync(cancellationToken);
 
-        int requisitions = requisitionStatuses.Count(status =>
-            status is RequisitionStatus.Draft
-                or RequisitionStatus.PendingApproval
-                or RequisitionStatus.Approved);
+        int vacancies = vacancyStatuses.Count(status =>
+            status is VacancyStatus.Draft
+                or VacancyStatus.PendingApproval
+                or VacancyStatus.Approved);
 
         // Through the domain's own rule rather than a list repeated here, or the
         // dashboard and the recruitment board would disagree about what "open"
         // means the first time one of them changed.
-        int attracting = requisitionStatuses.Count(Requisitions.IsRecruiting);
+        int attracting = vacancyStatuses.Count(Vacancies.IsRecruiting);
 
         // Still in play, and not yet hired — a hired candidate has left
         // selection and belongs to pre-employment.
@@ -815,7 +815,7 @@ internal sealed class DashboardService(
             Stages =
             [
                 Stage("workforce-planning", planning),
-                Stage("requisition", requisitions),
+                Stage("requisition", vacancies),
                 Stage("attract", attracting),
                 Stage("select", selecting),
                 Stage("pre-employment", awaitingConversion + preBoarding),
@@ -1037,21 +1037,21 @@ internal sealed class DashboardService(
         DateOnly today,
         CancellationToken cancellationToken)
     {
-        List<JobRequisition> rows = await dbContext.JobRequisitions
+        List<Vacancy> rows = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisition.ExpiryDate != null)
+            .Where(vacancy => vacancy.ExpiryDate != null)
             .ToListAsync(cancellationToken);
 
         return
         [
             .. rows
-                .Where(requisition => Requisitions.IsRecruiting(requisition.Status)
-                    && Requisitions.HasExpired(requisition, today))
-                .Select(requisition => Action(
-                    $"vacancy-expired:{requisition.Id:D}",
+                .Where(vacancy => Vacancies.IsRecruiting(vacancy.Status)
+                    && Vacancies.HasExpired(vacancy, today))
+                .Select(vacancy => Action(
+                    $"vacancy-expired:{vacancy.Id:D}",
                     "Vacancy past its closing date",
-                    requisition.PositionTitle,
-                    requisition.ExpiryDate!.Value.DayNumber - today.DayNumber,
+                    vacancy.PositionTitle,
+                    vacancy.ExpiryDate!.Value.DayNumber - today.DayNumber,
                     "/talent/recruitment")),
         ];
     }

@@ -247,7 +247,7 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Projects.IProjectGoLiveService, Projects.ProjectGoLiveService>();
         services.AddScoped<
-            Application.Recruitment.IRequisitionService, Recruitment.RequisitionService>();
+            Application.Recruitment.IVacancyService, Recruitment.VacancyService>();
         services.AddScoped<
             Application.Recruitment.ICandidateService, Recruitment.CandidateService>();
         services.AddScoped<
@@ -261,6 +261,8 @@ public static class DependencyInjection
         services.AddScoped<Application.Approvals.IApprovalObserver, Leave.LeaveApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Sickness.SicknessApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Recruitment.VacancyApprovalObserver>();
         services.AddScoped<Application.Platform.IPlatformService, Platform.PlatformService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
         services.AddScoped<IAssetService, AssetService>();

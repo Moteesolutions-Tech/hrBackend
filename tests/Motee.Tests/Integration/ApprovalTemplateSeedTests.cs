@@ -109,7 +109,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
         Assert.All(template.Steps, step => Assert.False(step.Required));
     }
 
-    // A screen full of templates for job requisitions and contracts — neither of which
+    // A screen full of templates for job vacancies and contracts — neither of which
     // the product does — teaches people the screen lies. A category gets a default when
     // the module that starts it exists, and gains one the day that module ships.
     //

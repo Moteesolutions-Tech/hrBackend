@@ -6,7 +6,7 @@ namespace Motee.Infrastructure.Approvals;
 // The approval chains a new tenant starts with.
 //
 // One, not ten. A company opening the workflows screen to find templates for expense
-// claims and job requisitions — neither of which the product does yet — learns that the
+// claims and job vacancies — neither of which the product does yet — learns that the
 // screen lies, and stops reading it. A category gets a default when the module that
 // starts it exists.
 //

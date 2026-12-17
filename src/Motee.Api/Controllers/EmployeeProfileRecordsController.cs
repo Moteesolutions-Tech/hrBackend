@@ -79,6 +79,120 @@ public class EmployeeProfileRecordsController(IEmployeeProfileRecordService reco
             await records.RemoveQualificationAsync(Caller(), employeeId, id, cancellationToken),
             "Qualification removed.");
 
+    // ── languages ───────────────────────────────────────────────────────────
+    //
+    // Gated exactly like the qualifications above, which is what lets one set of
+    // routes serve HR and My Profile both: self-service grants View and Edit on
+    // this module at Self scope, so an employee reaches their own record and
+    // nobody else's.
+    //
+    // Removal needs Delete, which self-service deliberately does not grant — so
+    // an employee can add and correct their own entries but not remove one. That
+    // is the existing policy for every profile record, not a decision taken here.
+
+    [HttpGet("languages")]
+    [ProducesResponseType<IReadOnlyList<LanguageDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Languages(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<LanguageDto>? held =
+            await records.LanguagesAsync(Caller(), employeeId, cancellationToken);
+
+        return held is null ? NotFoundEmployee<IReadOnlyList<LanguageDto>>() : Ok(held);
+    }
+
+    [HttpPost("languages")]
+    [ProducesResponseType<LanguageDto>(StatusCodes.Status201Created)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> AddLanguage(
+        Guid employeeId,
+        LanguageRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await records.SaveLanguageAsync(
+                Caller(), employeeId, null, request, cancellationToken),
+            "Language added.",
+            created: true);
+
+    [HttpPut("languages/{id:guid}")]
+    [ProducesResponseType<LanguageDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> UpdateLanguage(
+        Guid employeeId,
+        Guid id,
+        LanguageRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await records.SaveLanguageAsync(
+                Caller(), employeeId, id, request, cancellationToken),
+            "Language updated.");
+
+    [HttpDelete("languages/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> RemoveLanguage(
+        Guid employeeId,
+        Guid id,
+        CancellationToken cancellationToken) =>
+        RespondRemoval(
+            await records.RemoveLanguageAsync(Caller(), employeeId, id, cancellationToken),
+            "Language removed.");
+
+    // ── career aspirations ──────────────────────────────────────────────────
+
+    [HttpGet("career-aspirations")]
+    [ProducesResponseType<IReadOnlyList<CareerAspirationDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> CareerAspirations(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<CareerAspirationDto>? held =
+            await records.CareerAspirationsAsync(Caller(), employeeId, cancellationToken);
+
+        return held is null ? NotFoundEmployee<IReadOnlyList<CareerAspirationDto>>() : Ok(held);
+    }
+
+    [HttpPost("career-aspirations")]
+    [ProducesResponseType<CareerAspirationDto>(StatusCodes.Status201Created)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> AddCareerAspiration(
+        Guid employeeId,
+        CareerAspirationRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await records.SaveCareerAspirationAsync(
+                Caller(), employeeId, null, request, cancellationToken),
+            "Aspiration added.",
+            created: true);
+
+    [HttpPut("career-aspirations/{id:guid}")]
+    [ProducesResponseType<CareerAspirationDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> UpdateCareerAspiration(
+        Guid employeeId,
+        Guid id,
+        CareerAspirationRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await records.SaveCareerAspirationAsync(
+                Caller(), employeeId, id, request, cancellationToken),
+            "Aspiration updated.");
+
+    [HttpDelete("career-aspirations/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> RemoveCareerAspiration(
+        Guid employeeId,
+        Guid id,
+        CancellationToken cancellationToken) =>
+        RespondRemoval(
+            await records.RemoveCareerAspirationAsync(
+                Caller(), employeeId, id, cancellationToken),
+            "Aspiration removed.");
+
     // ── background checks ───────────────────────────────────────────────────
 
     [HttpGet("background-checks")]

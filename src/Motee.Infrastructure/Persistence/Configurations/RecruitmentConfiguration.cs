@@ -31,42 +31,60 @@ internal static class RecruitmentJson
             .IsRequired();
 }
 
-internal sealed class JobRequisitionConfiguration : IEntityTypeConfiguration<JobRequisition>
+internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
 {
-    public void Configure(EntityTypeBuilder<JobRequisition> builder)
+    public void Configure(EntityTypeBuilder<Vacancy> builder)
     {
-        builder.ToTable("job_requisitions");
+        builder.ToTable("vacancies");
 
-        builder.HasKey(requisition => requisition.Id);
+        builder.HasKey(vacancy => vacancy.Id);
 
-        builder.Property(requisition => requisition.Reference).HasMaxLength(20);
-        builder.Property(requisition => requisition.PositionTitle).HasMaxLength(200).IsRequired();
-        builder.Property(requisition => requisition.Location).HasMaxLength(200);
-        builder.Property(requisition => requisition.Currency).HasMaxLength(3);
+        builder.Property(vacancy => vacancy.Reference).HasMaxLength(20);
+        builder.Property(vacancy => vacancy.PositionTitle).HasMaxLength(200).IsRequired();
+        builder.Property(vacancy => vacancy.Location).HasMaxLength(200);
+        builder.Property(vacancy => vacancy.Currency).HasMaxLength(3);
 
-        builder.Property(requisition => requisition.EmploymentType)
+        builder.Property(vacancy => vacancy.EmploymentType)
             .HasConversion<string>().HasMaxLength(20).IsRequired();
 
-        builder.Property(requisition => requisition.Status)
+        builder.Property(vacancy => vacancy.Status)
             .HasConversion<string>().HasMaxLength(20).IsRequired();
 
-        builder.Property(requisition => requisition.HiringPriority)
+        builder.Property(vacancy => vacancy.HiringPriority)
             .HasConversion<string>().HasMaxLength(20).IsRequired();
+
+        builder.Property(vacancy => vacancy.JobDescriptionSource)
+            .HasConversion<string>().HasMaxLength(20).IsRequired();
+
+        // A slug from the client's catalogue, not an id here. Long enough for a
+        // readable one, short enough that it cannot become a payload.
+        builder.Property(vacancy => vacancy.JobDescriptionTemplateId).HasMaxLength(100);
+
+        builder.Property(vacancy => vacancy.SalaryBandName).HasMaxLength(100);
+
+        // The uploaded description keeps the vacancy when the file goes, like
+        // every other file reference on a record: deleting the document must
+        // not delete the advert it was written for. The source is left saying
+        // Upload with nothing to point at, which the next save has to resolve.
+        builder.HasOne<Domain.Files.StoredFile>()
+            .WithMany()
+            .HasForeignKey(vacancy => vacancy.JobDescriptionFileId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         // Money, so numeric. A double cannot hold a salary band exactly and the
         // error compounds the moment anything is summed.
-        builder.Property(requisition => requisition.SalaryMin).HasPrecision(18, 4);
-        builder.Property(requisition => requisition.SalaryMax).HasPrecision(18, 4);
+        builder.Property(vacancy => vacancy.SalaryMin).HasPrecision(18, 4);
+        builder.Property(vacancy => vacancy.SalaryMax).HasPrecision(18, 4);
 
-        RecruitmentJson.AsJsonb<JobRequisition, Guid>(
-            builder.Property(requisition => requisition.InterviewPanel));
+        RecruitmentJson.AsJsonb<Vacancy, Guid>(
+            builder.Property(vacancy => vacancy.InterviewPanel));
 
-        RecruitmentJson.AsJsonb<JobRequisition, string>(
-            builder.Property(requisition => requisition.RequiredSkills));
+        RecruitmentJson.AsJsonb<Vacancy, string>(
+            builder.Property(vacancy => vacancy.RequiredSkills));
 
         // Stored as their names, not their ordinals: inserting a stage into the
         // enum later would silently repoint every stored list.
-        builder.Property(requisition => requisition.Stages)
+        builder.Property(vacancy => vacancy.Stages)
             .HasColumnType("jsonb")
             .HasConversion(
                 value => JsonSerializer.Serialize(
@@ -82,12 +100,12 @@ internal sealed class JobRequisitionConfiguration : IEntityTypeConfiguration<Job
 
         // A reference is quoted externally, so two vacancies sharing one is
         // worse than none. Partial, because drafts have none.
-        builder.HasIndex(requisition => new { requisition.TenantId, requisition.Reference })
+        builder.HasIndex(vacancy => new { vacancy.TenantId, vacancy.Reference })
             .IsUnique()
             .HasFilter("reference IS NOT NULL")
-            .HasDatabaseName("ix_job_requisitions_reference");
+            .HasDatabaseName("ix_vacancies_reference");
 
-        builder.HasIndex(requisition => new { requisition.TenantId, requisition.Status });
+        builder.HasIndex(vacancy => new { vacancy.TenantId, vacancy.Status });
     }
 }
 
@@ -121,18 +139,18 @@ internal sealed class CandidateConfiguration : IEntityTypeConfiguration<Candidat
 
         builder.Ignore(candidate => candidate.FullName);
 
-        builder.HasOne<JobRequisition>()
+        builder.HasOne<Vacancy>()
             .WithMany()
-            .HasForeignKey(candidate => candidate.RequisitionId)
+            .HasForeignKey(candidate => candidate.VacancyId)
             .OnDelete(DeleteBehavior.Cascade);
 
         // One application per person per vacancy. Lower-cased, because
         // somebody reapplying rarely types their address the same way twice.
-        builder.HasIndex(candidate => new { candidate.RequisitionId, candidate.Email })
+        builder.HasIndex(candidate => new { candidate.VacancyId, candidate.Email })
             .IsUnique()
             .HasDatabaseName("ix_candidates_one_application");
 
-        builder.HasIndex(candidate => new { candidate.RequisitionId, candidate.Stage });
+        builder.HasIndex(candidate => new { candidate.VacancyId, candidate.Stage });
         builder.HasIndex(candidate => new { candidate.TenantId, candidate.OwnerEmployeeId });
     }
 }
@@ -212,9 +230,9 @@ internal sealed class InterviewConfiguration : IEntityTypeConfiguration<Intervie
             .HasForeignKey(interview => interview.CandidateId)
             .OnDelete(DeleteBehavior.Cascade);
 
-        builder.HasOne<JobRequisition>()
+        builder.HasOne<Vacancy>()
             .WithMany()
-            .HasForeignKey(interview => interview.RequisitionId)
+            .HasForeignKey(interview => interview.VacancyId)
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(interview => interview.CandidateId);
@@ -235,11 +253,11 @@ internal sealed class InternalApplicationConfiguration
             .HasConversion<string>()
             .HasMaxLength(20);
 
-        // Cascaded: an application to a withdrawn requisition is an application to
+        // Cascaded: an application to a withdrawn vacancy is an application to
         // nothing.
-        builder.HasOne<JobRequisition>()
+        builder.HasOne<Vacancy>()
             .WithMany()
-            .HasForeignKey(application => application.RequisitionId)
+            .HasForeignKey(application => application.VacancyId)
             .OnDelete(DeleteBehavior.Cascade);
 
         // Set null rather than cascaded: recruitment may prune a candidate record, and
@@ -259,7 +277,7 @@ internal sealed class InternalApplicationConfiguration
         builder.HasIndex(application => new
         {
             application.TenantId,
-            application.RequisitionId,
+            application.VacancyId,
         });
     }
 }

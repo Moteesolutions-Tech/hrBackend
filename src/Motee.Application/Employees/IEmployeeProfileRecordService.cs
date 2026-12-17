@@ -33,6 +33,53 @@ public interface IEmployeeProfileRecordService
         Guid id,
         CancellationToken cancellationToken = default);
 
+    // ── languages ───────────────────────────────────────────────────────────
+    //
+    // A language somebody speaks, not the one the app is shown in — that is a
+    // preference on their account and lives with the other preferences.
+
+    Task<IReadOnlyList<LanguageDto>?> LanguagesAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CancellationToken cancellationToken = default);
+
+    Task<ProfileRecordResult<LanguageDto>> SaveLanguageAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid? id,
+        LanguageRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ProfileRecordOutcome> RemoveLanguageAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid id,
+        CancellationToken cancellationToken = default);
+
+    // ── career aspirations ──────────────────────────────────────────────────
+    //
+    // Written by the employee about themselves. The same reach as everything
+    // else here, which is what lets one route serve both My Profile and the
+    // manager reading it.
+
+    Task<IReadOnlyList<CareerAspirationDto>?> CareerAspirationsAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CancellationToken cancellationToken = default);
+
+    Task<ProfileRecordResult<CareerAspirationDto>> SaveCareerAspirationAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid? id,
+        CareerAspirationRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ProfileRecordOutcome> RemoveCareerAspirationAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid id,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<BackgroundCheckDto>?> BackgroundChecksAsync(
         Viewer viewer,
         Guid employeeId,
@@ -352,4 +399,53 @@ public sealed record TimelineEntryDto
 
     // The record behind the entry, so a client can link to it.
     public Guid? SubjectId { get; init; }
+}
+
+
+public sealed record LanguageRequest
+{
+    public required string Language { get; init; }
+
+    public LanguageProficiency Proficiency { get; init; } = LanguageProficiency.Conversational;
+}
+
+public sealed record LanguageDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Language { get; init; }
+
+    public required LanguageProficiency Proficiency { get; init; }
+
+    public required DateTimeOffset UpdatedAt { get; init; }
+}
+
+public sealed record CareerAspirationRequest
+{
+    public required string Aspiration { get; init; }
+
+    public string? TargetRole { get; init; }
+
+    public AspirationTimeframe Timeframe { get; init; } = AspirationTimeframe.OneToTwoYears;
+
+    public AspirationMobility Mobility { get; init; } = AspirationMobility.CurrentLocationOnly;
+
+    public string? DevelopmentNeeds { get; init; }
+}
+
+public sealed record CareerAspirationDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Aspiration { get; init; }
+
+    public string? TargetRole { get; init; }
+
+    public required AspirationTimeframe Timeframe { get; init; }
+
+    public required AspirationMobility Mobility { get; init; }
+
+    public string? DevelopmentNeeds { get; init; }
+
+    public required DateTimeOffset UpdatedAt { get; init; }
 }

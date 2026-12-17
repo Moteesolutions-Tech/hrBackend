@@ -34,7 +34,7 @@ public class DashboardController(IDashboardService dashboard) : ApiControllerBas
     //
     // Not from GrantedScope(). That returns what the handler resolved for the module
     // named on *this* endpoint, and three of these panels span several modules — so the
-    // lifecycle panel would get the employee scope for its requisition counts and the
+    // lifecycle panel would get the employee scope for its vacancy counts and the
     // attendance panel's leave tiles would get the attendance scope for leave data.
     // Reading it here would put the wrong answer somewhere convenient to reach for.
     [HttpGet("people")]
@@ -60,7 +60,7 @@ public class DashboardController(IDashboardService dashboard) : ApiControllerBas
     //
     // One permission rather than one per stage, which breaks the rule above and
     // is worth saying why: every figure here is a count and nothing else. No
-    // names, no records, no rows — an integer saying how many requisitions are
+    // names, no records, no rows — an integer saying how many vacancies are
     // open is not recruitment data in the way a candidate list is. Behind the
     // employee module because the page is the employee lifecycle, and anybody
     // who cannot open the employee list has no business reading the funnel.

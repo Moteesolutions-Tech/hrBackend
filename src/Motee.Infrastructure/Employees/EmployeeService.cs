@@ -613,6 +613,9 @@ internal sealed class EmployeeService(
             row.Medications = Trimmed(medical.Medications);
             row.DietaryRequirements = Trimmed(medical.DietaryRequirements);
             row.AccessibilityNeeds = Trimmed(medical.AccessibilityNeeds);
+            row.DoctorName = Trimmed(medical.DoctorName);
+            row.DoctorPhone = Trimmed(medical.DoctorPhone);
+            row.DoctorPractice = Trimmed(medical.DoctorPractice);
             row.UpdatedAt = now;
         }
 
@@ -637,6 +640,9 @@ internal sealed class EmployeeService(
                 Medications = medical.Medications,
                 DietaryRequirements = medical.DietaryRequirements,
                 AccessibilityNeeds = medical.AccessibilityNeeds,
+                DoctorName = medical.DoctorName,
+                DoctorPhone = medical.DoctorPhone,
+                DoctorPractice = medical.DoctorPractice,
             })
             .FirstOrDefaultAsync(cancellationToken);
 

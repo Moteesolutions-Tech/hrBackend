@@ -96,7 +96,8 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         Guid id,
         ScheduleInterviewRequest request,
         CancellationToken cancellationToken) =>
-        Respond(await offboarding.ScheduleExitInterviewAsync(id, request.ScheduledAt, cancellationToken));
+        Respond(await offboarding.ScheduleExitInterviewAsync(
+            id, request.ScheduledAt, request.InterviewerEmployeeId, cancellationToken));
 
     [HttpPost("{id:guid}/exit-interview/complete")]
     [ProducesResponseType<OffboardingDto>(StatusCodes.Status200OK)]
@@ -182,6 +183,10 @@ public sealed record ClearanceNoteRequest
 public sealed record ScheduleInterviewRequest
 {
     public required DateTimeOffset ScheduledAt { get; init; }
+
+    // Optional: a date can be fixed before anybody has been found to hold the
+    // interview, and omitting it on a reschedule keeps whoever already has it.
+    public Guid? InterviewerEmployeeId { get; init; }
 }
 
 public sealed record ExitInterviewNotesRequest

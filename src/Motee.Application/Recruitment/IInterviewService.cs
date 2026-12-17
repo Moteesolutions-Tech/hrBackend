@@ -16,7 +16,7 @@ public interface IInterviewService
         CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<InterviewDto>> UpcomingAsync(
-        Guid? requisitionId = null,
+        Guid? vacancyId = null,
         CancellationToken cancellationToken = default);
 
     Task<InterviewResult> ScheduleAsync(
@@ -41,9 +41,9 @@ public sealed record InterviewDto
 
     public required string CandidateName { get; init; }
 
-    public required Guid RequisitionId { get; init; }
+    public required Guid VacancyId { get; init; }
 
-    public string? RequisitionTitle { get; init; }
+    public string? VacancyTitle { get; init; }
 
     public required string Round { get; init; }
 

@@ -241,7 +241,7 @@ public sealed class PostgresFixture : IAsyncLifetime
 
             "TRUNCATE approval_delegations, approval_attachments, approval_events, approval_step_instances, approval_instances, approval_template_steps, approval_templates, offboarding_clearance_items, offboarding_records, joiner_documents, guarantors, starter_tax_records, onboarding_records, "
             + "internal_applications, "
-            + "interviews, candidate_offers, candidate_scorecards, candidates, job_requisitions, "
+            + "interviews, candidate_offers, candidate_scorecards, candidates, vacancies, "
             + "announcement_views, announcement_acknowledgements, announcements, "
             + "calendar_event_attendees, calendar_events, "
             + "sickness_scheme_enrolments, sickness_schemes, sickness_records, headcount_plans, "
@@ -279,6 +279,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             + "subscription_invoices, saved_reports, "
             + "employee_skills, position_skills, skills, "
             + "employee_qualifications, employee_background_checks, employee_preferences, "
+            + "employee_languages, employee_career_aspirations, "
             + "employee_bank_details, employee_identity_documents, employee_medical, "
             + "employees, departments, tenant_memberships, users, tenants RESTART IDENTITY CASCADE;");
     }

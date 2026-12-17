@@ -1,0 +1,840 @@
+using Microsoft.EntityFrameworkCore;
+using Motee.Application.Approvals;
+using Motee.Application.Common;
+using Motee.Application.Recruitment;
+using Motee.Application.Tenancy;
+using Motee.Domain.Approvals;
+using Motee.Domain.Organisation;
+using Motee.Domain.Recruitment;
+using Motee.Domain.Tenants;
+using Motee.Infrastructure.Persistence;
+
+namespace Motee.Infrastructure.Recruitment;
+
+// Vacancies.
+//
+// The status is read, not just stored. Every description recomputes the
+// pipeline-driven half from the candidates, so the badge on the vacancy and the
+// board beneath it cannot disagree — the alternative is a field somebody has to
+// remember to set, which in practice means every vacancy sits on "open" forever
+// and filling the last opening never closes the role.
+internal sealed class VacancyService(
+    MoteeDbContext dbContext,
+    ICurrentTenant currentTenant,
+    IRequestContext requestContext,
+    IApprovalService approvals,
+    IApprovalTemplateService approvalTemplates,
+    TimeProvider timeProvider) : IVacancyService
+{
+    public async Task<PagedResult<VacancyDto>> ListAsync(
+        VacancyQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<Vacancy> source = dbContext.Vacancies.AsNoTracking();
+
+        if (query.Status is VacancyStatus status)
+        {
+            source = source.Where(vacancy => vacancy.Status == status);
+        }
+
+        if (query.DepartmentId is Guid departmentId)
+        {
+            source = source.Where(vacancy => vacancy.DepartmentId == departmentId);
+        }
+
+        if (query.HiringManagerId is Guid managerId)
+        {
+            source = source.Where(vacancy => vacancy.HiringManagerId == managerId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            string term = query.Search.Trim();
+
+            source = source.Where(vacancy =>
+                EF.Functions.ILike(vacancy.PositionTitle, $"%{term}%")
+                    || (vacancy.Reference != null
+                        && EF.Functions.ILike(vacancy.Reference, $"%{term}%")));
+        }
+
+        int total = await source.CountAsync(cancellationToken);
+
+        List<Vacancy> page = await source
+            .OrderByDescending(vacancy => vacancy.CreatedAt)
+            .Skip(query.Skip)
+            .Take(query.PageSize)
+            .ToListAsync(cancellationToken);
+
+        IReadOnlyList<VacancyDto> described = await DescribeAsync(page, cancellationToken);
+
+        // Applied after describing, because "still recruiting" depends on the
+        // derived status and on today's date — neither of which the query
+        // translator can see. The total is left alone rather than pretending it
+        // narrowed: the alternative is loading every row to count them.
+        if (query.RecruitingOnly)
+        {
+            described = [.. described.Where(vacancy => vacancy.IsAcceptingApplications)];
+        }
+
+        return new PagedResult<VacancyDto>
+        {
+            Items = described,
+            Page = query.Page,
+            PageSize = query.PageSize,
+            TotalItems = total,
+        };
+    }
+
+    public async Task<VacancyDto?> GetAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await dbContext.Vacancies
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        return vacancy is null
+            ? null
+            : (await DescribeAsync([vacancy], cancellationToken))[0];
+    }
+
+    public async Task<VacancyResult> CreateAsync(
+        VacancyRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (Validate(request) is VacancyOutcome problem)
+        {
+            return VacancyResult.Failed(problem);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        Vacancy vacancy = new()
+        {
+            Id = Guid.NewGuid(),
+            PositionTitle = request.PositionTitle.Trim(),
+            DepartmentId = request.DepartmentId,
+            HiringManagerId = request.HiringManagerId,
+            ReportingManagerId = request.ReportingManagerId,
+            RecruiterId = request.RecruiterId,
+            HrBusinessPartnerId = request.HrBusinessPartnerId,
+            InterviewPanel = [.. request.InterviewPanel ?? []],
+            EmploymentType = request.EmploymentType,
+            HiringPriority = request.HiringPriority,
+            Location = request.Location?.Trim(),
+            Openings = request.Openings,
+            SalaryMin = request.SalaryMin,
+            SalaryMax = request.SalaryMax,
+            SalaryBandName = Trimmed(request.SalaryBandName),
+            Currency = request.Currency?.Trim().ToUpperInvariant(),
+            JobDescription = request.JobDescription?.Trim(),
+            JobDescriptionSource = request.JobDescriptionSource,
+            JobDescriptionTemplateId = request.JobDescriptionTemplateId,
+            JobDescriptionFileId = request.JobDescriptionFileId,
+            DurationMonths = request.DurationMonths,
+            Qualifications = request.Qualifications?.Trim(),
+            RequiredSkills = [.. request.RequiredSkills ?? []],
+            TargetStartDate = request.TargetStartDate,
+            ExpiryDate = request.ExpiryDate,
+
+            // Entry and exit put back if the caller left them out, so a role
+            // cannot be configured with no way in or out of its own pipeline.
+            Stages = [.. RecruitmentPipeline.StagesFor(
+                request.Stages ?? RecruitmentPipeline.Order)],
+
+            // Draft, always. Writing a vacancy and publishing it are separate
+            // acts, and creating straight into "open" would mean no way to save
+            // a half-written one.
+            Status = VacancyStatus.Draft,
+            CreatedByUserId = UserId(),
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.Vacancies.Add(vacancy);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
+    }
+
+    public async Task<VacancyResult> UpdateAsync(
+        Guid id,
+        VacancyRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await FindAsync(id, cancellationToken);
+
+        if (vacancy is null)
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotFound);
+        }
+
+        if (Validate(request) is VacancyOutcome problem)
+        {
+            return VacancyResult.Failed(problem);
+        }
+
+        vacancy.PositionTitle = request.PositionTitle.Trim();
+        vacancy.DepartmentId = request.DepartmentId;
+        vacancy.HiringManagerId = request.HiringManagerId;
+        vacancy.ReportingManagerId = request.ReportingManagerId;
+        vacancy.RecruiterId = request.RecruiterId;
+        vacancy.HrBusinessPartnerId = request.HrBusinessPartnerId;
+        vacancy.InterviewPanel = [.. request.InterviewPanel ?? []];
+        vacancy.EmploymentType = request.EmploymentType;
+        vacancy.HiringPriority = request.HiringPriority;
+        vacancy.Location = request.Location?.Trim();
+        vacancy.Openings = request.Openings;
+        vacancy.SalaryMin = request.SalaryMin;
+        vacancy.SalaryMax = request.SalaryMax;
+        vacancy.SalaryBandName = Trimmed(request.SalaryBandName);
+        vacancy.Currency = request.Currency?.Trim().ToUpperInvariant();
+        vacancy.JobDescription = request.JobDescription?.Trim();
+        vacancy.JobDescriptionSource = request.JobDescriptionSource;
+        vacancy.JobDescriptionTemplateId = request.JobDescriptionTemplateId;
+        vacancy.JobDescriptionFileId = request.JobDescriptionFileId;
+        vacancy.DurationMonths = request.DurationMonths;
+        vacancy.Qualifications = request.Qualifications?.Trim();
+        vacancy.RequiredSkills = [.. request.RequiredSkills ?? []];
+        vacancy.TargetStartDate = request.TargetStartDate;
+        vacancy.ExpiryDate = request.ExpiryDate;
+        vacancy.Stages = [.. RecruitmentPipeline.StagesFor(
+            request.Stages ?? vacancy.Stages)];
+        vacancy.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
+    }
+
+    public async Task<IReadOnlyList<PublishWarningDto>> WarningsAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await dbContext.Vacancies
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        return vacancy is null ? [] : Warnings(vacancy, await TodayAsync(cancellationToken));
+    }
+
+    public async Task<VacancyResult> SubmitAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await FindAsync(id, cancellationToken);
+
+        if (vacancy is null)
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotFound);
+        }
+
+        if (vacancy.Status != VacancyStatus.Draft)
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotInThatState);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        ApprovalResult chain = await approvals.StartAsync(
+            new StartApprovalRequest
+            {
+                DocumentType = ApprovalDocumentTypes.JobRequisition,
+                SubjectType = VacancySubject.Type,
+                SubjectId = vacancy.Id,
+                SubjectEmployeeId = vacancy.HiringManagerId,
+
+                // What the submissions register shows instead of a bare document
+                // type: the role being asked for, and the shape of the ask.
+                Title = vacancy.PositionTitle,
+                Summary = Summarise(vacancy),
+            },
+            cancellationToken);
+
+        if (chain.Succeeded)
+        {
+            vacancy.ApprovalInstanceId = chain.Approval!.Id;
+            vacancy.Status = VacancyStatus.PendingApproval;
+        }
+        else if (chain.Outcome == ApprovalOutcome.TemplateNotFound)
+        {
+            // No chain configured for job vacancies. Approved outright rather
+            // than left pending for ever: a company that has not set one up is
+            // not a company where hiring should be impossible, and the
+            // alternative is a queue nobody owns filling up silently.
+            vacancy.Status = VacancyStatus.Approved;
+        }
+        else
+        {
+            // The chain exists but could not run — nobody to ask, which happens
+            // when a step resolves to somebody with no account. The draft is left
+            // exactly as it was rather than half-submitted.
+            return VacancyResult.Failed(VacancyOutcome.CouldNotStartApproval);
+        }
+
+        vacancy.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
+    }
+
+    public async Task<VacancyResult> PublishAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await FindAsync(id, cancellationToken);
+
+        if (vacancy is null)
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotFound);
+        }
+
+        if (vacancy.Status is not (VacancyStatus.Draft or VacancyStatus.Approved))
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotInThatState);
+        }
+
+        // A draft may go straight out only where the company asks for no sign-off.
+        // Without this the gate is skippable by never submitting, which would make
+        // the whole stage advisory — and with no chain configured this is every
+        // vacancy ever published on the product, so it has to stay allowed there.
+        if (vacancy.Status == VacancyStatus.Draft
+            && await ChainExistsAsync(cancellationToken))
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotApproved);
+        }
+
+        DateOnly today = await TodayAsync(cancellationToken);
+
+        // The blocking warnings, as refusals. The advisory ones are left for
+        // the screen to show — a vacancy with no salary band attracts the wrong
+        // applicants, which is a judgement call rather than a fault.
+        if (string.IsNullOrWhiteSpace(vacancy.JobDescription))
+        {
+            return VacancyResult.Failed(VacancyOutcome.JobDescriptionRequired);
+        }
+
+        if (vacancy.HiringManagerId is null)
+        {
+            return VacancyResult.Failed(VacancyOutcome.HiringManagerRequired);
+        }
+
+        if (Vacancies.HasExpired(vacancy, today))
+        {
+            return VacancyResult.Failed(VacancyOutcome.ExpiryBeforeToday);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        // Issued once. A vacancy held and resumed keeps the number agencies
+        // have already been given.
+        vacancy.Reference ??= await NextReferenceAsync(today.Year, cancellationToken);
+
+        vacancy.Status = VacancyStatus.Open;
+        vacancy.PublishedAt ??= now;
+        vacancy.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
+    }
+
+    public Task<VacancyResult> HoldAsync(
+        Guid id,
+        CancellationToken cancellationToken = default) =>
+        TransitionAsync(
+            id,
+            VacancyStatus.OnHold,
+            status => Vacancies.IsRecruiting(status),
+            cancellationToken);
+
+    public Task<VacancyResult> ResumeAsync(
+        Guid id,
+        CancellationToken cancellationToken = default) =>
+        TransitionAsync(
+            id,
+            VacancyStatus.Open,
+            status => status == VacancyStatus.OnHold,
+            cancellationToken);
+
+    public Task<VacancyResult> CloseAsync(
+        Guid id,
+        string? reason = null,
+        CancellationToken cancellationToken = default) =>
+        TransitionAsync(
+            id,
+            VacancyStatus.Closed,
+            status => status is not (VacancyStatus.Closed or VacancyStatus.Cancelled),
+            cancellationToken);
+
+    public Task<VacancyResult> CancelAsync(
+        Guid id,
+        string? reason = null,
+        CancellationToken cancellationToken = default) =>
+        TransitionAsync(
+            id,
+            VacancyStatus.Cancelled,
+            status => status is not (VacancyStatus.Closed or VacancyStatus.Cancelled),
+            cancellationToken);
+
+    public async Task<VacancyOutcome> DeleteAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await FindAsync(id, cancellationToken);
+
+        if (vacancy is null)
+        {
+            return VacancyOutcome.NotFound;
+        }
+
+        // Closing keeps the funnel; deleting would take the applicants, their
+        // scorecards and their offers with it. Somebody who applied is a record
+        // of what happened, not a draft.
+        if (await dbContext.Candidates.AnyAsync(
+                candidate => candidate.VacancyId == id, cancellationToken))
+        {
+            return VacancyOutcome.HasCandidates;
+        }
+
+        dbContext.Vacancies.Remove(vacancy);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyOutcome.Succeeded;
+    }
+
+    // ── internals ───────────────────────────────────────────────────────────
+
+    private async Task<VacancyResult> TransitionAsync(
+        Guid id,
+        VacancyStatus to,
+        Func<VacancyStatus, bool> allowedFrom,
+        CancellationToken cancellationToken)
+    {
+        Vacancy? vacancy = await FindAsync(id, cancellationToken);
+
+        if (vacancy is null)
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotFound);
+        }
+
+        // Tested against the derived status, not the stored one. A vacancy
+        // sitting on Open in the column but interviewing in practice is still a
+        // live vacancy, and holding it must not be refused because the column
+        // has not caught up.
+        VacancyStatus current = await DeriveAsync(vacancy, cancellationToken);
+
+        if (!allowedFrom(current))
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotInThatState);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        vacancy.Status = to;
+        vacancy.UpdatedAt = now;
+
+        if (to is VacancyStatus.Closed or VacancyStatus.Cancelled)
+        {
+            vacancy.ClosedAt = now;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
+    }
+
+    private Task<Vacancy?> FindAsync(Guid id, CancellationToken cancellationToken) =>
+        dbContext.Vacancies.FirstOrDefaultAsync(
+            vacancy => vacancy.Id == id, cancellationToken);
+
+    private async Task<VacancyStatus> DeriveAsync(
+        Vacancy vacancy,
+        CancellationToken cancellationToken)
+    {
+        List<Candidate> candidates = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(candidate => candidate.VacancyId == vacancy.Id)
+            .ToListAsync(cancellationToken);
+
+        return Vacancies.Derive(vacancy.Status, vacancy.Openings, candidates);
+    }
+
+    private static VacancyOutcome? Validate(VacancyRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.PositionTitle))
+        {
+            return VacancyOutcome.TitleRequired;
+        }
+
+        if (request.Openings < 1)
+        {
+            return VacancyOutcome.OpeningsNotPositive;
+        }
+
+        // A band whose floor is above its ceiling is a typo that would be
+        // published to a job board.
+        if (request.SalaryMin is decimal min
+            && request.SalaryMax is decimal max
+            && min > max)
+        {
+            return VacancyOutcome.SalaryRangeInverted;
+        }
+
+        if (request.DurationMonths is int months)
+        {
+            if (months < 1)
+            {
+                return VacancyOutcome.DurationNotPositive;
+            }
+
+            if (!EmploymentTypes.Ends(request.EmploymentType))
+            {
+                return VacancyOutcome.DurationNotFixedTerm;
+            }
+        }
+
+        // The source and the thing it points at have to agree, in both
+        // directions: a template with no template cannot say which one, and a
+        // description typed by hand that carries a file disagrees with itself
+        // about where the words came from.
+        bool sourceAgrees = request.JobDescriptionSource switch
+        {
+            JobDescriptionSource.Template =>
+                request.JobDescriptionTemplateId is not null
+                && request.JobDescriptionFileId is null,
+            JobDescriptionSource.Upload =>
+                request.JobDescriptionFileId is not null
+                && request.JobDescriptionTemplateId is null,
+            _ => request.JobDescriptionTemplateId is null
+                && request.JobDescriptionFileId is null,
+        };
+
+        if (!sourceAgrees)
+        {
+            return VacancyOutcome.JobDescriptionSourceMismatch;
+        }
+
+        return null;
+    }
+
+    // What ought to be sorted out before this goes live.
+    //
+    // Blocking where the vacancy would waste an applicant's time — nothing to
+    // read, nobody answerable. Advisory where it merely attracts the wrong
+    // people. Returned as a list rather than one at a time, so the screen shows
+    // the whole job instead of revealing it a refusal at a time.
+    private static IReadOnlyList<PublishWarningDto> Warnings(
+        Vacancy vacancy,
+        DateOnly today)
+    {
+        List<PublishWarningDto> warnings = [];
+
+        if (string.IsNullOrWhiteSpace(vacancy.JobDescription))
+        {
+            warnings.Add(new PublishWarningDto
+            {
+                Field = "Job description",
+                Message = "Applicants have nothing to read without one.",
+                IsBlocking = true,
+            });
+        }
+
+        if (vacancy.HiringManagerId is null)
+        {
+            warnings.Add(new PublishWarningDto
+            {
+                Field = "Hiring manager",
+                Message = "Nobody is assigned to own this hire.",
+                IsBlocking = true,
+            });
+        }
+
+        if (Vacancies.HasExpired(vacancy, today))
+        {
+            warnings.Add(new PublishWarningDto
+            {
+                Field = "Closing date",
+                Message = "The closing date has already passed.",
+                IsBlocking = true,
+            });
+        }
+
+        if (vacancy.SalaryMin is null && vacancy.SalaryMax is null)
+        {
+            warnings.Add(new PublishWarningDto
+            {
+                Field = "Salary",
+                Message = "No salary range set — expect more unsuitable applicants.",
+                IsBlocking = false,
+            });
+        }
+
+        if (vacancy.RequiredSkills.Count == 0)
+        {
+            warnings.Add(new PublishWarningDto
+            {
+                Field = "Required skills",
+                Message = "Nothing listed, so applicants cannot tell whether to apply.",
+                IsBlocking = false,
+            });
+        }
+
+        if (vacancy.RecruiterId is null)
+        {
+            warnings.Add(new PublishWarningDto
+            {
+                Field = "Recruiter",
+                Message = "Applicants will have no owner until one is named.",
+                IsBlocking = false,
+            });
+        }
+
+        return warnings;
+    }
+
+    // Per year, continuing from the highest already issued. Read rather than
+    // counted, so holding and resuming never hands out a reference twice.
+    private async Task<string> NextReferenceAsync(int year, CancellationToken cancellationToken)
+    {
+        string prefix = $"{VacancyReferences.Prefix}-{year}-";
+
+        List<string> issued = await dbContext.Vacancies
+            .AsNoTracking()
+            .Where(vacancy => vacancy.Reference != null
+                && vacancy.Reference.StartsWith(prefix))
+            .Select(vacancy => vacancy.Reference!)
+            .ToListAsync(cancellationToken);
+
+        int highest = issued.Aggregate(
+            0,
+            (max, reference) =>
+                VacancyReferences.TrySequenceOf(reference, year, out int sequence)
+                    && sequence > max
+                    ? sequence
+                    : max);
+
+        return VacancyReferences.Format(year, highest + 1);
+    }
+
+    private async Task<IReadOnlyList<VacancyDto>> DescribeAsync(
+        IReadOnlyList<Vacancy> vacancies,
+        CancellationToken cancellationToken)
+    {
+        if (vacancies.Count == 0)
+        {
+            return [];
+        }
+
+        DateOnly today = await TodayAsync(cancellationToken);
+        List<Guid> ids = [.. vacancies.Select(vacancy => vacancy.Id)];
+
+        List<Candidate> candidates = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(candidate => ids.Contains(candidate.VacancyId))
+            .ToListAsync(cancellationToken);
+
+        List<Guid> candidateIds = [.. candidates.Select(candidate => candidate.Id)];
+
+        List<CandidateOffer> offers = candidateIds.Count == 0
+            ? []
+            : await dbContext.CandidateOffers
+                .AsNoTracking()
+                .Where(offer => candidateIds.Contains(offer.CandidateId))
+                .ToListAsync(cancellationToken);
+
+        Dictionary<Guid, string> people = await PeopleAsync(vacancies, cancellationToken);
+
+        Dictionary<Guid, string> departments = await dbContext.Departments
+            .AsNoTracking()
+            .ToDictionaryAsync(
+                department => department.Id, department => department.Name, cancellationToken);
+
+        return
+        [
+            .. vacancies.Select(vacancy =>
+            {
+                List<Candidate> mine =
+                [
+                    .. candidates.Where(
+                        candidate => candidate.VacancyId == vacancy.Id),
+                ];
+
+                HashSet<Guid> mineIds = [.. mine.Select(candidate => candidate.Id)];
+
+                List<CandidateOffer> theirOffers =
+                [
+                    .. offers.Where(offer => mineIds.Contains(offer.CandidateId)),
+                ];
+
+                VacancyStatus status = Vacancies.Derive(
+                    vacancy.Status, vacancy.Openings, mine);
+
+                int hired = mine.Count(
+                    candidate => candidate.Stage == CandidateStage.Hired);
+
+                return new VacancyDto
+                {
+                    Id = vacancy.Id,
+                    Reference = vacancy.Reference,
+                    PositionTitle = vacancy.PositionTitle,
+                    DepartmentId = vacancy.DepartmentId,
+                    Department = Named(departments, vacancy.DepartmentId),
+                    HiringManagerId = vacancy.HiringManagerId,
+                    HiringManager = Named(people, vacancy.HiringManagerId),
+                    ReportingManagerId = vacancy.ReportingManagerId,
+                    ReportingManager = Named(people, vacancy.ReportingManagerId),
+                    RecruiterId = vacancy.RecruiterId,
+                    Recruiter = Named(people, vacancy.RecruiterId),
+                    HrBusinessPartnerId = vacancy.HrBusinessPartnerId,
+                    HrBusinessPartner = Named(people, vacancy.HrBusinessPartnerId),
+                    InterviewPanel = [.. vacancy.InterviewPanel],
+                    InterviewPanelNames =
+                    [
+                        .. vacancy.InterviewPanel
+                            .Select(member => people.GetValueOrDefault(member))
+                            .OfType<string>(),
+                    ],
+                    EmploymentType = vacancy.EmploymentType,
+                    Status = status,
+                    HiringPriority = vacancy.HiringPriority,
+                    Location = vacancy.Location,
+                    Openings = vacancy.Openings,
+                    SalaryMin = vacancy.SalaryMin,
+                    SalaryMax = vacancy.SalaryMax,
+                    SalaryBandName = vacancy.SalaryBandName,
+                    Currency = vacancy.Currency,
+                    JobDescription = vacancy.JobDescription,
+                    JobDescriptionSource = vacancy.JobDescriptionSource,
+                    JobDescriptionTemplateId = vacancy.JobDescriptionTemplateId,
+                    JobDescriptionFileId = vacancy.JobDescriptionFileId,
+                    DurationMonths = vacancy.DurationMonths,
+                    ApprovalInstanceId = vacancy.ApprovalInstanceId,
+                    Qualifications = vacancy.Qualifications,
+                    RequiredSkills = [.. vacancy.RequiredSkills],
+                    TargetStartDate = vacancy.TargetStartDate,
+                    ExpiryDate = vacancy.ExpiryDate,
+                    HasExpired = Vacancies.HasExpired(vacancy, today),
+
+                    // Both halves matter: a held vacancy has not expired, and
+                    // an expired one is not recruiting.
+                    IsAcceptingApplications = Vacancies.IsRecruiting(status)
+                        && !Vacancies.HasExpired(vacancy, today),
+
+                    Stages = [.. RecruitmentPipeline.StagesFor(vacancy.Stages)],
+                    Pipeline = Counts(vacancy.Openings, hired, mine, theirOffers),
+                    CreatedAt = vacancy.CreatedAt,
+                    PublishedAt = vacancy.PublishedAt,
+                    ClosedAt = vacancy.ClosedAt,
+                };
+            }),
+        ];
+    }
+
+    private static PipelineCountsDto Counts(
+        int openings,
+        int hired,
+        IReadOnlyList<Candidate> candidates,
+        IReadOnlyList<CandidateOffer> offers) => new()
+        {
+            Openings = openings,
+            Hired = hired,
+            Remaining = Math.Max(0, openings - hired),
+            Active = candidates.Count(
+                candidate => candidate.Status == CandidateStatus.Active),
+            Rejected = candidates.Count(
+                candidate => candidate.Status == CandidateStatus.Rejected),
+
+            // Every stage listed, including the empty ones. A column missing
+            // from a board is a column that renders as nothing at all.
+            ByStage = RecruitmentPipeline.Order.ToDictionary(
+                stage => stage,
+                stage => candidates.Count(candidate => candidate.Stage == stage)),
+
+            OffersSent = offers.Count,
+            OffersAccepted = offers.Count(offer => offer.Status == OfferStatus.Accepted),
+            OffersRejected = offers.Count(offer => offer.Status == OfferStatus.Rejected),
+        };
+
+    // Whether this company asks for a role to be signed off before it is
+    // advertised. Asked of the templates rather than remembered on the vacancy,
+    // so turning the requirement on applies to drafts already written.
+    private async Task<bool> ChainExistsAsync(CancellationToken cancellationToken) =>
+        (await approvalTemplates.ListAsync(
+            ApprovalDocumentTypes.JobRequisition, cancellationToken))
+        .Any(template => template.IsActive);
+
+    // The one line an approver reads in the register. Openings and employment
+    // type, because three permanent engineers and one six-month contractor are
+    // different decisions.
+    private static string Summarise(Vacancy vacancy)
+    {
+        string opening = vacancy.Openings == 1 ? "1 opening" : $"{vacancy.Openings} openings";
+
+        string term = vacancy.DurationMonths is int months
+            ? $"{vacancy.EmploymentType}, {months} months"
+            : vacancy.EmploymentType.ToString();
+
+        return $"{opening} · {term}";
+    }
+
+    // Empty reads as "not set" rather than as an empty band name, which would
+    // render as a blank chip on the advert.
+    private static string? Trimmed(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string? Named(IReadOnlyDictionary<Guid, string> names, Guid? id) =>
+        id is Guid value ? names.GetValueOrDefault(value) : null;
+
+    private async Task<Dictionary<Guid, string>> PeopleAsync(
+        IReadOnlyList<Vacancy> vacancies,
+        CancellationToken cancellationToken)
+    {
+        List<Guid> ids =
+        [
+            .. vacancies
+                .SelectMany(vacancy => vacancy.InterviewPanel
+                    .Append(vacancy.HiringManagerId ?? Guid.Empty)
+                    .Append(vacancy.ReportingManagerId ?? Guid.Empty)
+                    .Append(vacancy.RecruiterId ?? Guid.Empty)
+                    .Append(vacancy.HrBusinessPartnerId ?? Guid.Empty))
+                .Where(id => id != Guid.Empty)
+                .Distinct(),
+        ];
+
+        return ids.Count == 0
+            ? []
+            : await dbContext.Employees
+                .AsNoTracking()
+                .Where(employee => ids.Contains(employee.Id))
+                .ToDictionaryAsync(
+                    employee => employee.Id,
+                    employee => employee.FirstName + " " + employee.LastName,
+                    cancellationToken);
+    }
+
+    private Guid? UserId() =>
+        Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
+
+    private async Task<DateOnly> TodayAsync(CancellationToken cancellationToken) =>
+        TenantClock.DayOf(timeProvider.GetUtcNow(), await ZoneAsync(cancellationToken));
+
+    // Scoped by id, because tenants are not themselves tenant-scoped, and the
+    // whole Settings object because it is jsonb behind a value converter.
+    private async Task<string?> ZoneAsync(CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId)
+        {
+            return null;
+        }
+
+        TenantSettings? settings = await dbContext.Tenants
+            .AsNoTracking()
+            .Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Settings)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return settings?.TimeZoneId;
+    }
+}

@@ -100,17 +100,17 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     private static IInternalJobService Jobs(ServiceProvider provider) =>
         Resolve<IInternalJobService>(provider);
 
-    private async Task<Guid> RequisitionAsync(
+    private async Task<Guid> VacancyAsync(
         string title = "Staff Engineer",
         bool internalOpen = true,
-        RequisitionStatus status = RequisitionStatus.Approved,
+        VacancyStatus status = VacancyStatus.Approved,
         Guid? departmentId = null)
     {
         Guid id = Guid.NewGuid();
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        seed.JobRequisitions.Add(new JobRequisition
+        seed.Vacancies.Add(new Vacancy
         {
             Id = id,
             TenantId = _tenantId,
@@ -146,7 +146,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        await RequisitionAsync();
+        await VacancyAsync();
 
         InternalJobDto opening = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
 
@@ -164,7 +164,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        await RequisitionAsync();
+        await VacancyAsync();
 
         InternalJobDto opening = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
 
@@ -185,7 +185,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        await RequisitionAsync(internalOpen: false);
+        await VacancyAsync(internalOpen: false);
 
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
     }
@@ -197,7 +197,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        await RequisitionAsync(status: RequisitionStatus.Draft);
+        await VacancyAsync(status: VacancyStatus.Draft);
 
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
     }
@@ -209,10 +209,10 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
         InternalApplicationResult applied = await Jobs(provider)
-            .ApplyAsync(requisitionId, _adaId, "I have run this team's on-call for a year.");
+            .ApplyAsync(vacancyId, _adaId, "I have run this team's on-call for a year.");
 
         Assert.True(applied.Succeeded, applied.Refusal.ToString());
         Assert.Equal(InternalApplicationStatus.Submitted, applied.Application!.Status);
@@ -226,9 +226,9 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+        await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
 
         InternalJobDto opening = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
 
@@ -249,12 +249,12 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        Assert.True((await Jobs(provider).ApplyAsync(requisitionId, _adaId, null)).Succeeded);
+        Assert.True((await Jobs(provider).ApplyAsync(vacancyId, _adaId, null)).Succeeded);
 
         InternalApplicationResult again =
-            await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+            await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
 
         Assert.Equal(InternalApplicationRefusal.AlreadyApplied, again.Refusal);
     }
@@ -264,10 +264,10 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync(internalOpen: false);
+        Guid vacancyId = await VacancyAsync(internalOpen: false);
 
         InternalApplicationResult applied =
-            await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+            await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
 
         Assert.Equal(InternalApplicationRefusal.NotOpen, applied.Refusal);
     }
@@ -291,9 +291,9 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+        Guid applicationId = (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null))
             .Application!.Id;
 
         InternalApplicationResult withdrawn =
@@ -314,15 +314,15 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+        Guid applicationId = (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null))
             .Application!.Id;
 
         await Jobs(provider).WithdrawAsync(applicationId, _adaId);
 
         InternalApplicationResult again =
-            await Jobs(provider).ApplyAsync(requisitionId, _adaId, null);
+            await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
 
         Assert.True(again.Succeeded, again.Refusal.ToString());
     }
@@ -333,9 +333,9 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+        Guid applicationId = (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null))
             .Application!.Id;
 
         InternalApplicationResult refused =
@@ -349,9 +349,9 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        Guid applicationId = (await Jobs(provider).ApplyAsync(requisitionId, _adaId, null))
+        Guid applicationId = (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null))
             .Application!.Id;
 
         Assert.True((await Jobs(provider).WithdrawAsync(applicationId, _adaId)).Succeeded);
@@ -368,9 +368,9 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        await Jobs(provider).ApplyAsync(requisitionId, _adaId, "Keen.");
+        await Jobs(provider).ApplyAsync(vacancyId, _adaId, "Keen.");
 
         IReadOnlyList<InternalApplicationDto>? theirs = await Jobs(provider)
             .ForEmployeeAsync(Viewer.Themselves(_adaId), _adaId);
@@ -388,9 +388,9 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     {
         ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionAsync();
+        Guid vacancyId = await VacancyAsync();
 
-        await Jobs(provider).ApplyAsync(requisitionId, _salesPersonId, null);
+        await Jobs(provider).ApplyAsync(vacancyId, _salesPersonId, null);
 
         Assert.Null(await Jobs(provider)
             .ForEmployeeAsync(Viewer.Themselves(_adaId), _salesPersonId));

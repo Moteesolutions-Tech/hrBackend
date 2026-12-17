@@ -530,17 +530,17 @@ internal sealed class HeadcountService(
         DateOnly today,
         CancellationToken cancellationToken)
     {
-        List<Vacancy> vacancies = await dbContext.JobRequisitions
+        List<Vacancy> vacancies = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisition.DepartmentId != null
-                && requisition.Status != RequisitionStatus.Closed
-                && requisition.Status != RequisitionStatus.Cancelled)
-            .Select(requisition => new Vacancy(
-                requisition.Id,
-                requisition.DepartmentId!.Value,
-                requisition.Status,
-                requisition.Openings,
-                requisition.TargetStartDate))
+            .Where(vacancy => vacancy.DepartmentId != null
+                && vacancy.Status != VacancyStatus.Closed
+                && vacancy.Status != VacancyStatus.Cancelled)
+            .Select(vacancy => new Vacancy(
+                vacancy.Id,
+                vacancy.DepartmentId!.Value,
+                vacancy.Status,
+                vacancy.Openings,
+                vacancy.TargetStartDate))
             .ToListAsync(cancellationToken);
 
         if (vacancies.Count == 0)
@@ -554,9 +554,9 @@ internal sealed class HeadcountService(
         // is solved and simply has not arrived.
         List<Guid> accepted = await dbContext.Candidates
             .AsNoTracking()
-            .Where(candidate => ids.Contains(candidate.RequisitionId)
+            .Where(candidate => ids.Contains(candidate.VacancyId)
                 && candidate.Stage == CandidateStage.Hired)
-            .Select(candidate => candidate.RequisitionId)
+            .Select(candidate => candidate.VacancyId)
             .ToListAsync(cancellationToken);
 
         Dictionary<Guid, int> hiredPer = accepted
@@ -570,12 +570,12 @@ internal sealed class HeadcountService(
                 group => new Pipeline
                 {
                     ActiveRecruitments = group.Count(
-                        vacancy => Requisitions.IsRecruiting(vacancy.Status)),
+                        vacancy => Vacancies.IsRecruiting(vacancy.Status)),
 
-                    // Openings still to fill, not requisitions. A single
-                    // requisition for three engineers is three vacancies.
+                    // Openings still to fill, not vacancies. A single
+                    // vacancy for three engineers is three vacancies.
                     OpenVacancies = group
-                        .Where(vacancy => Requisitions.IsRecruiting(vacancy.Status))
+                        .Where(vacancy => Vacancies.IsRecruiting(vacancy.Status))
                         .Sum(vacancy => Math.Max(
                             0,
                             Math.Max(1, vacancy.Openings)
@@ -597,18 +597,18 @@ internal sealed class HeadcountService(
                 });
     }
 
-    private static RecruitmentPipelineStage StageOf(RequisitionStatus status, bool anyHired) =>
+    private static RecruitmentPipelineStage StageOf(VacancyStatus status, bool anyHired) =>
         anyHired
             ? RecruitmentPipelineStage.OfferAccepted
             : status switch
             {
-                RequisitionStatus.Draft or RequisitionStatus.PendingApproval or
-                    RequisitionStatus.OnHold => RecruitmentPipelineStage.RequestRaised,
-                RequisitionStatus.Approved => RecruitmentPipelineStage.RequisitionApproved,
-                RequisitionStatus.Open => RecruitmentPipelineStage.VacancyPublished,
-                RequisitionStatus.Interviewing => RecruitmentPipelineStage.Interviewing,
-                RequisitionStatus.OfferStage => RecruitmentPipelineStage.OfferMade,
-                RequisitionStatus.Filled => RecruitmentPipelineStage.OfferAccepted,
+                VacancyStatus.Draft or VacancyStatus.PendingApproval or
+                    VacancyStatus.OnHold => RecruitmentPipelineStage.RequestRaised,
+                VacancyStatus.Approved => RecruitmentPipelineStage.VacancyApproved,
+                VacancyStatus.Open => RecruitmentPipelineStage.VacancyPublished,
+                VacancyStatus.Interviewing => RecruitmentPipelineStage.Interviewing,
+                VacancyStatus.OfferStage => RecruitmentPipelineStage.OfferMade,
+                VacancyStatus.Filled => RecruitmentPipelineStage.OfferAccepted,
                 _ => RecruitmentPipelineStage.NotStarted,
             };
 
@@ -774,7 +774,7 @@ internal sealed class HeadcountService(
     private sealed record Vacancy(
         Guid Id,
         Guid DepartmentId,
-        RequisitionStatus Status,
+        VacancyStatus Status,
         int Openings,
         DateOnly? TargetStartDate);
 

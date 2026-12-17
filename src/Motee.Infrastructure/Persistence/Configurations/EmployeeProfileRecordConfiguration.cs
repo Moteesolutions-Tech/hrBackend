@@ -26,6 +26,42 @@ internal sealed class EmployeeQualificationConfiguration
     }
 }
 
+internal sealed class EmployeeLanguageConfiguration
+    : IEntityTypeConfiguration<EmployeeLanguage>
+{
+    public void Configure(EntityTypeBuilder<EmployeeLanguage> builder)
+    {
+        builder.ToTable("employee_languages");
+
+        builder.HasKey(row => row.Id);
+
+        builder.Property(row => row.Proficiency).HasConversion<string>().HasMaxLength(20);
+        builder.Property(row => row.Language).HasMaxLength(100).IsRequired();
+
+        builder.HasIndex(row => new { row.TenantId, row.EmployeeId });
+    }
+}
+
+internal sealed class EmployeeCareerAspirationConfiguration
+    : IEntityTypeConfiguration<EmployeeCareerAspiration>
+{
+    public void Configure(EntityTypeBuilder<EmployeeCareerAspiration> builder)
+    {
+        builder.ToTable("employee_career_aspirations");
+
+        builder.HasKey(row => row.Id);
+
+        builder.Property(row => row.Timeframe).HasConversion<string>().HasMaxLength(30);
+        builder.Property(row => row.Mobility).HasConversion<string>().HasMaxLength(30);
+
+        builder.Property(row => row.Aspiration).HasMaxLength(500).IsRequired();
+        builder.Property(row => row.TargetRole).HasMaxLength(200);
+        builder.Property(row => row.DevelopmentNeeds).HasMaxLength(2000);
+
+        builder.HasIndex(row => new { row.TenantId, row.EmployeeId });
+    }
+}
+
 internal sealed class EmployeeBackgroundCheckConfiguration
     : IEntityTypeConfiguration<EmployeeBackgroundCheck>
 {

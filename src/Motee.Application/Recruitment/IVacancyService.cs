@@ -10,21 +10,21 @@ namespace Motee.Application.Recruitment;
 // cancelled are decisions; open, interviewing, offer stage and filled are read
 // off the pipeline every time the vacancy is described, so the badge cannot
 // drift from the candidates it claims to summarise.
-public interface IRequisitionService
+public interface IVacancyService
 {
-    Task<PagedResult<RequisitionDto>> ListAsync(
-        RequisitionQuery query,
+    Task<PagedResult<VacancyDto>> ListAsync(
+        VacancyQuery query,
         CancellationToken cancellationToken = default);
 
-    Task<RequisitionDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<VacancyDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> CreateAsync(
-        RequisitionRequest request,
+    Task<VacancyResult> CreateAsync(
+        VacancyRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> UpdateAsync(
+    Task<VacancyResult> UpdateAsync(
         Guid id,
-        RequisitionRequest request,
+        VacancyRequest request,
         CancellationToken cancellationToken = default);
 
     // What ought to be sorted out before this goes live. Returned rather than
@@ -34,26 +34,36 @@ public interface IRequisitionService
         Guid id,
         CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> PublishAsync(Guid id, CancellationToken cancellationToken = default);
+    // Sending the role for sign-off. A draft only: this is the step between
+    // defining the role and advertising it.
+    //
+    // A company with no chain configured has it approved outright rather than
+    // parked in a queue nobody owns — the same rule leave follows, and the
+    // reason every vacancy published so far could go straight out.
+    Task<VacancyResult> SubmitAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> HoldAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<VacancyResult> PublishAsync(Guid id, CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> ResumeAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<VacancyResult> HoldAsync(Guid id, CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> CloseAsync(
+    Task<VacancyResult> ResumeAsync(Guid id, CancellationToken cancellationToken = default);
+
+    Task<VacancyResult> CloseAsync(
         Guid id,
         string? reason = null,
         CancellationToken cancellationToken = default);
 
-    Task<RequisitionResult> CancelAsync(
+    Task<VacancyResult> CancelAsync(
         Guid id,
         string? reason = null,
         CancellationToken cancellationToken = default);
 
-    Task<RequisitionOutcome> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<VacancyOutcome> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 }
 
-public sealed record RequisitionDto
+public sealed record VacancyDto
 {
     public required Guid Id { get; init; }
 
@@ -68,6 +78,11 @@ public sealed record RequisitionDto
     public Guid? HiringManagerId { get; init; }
 
     public string? HiringManager { get; init; }
+
+    // Who the hire reports to, which is not always who owns the hiring.
+    public Guid? ReportingManagerId { get; init; }
+
+    public string? ReportingManager { get; init; }
 
     public Guid? RecruiterId { get; init; }
 
@@ -85,7 +100,7 @@ public sealed record RequisitionDto
 
     // Partly derived from the pipeline, which is why it comes back as the enum
     // rather than being read off the row by the caller.
-    public required RequisitionStatus Status { get; init; }
+    public required VacancyStatus Status { get; init; }
 
     public required HiringPriority HiringPriority { get; init; }
 
@@ -97,9 +112,25 @@ public sealed record RequisitionDto
 
     public decimal? SalaryMax { get; init; }
 
+    // The published band. Min and max are the numbers behind it.
+    public string? SalaryBandName { get; init; }
+
     public string? Currency { get; init; }
 
     public string? JobDescription { get; init; }
+
+    public required JobDescriptionSource JobDescriptionSource { get; init; }
+
+    // A slug from the client's own catalogue, not a record here.
+    public string? JobDescriptionTemplateId { get; init; }
+
+    public Guid? JobDescriptionFileId { get; init; }
+
+    // Months, for a post that ends. Null on a permanent one.
+    public int? DurationMonths { get; init; }
+
+    // The chain deciding whether the role may be advertised, when one is running.
+    public Guid? ApprovalInstanceId { get; init; }
 
     public string? Qualifications { get; init; }
 
@@ -161,13 +192,15 @@ public sealed record PublishWarningDto
     public required bool IsBlocking { get; init; }
 }
 
-public sealed record RequisitionRequest
+public sealed record VacancyRequest
 {
     public required string PositionTitle { get; init; }
 
     public Guid? DepartmentId { get; init; }
 
     public Guid? HiringManagerId { get; init; }
+
+    public Guid? ReportingManagerId { get; init; }
 
     public Guid? RecruiterId { get; init; }
 
@@ -187,9 +220,24 @@ public sealed record RequisitionRequest
 
     public decimal? SalaryMax { get; init; }
 
+    public string? SalaryBandName { get; init; }
+
     public string? Currency { get; init; }
 
     public string? JobDescription { get; init; }
+
+    // Where it came from. The source and the id it points at have to agree:
+    // a template naming no template cannot answer "which one", which is the
+    // only question the field exists to answer.
+    public JobDescriptionSource JobDescriptionSource { get; init; }
+        = JobDescriptionSource.Written;
+
+    public string? JobDescriptionTemplateId { get; init; }
+
+    public Guid? JobDescriptionFileId { get; init; }
+
+    // Months, and only for an employment type that ends.
+    public int? DurationMonths { get; init; }
 
     public string? Qualifications { get; init; }
 
@@ -204,9 +252,9 @@ public sealed record RequisitionRequest
     public IReadOnlyList<CandidateStage>? Stages { get; init; }
 }
 
-public sealed record RequisitionQuery : PagedQuery
+public sealed record VacancyQuery : PagedQuery
 {
-    public RequisitionStatus? Status { get; init; }
+    public VacancyStatus? Status { get; init; }
 
     public Guid? DepartmentId { get; init; }
 
@@ -218,7 +266,7 @@ public sealed record RequisitionQuery : PagedQuery
     public string? Search { get; init; }
 }
 
-public enum RequisitionOutcome
+public enum VacancyOutcome
 {
     Succeeded,
     NotFound,
@@ -235,28 +283,54 @@ public enum RequisitionOutcome
 
     SalaryRangeInverted,
 
+    // A length in months on a post that does not end. Refused rather than
+    // stored and ignored, because a record contradicting itself leaves nothing
+    // downstream able to decide which half to believe.
+    DurationNotFixedTerm,
+
+    DurationNotPositive,
+
+    // The description's stated source and what it points at disagree: a
+    // template with no template, an upload with no file, or something typed by
+    // hand that carries one of them anyway.
+    JobDescriptionSourceMismatch,
+
     ExpiryBeforeToday,
 
     // Publishing something already published, holding something not open, and
     // so on. The vacancy's paperwork has its own order.
     NotInThatState,
 
+    // Advertising a role the company's own chain has not signed off. Distinct
+    // from NotInThatState: the vacancy is in a state publishing accepts, and
+    // what is missing is the sign-off rather than the paperwork order.
+    NotApproved,
+
+    // The chain exists and could not be started — most often because the step
+    // resolves to nobody, such as a line-manager step where that manager has no
+    // account to act with.
+    //
+    // Separate from NotApproved because it answers a different request: that one
+    // refuses a publish and tells somebody to send it for approval, and telling
+    // them that in reply to the send itself is worse than saying nothing.
+    CouldNotStartApproval,
+
     // Deleting a vacancy people have applied to. Closing it keeps the funnel;
     // deleting it would take the applicants with it.
     HasCandidates,
 }
 
-public sealed record RequisitionResult
+public sealed record VacancyResult
 {
-    public required RequisitionOutcome Outcome { get; init; }
+    public required VacancyOutcome Outcome { get; init; }
 
-    public RequisitionDto? Requisition { get; init; }
+    public VacancyDto? Vacancy { get; init; }
 
-    public bool Succeeded => Outcome == RequisitionOutcome.Succeeded;
+    public bool Succeeded => Outcome == VacancyOutcome.Succeeded;
 
-    public static RequisitionResult Failed(RequisitionOutcome outcome) =>
+    public static VacancyResult Failed(VacancyOutcome outcome) =>
         new() { Outcome = outcome };
 
-    public static RequisitionResult Ok(RequisitionDto requisition) =>
-        new() { Outcome = RequisitionOutcome.Succeeded, Requisition = requisition };
+    public static VacancyResult Ok(VacancyDto vacancy) =>
+        new() { Outcome = VacancyOutcome.Succeeded, Vacancy = vacancy };
 }

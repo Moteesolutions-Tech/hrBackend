@@ -27,7 +27,7 @@ internal sealed class InterviewService(
             cancellationToken);
 
     public async Task<IReadOnlyList<InterviewDto>> UpcomingAsync(
-        Guid? requisitionId = null,
+        Guid? vacancyId = null,
         CancellationToken cancellationToken = default)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -37,9 +37,9 @@ internal sealed class InterviewService(
             .Where(interview => interview.Status == InterviewStatus.Scheduled
                 && interview.ScheduledAt >= now);
 
-        if (requisitionId is Guid id)
+        if (vacancyId is Guid id)
         {
-            source = source.Where(interview => interview.RequisitionId == id);
+            source = source.Where(interview => interview.VacancyId == id);
         }
 
         return await DescribeAsync(
@@ -70,10 +70,10 @@ internal sealed class InterviewService(
             return InterviewResult.Failed(InterviewOutcome.CandidateRejected);
         }
 
-        JobRequisition? requisition = await dbContext.JobRequisitions
+        Vacancy? vacancy = await dbContext.Vacancies
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                found => found.Id == candidate.RequisitionId, cancellationToken);
+                found => found.Id == candidate.VacancyId, cancellationToken);
 
         DateTimeOffset now = timeProvider.GetUtcNow();
 
@@ -81,7 +81,7 @@ internal sealed class InterviewService(
         {
             Id = Guid.NewGuid(),
             CandidateId = candidate.Id,
-            RequisitionId = candidate.RequisitionId,
+            VacancyId = candidate.VacancyId,
             Round = request.Round.Trim(),
 
             // Npgsql refuses a non-UTC offset on timestamptz, and a caller
@@ -93,7 +93,7 @@ internal sealed class InterviewService(
 
             // The vacancy's standing panel rather than nobody, so an interview
             // is not booked with an empty room by default.
-            Panel = [.. request.Panel ?? requisition?.InterviewPanel ?? []],
+            Panel = [.. request.Panel ?? vacancy?.InterviewPanel ?? []],
 
             Location = request.Location?.Trim(),
             Status = InterviewStatus.Scheduled,
@@ -221,17 +221,17 @@ internal sealed class InterviewService(
                 candidate => candidate.FirstName + " " + candidate.LastName,
                 cancellationToken);
 
-        List<Guid> requisitionIds =
+        List<Guid> vacancyIds =
         [
-            .. interviews.Select(interview => interview.RequisitionId).Distinct(),
+            .. interviews.Select(interview => interview.VacancyId).Distinct(),
         ];
 
-        Dictionary<Guid, string> titles = await dbContext.JobRequisitions
+        Dictionary<Guid, string> titles = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisitionIds.Contains(requisition.Id))
+            .Where(vacancy => vacancyIds.Contains(vacancy.Id))
             .ToDictionaryAsync(
-                requisition => requisition.Id,
-                requisition => requisition.PositionTitle,
+                vacancy => vacancy.Id,
+                vacancy => vacancy.PositionTitle,
                 cancellationToken);
 
         // Everything in the diary around these, so the clash check can run in
@@ -271,8 +271,8 @@ internal sealed class InterviewService(
                 Id = interview.Id,
                 CandidateId = interview.CandidateId,
                 CandidateName = candidates.GetValueOrDefault(interview.CandidateId) ?? "Unknown",
-                RequisitionId = interview.RequisitionId,
-                RequisitionTitle = titles.GetValueOrDefault(interview.RequisitionId),
+                VacancyId = interview.VacancyId,
+                VacancyTitle = titles.GetValueOrDefault(interview.VacancyId),
                 Round = interview.Round,
                 ScheduledAt = interview.ScheduledAt,
                 DurationMinutes = interview.DurationMinutes,

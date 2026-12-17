@@ -103,6 +103,10 @@ public class SelfServiceReadGateTests
             "Narrowed by Viewer in EmployeeProfileRecordService.PreferencesAsync.",
         ["EmployeeProfileRecordsController.Timeline"] =
             "Narrowed by Viewer in EmployeeProfileRecordService.TimelineAsync.",
+        ["EmployeeProfileRecordsController.Languages"] =
+            "Narrowed by Viewer in EmployeeProfileRecordService.LanguagesAsync.",
+        ["EmployeeProfileRecordsController.CareerAspirations"] =
+            "Narrowed by Viewer in EmployeeProfileRecordService.CareerAspirationsAsync.",
 
         // The skill catalogue names nobody — it is the company's own list, and an
         // employee has to read it to record their own skills against it. One person's

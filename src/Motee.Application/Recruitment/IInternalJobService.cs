@@ -11,7 +11,7 @@ namespace Motee.Application.Recruitment;
 // with it about the title, the band or whether it is still open.
 public interface IInternalJobService
 {
-    // What an employee may apply for. Approved requisitions flagged open internally,
+    // What an employee may apply for. Approved vacancies flagged open internally,
     // with whether this employee has already applied, so the board can say "applied"
     // rather than offering a button that fails.
     Task<IReadOnlyList<InternalJobDto>> OpeningsAsync(
@@ -19,7 +19,7 @@ public interface IInternalJobService
         CancellationToken cancellationToken = default);
 
     Task<InternalApplicationResult> ApplyAsync(
-        Guid requisitionId,
+        Guid vacancyId,
         Guid employeeId,
         string? statement,
         CancellationToken cancellationToken = default);
@@ -50,7 +50,7 @@ public enum InternalJobOutcome
 
 public sealed record InternalJobDto
 {
-    public required Guid RequisitionId { get; init; }
+    public required Guid VacancyId { get; init; }
 
     public string? Reference { get; init; }
 
@@ -78,7 +78,7 @@ public sealed record InternalJobDto
 
     // Deliberately no salary band. An internal jobs board is read by the colleagues of
     // whoever currently holds the role, and the band is close enough to their pay to be
-    // a disclosure nobody authorised. HR sees it on the requisition itself.
+    // a disclosure nobody authorised. HR sees it on the vacancy itself.
 
     // Whether the asking employee has a live application, so the board says "applied"
     // rather than offering a button that fails.
@@ -93,7 +93,7 @@ public sealed record InternalApplicationDto
 
     public required Guid EmployeeId { get; init; }
 
-    public required Guid RequisitionId { get; init; }
+    public required Guid VacancyId { get; init; }
 
     public required string Title { get; init; }
 

@@ -41,7 +41,7 @@ public class Candidate : ITenantScoped
 
     public Guid TenantId { get; set; }
 
-    public Guid RequisitionId { get; set; }
+    public Guid VacancyId { get; set; }
 
     public required string FirstName { get; set; }
 

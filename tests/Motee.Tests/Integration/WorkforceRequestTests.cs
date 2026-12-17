@@ -550,7 +550,7 @@ public class WorkforceRequestTests(PostgresFixture fixture)
 
         Assert.Equal(
             WorkforceRefusal.NotApproved,
-            (await Workforce(provider).ConvertToRequisitionAsync(draft.Id)).Refusal);
+            (await Workforce(provider).ConvertToVacancyAsync(draft.Id)).Refusal);
     }
 
     [SkippableFact]
@@ -563,11 +563,11 @@ public class WorkforceRequestTests(PostgresFixture fixture)
         await Workforce(provider).SubmitAsync(draft.Id);
         await ApproveChainAsync(provider, draft.Id);
 
-        Assert.True((await Workforce(provider).ConvertToRequisitionAsync(draft.Id)).Succeeded);
+        Assert.True((await Workforce(provider).ConvertToVacancyAsync(draft.Id)).Succeeded);
 
         Assert.Equal(
             WorkforceRefusal.AlreadyConverted,
-            (await Workforce(provider).ConvertToRequisitionAsync(draft.Id)).Refusal);
+            (await Workforce(provider).ConvertToVacancyAsync(draft.Id)).Refusal);
     }
 
     // The test this module exists for: headcount gap → request → the
@@ -601,15 +601,15 @@ public class WorkforceRequestTests(PostgresFixture fixture)
         await ApproveChainAsync(provider, draft.Id);
 
         WorkforceRequestResult converted =
-            await Workforce(provider).ConvertToRequisitionAsync(draft.Id);
+            await Workforce(provider).ConvertToVacancyAsync(draft.Id);
 
         Assert.True(converted.Succeeded, converted.Outcome.ToString());
         Assert.Equal(WorkforceRequestStatus.Converted, converted.Request!.Status);
-        Assert.NotNull(converted.Request.RequisitionId);
+        Assert.NotNull(converted.Request.VacancyId);
 
         // The vacancy is a real one, carrying what was authorised.
-        RequisitionDto vacancy = (await Resolve<IRequisitionService>(provider)
-            .GetAsync(converted.Request.RequisitionId!.Value))!;
+        VacancyDto vacancy = (await Resolve<IVacancyService>(provider)
+            .GetAsync(converted.Request.VacancyId!.Value))!;
 
         Assert.Equal("Backend engineer", vacancy.PositionTitle);
         Assert.Equal(_engineeringId, vacancy.DepartmentId);

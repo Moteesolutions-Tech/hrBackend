@@ -195,12 +195,12 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, openings: 3);
-        await VacancyAsync(RequisitionStatus.Interviewing, openings: 2);
+        await VacancyAsync(VacancyStatus.Open, openings: 3);
+        await VacancyAsync(VacancyStatus.Interviewing, openings: 2);
 
-        // One requisition for three engineers is three openings, and a draft
+        // One vacancy for three engineers is three openings, and a draft
         // is not recruiting at all.
-        await VacancyAsync(RequisitionStatus.Draft, openings: 9);
+        await VacancyAsync(VacancyStatus.Draft, openings: 9);
 
         Assert.Equal(5, (await Workforce(provider).OverviewAsync()).OpenVacancies);
     }
@@ -326,7 +326,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
     // ── hiring ──────────────────────────────────────────────────────────────
 
     private async Task<Guid> VacancyAsync(
-        RequisitionStatus status,
+        VacancyStatus status,
         int openings = 1,
         Guid? departmentId = null,
         DateOnly? publishedOn = null)
@@ -335,7 +335,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        seed.JobRequisitions.Add(new JobRequisition
+        seed.Vacancies.Add(new Vacancy
         {
             Id = id,
             TenantId = _tenantId,
@@ -356,7 +356,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
     }
 
     private async Task OfferedAsync(
-        Guid requisitionId,
+        Guid vacancyId,
         OfferStatus status,
         DateOnly sentOn,
         DateOnly? respondedOn = null)
@@ -369,7 +369,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         {
             Id = candidateId,
             TenantId = _tenantId,
-            RequisitionId = requisitionId,
+            VacancyId = vacancyId,
             FirstName = "Ngozi",
             LastName = $"Eze{Guid.NewGuid():N}"[..12],
             Email = $"{Guid.NewGuid():N}@example.com",
@@ -406,7 +406,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid vacancy = await VacancyAsync(
-            RequisitionStatus.Filled, publishedOn: new DateOnly(2026, 9, 1));
+            VacancyStatus.Filled, publishedOn: new DateOnly(2026, 9, 1));
 
         await OfferedAsync(
             vacancy,
@@ -432,14 +432,14 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, publishedOn: new DateOnly(2026, 9, 1));
+        await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 9, 1));
 
         HiringRowDto row = HiringFor(
             await Workforce(provider).HiringAsync(new HiringQuery()), _engineeringId);
 
         Assert.Null(row.AverageDaysToFill);
         Assert.Null(row.AcceptanceRatePercent);
-        Assert.Equal(1, row.OpenRequisitions);
+        Assert.Equal(1, row.OpenVacancies);
     }
 
     [SkippableFact]
@@ -449,7 +449,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid vacancy = await VacancyAsync(
-            RequisitionStatus.OfferStage, publishedOn: new DateOnly(2026, 9, 1));
+            VacancyStatus.OfferStage, publishedOn: new DateOnly(2026, 9, 1));
 
         await OfferedAsync(
             vacancy, OfferStatus.Accepted, new DateOnly(2026, 9, 20), new DateOnly(2026, 10, 1));
@@ -473,8 +473,8 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, publishedOn: new DateOnly(2026, 5, 1));
-        await VacancyAsync(RequisitionStatus.Open, publishedOn: new DateOnly(2026, 10, 25));
+        await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 5, 1));
+        await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 10, 25));
 
         HiringRowDto row = HiringFor(
             await Workforce(provider).HiringAsync(new HiringQuery()), _engineeringId);
@@ -489,9 +489,9 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, publishedOn: new DateOnly(2026, 10, 1));
+        await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 10, 1));
         await VacancyAsync(
-            RequisitionStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
+            VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
 
         IReadOnlyList<HiringRowDto> rows =
             await Workforce(provider).HiringAsync(new HiringQuery());
@@ -500,9 +500,9 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         // a new company can hire at all — reported with nothing open rather than left
         // out, because "no vacancies here" is an answer the screen wants.
         Assert.Equal(3, rows.Count);
-        Assert.Equal(1, HiringFor(rows, _engineeringId).OpenRequisitions);
-        Assert.Equal(1, HiringFor(rows, _salesId).OpenRequisitions);
-        Assert.Equal(2, rows.Sum(row => row.OpenRequisitions));
+        Assert.Equal(1, HiringFor(rows, _engineeringId).OpenVacancies);
+        Assert.Equal(1, HiringFor(rows, _salesId).OpenVacancies);
+        Assert.Equal(2, rows.Sum(row => row.OpenVacancies));
     }
 
     [SkippableFact]
@@ -511,9 +511,9 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, publishedOn: new DateOnly(2026, 10, 1));
+        await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 10, 1));
         await VacancyAsync(
-            RequisitionStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
+            VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
 
         Assert.Equal(
             _salesId,
@@ -528,7 +528,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid vacancy = await VacancyAsync(
-            RequisitionStatus.Filled, publishedOn: new DateOnly(2024, 1, 1));
+            VacancyStatus.Filled, publishedOn: new DateOnly(2024, 1, 1));
 
         await OfferedAsync(
             vacancy, OfferStatus.Accepted, new DateOnly(2024, 2, 1), new DateOnly(2024, 3, 1));

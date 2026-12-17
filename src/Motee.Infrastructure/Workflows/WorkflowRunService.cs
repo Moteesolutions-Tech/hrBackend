@@ -711,7 +711,7 @@ internal sealed class WorkflowRunService(
 
         return request.SubjectKind switch
         {
-            RunSubjectKind.Requisition => "Requisition",
+            RunSubjectKind.Vacancy => "Vacancy",
             RunSubjectKind.Candidate => "Candidate",
             _ => "New starter",
         };

@@ -111,14 +111,14 @@ public class PositionServiceTests(PostgresFixture fixture)
     {
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        seed.JobRequisitions.Add(new JobRequisition
+        seed.Vacancies.Add(new Vacancy
         {
             Id = Guid.NewGuid(),
             TenantId = _tenantId,
             PositionTitle = "Backend engineer",
             DepartmentId = _engineeringId,
             PositionId = positionId,
-            Status = RequisitionStatus.Open,
+            Status = VacancyStatus.Open,
             Openings = openings,
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow,

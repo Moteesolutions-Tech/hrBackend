@@ -11,7 +11,7 @@ namespace Motee.Domain.Recruitment;
 // somebody decided them, and a draft is a draft however many people have
 // applied to it. Open, Interviewing, OfferStage and Filled are facts about the
 // pipeline, and are re-derived from the candidates rather than set.
-public enum RequisitionStatus
+public enum VacancyStatus
 {
     Draft,
     PendingApproval,
@@ -42,7 +42,19 @@ public enum HiringPriority
     Urgent,
 }
 
-public class JobRequisition : ITenantScoped
+// Where a vacancy's job description came from.
+//
+// Written is the default and the state of every vacancy that existed before
+// this was recorded, which is why it is first: a stored enum reads by name, but
+// a row written by an older build has no value at all and takes the default.
+public enum JobDescriptionSource
+{
+    Written,
+    Template,
+    Upload,
+}
+
+public class Vacancy : ITenantScoped
 {
     public Guid Id { get; set; }
 
@@ -69,6 +81,19 @@ public class JobRequisition : ITenantScoped
     // answerable for, which is why publishing refuses without it.
     public Guid? HiringManagerId { get; set; }
 
+    // Who the hire will report to, which is not always who owns the hiring.
+    //
+    // Separate because the two genuinely differ: a department head owns three
+    // vacancies and each new starter reports to a different team lead. Kept
+    // nullable because it is often unknown when the vacancy is drafted, and
+    // because for most roles it really is the hiring manager.
+    //
+    // Worth having for a second reason: /convert sets HiringManagerId to
+    // whoever raised the workforce request, and publishing only checks the
+    // field is not null. Until this stage had a screen, nothing ever asked
+    // whether that guess was right.
+    public Guid? ReportingManagerId { get; set; }
+
     // Who runs the process day to day. Becomes the default owner of every
     // applicant, so candidates are not left in a shared inbox.
     public Guid? RecruiterId { get; set; }
@@ -81,7 +106,7 @@ public class JobRequisition : ITenantScoped
 
     public EmploymentType EmploymentType { get; set; }
 
-    public RequisitionStatus Status { get; set; } = RequisitionStatus.Draft;
+    public VacancyStatus Status { get; set; } = VacancyStatus.Draft;
 
     public HiringPriority HiringPriority { get; set; } = HiringPriority.Medium;
 
@@ -95,9 +120,44 @@ public class JobRequisition : ITenantScoped
 
     public decimal? SalaryMax { get; set; }
 
+    // The published band, which is what a candidate and an approver actually
+    // read. Min and max are the numbers behind it, and a band is not derivable
+    // from them: two roles on the same range can sit in different bands, and a
+    // company that renames a band has not changed anybody's pay.
+    public string? SalaryBandName { get; set; }
+
     public string? Currency { get; set; }
 
     public string? JobDescription { get; set; }
+
+    // Where the description came from. Recorded because the three are not
+    // interchangeable when somebody asks later why an advert said what it did:
+    // a template is the company's own wording, an upload is a document
+    // somebody attached, and written is whatever was typed into the box.
+    public JobDescriptionSource JobDescriptionSource { get; set; }
+        = JobDescriptionSource.Written;
+
+    // Which template, when it came from one.
+    //
+    // Text rather than a uuid, and no foreign key: there is no job-description
+    // template table here. The catalogue lives on the client and its ids are
+    // slugs — "jd-generic-manager" — so a uuid column would reject every real
+    // value the page sends. This records what the client used and nothing here
+    // can resolve it. If templates ever become a record of their own, this is
+    // the column that gets the key.
+    public string? JobDescriptionTemplateId { get; set; }
+
+    // The uploaded document, when it came from one. A real file reference, so
+    // this one does have a key.
+    public Guid? JobDescriptionFileId { get; set; }
+
+    // How many months a fixed-term post runs for.
+    //
+    // Only meaningful for a post that ends — a permanent vacancy carrying a
+    // length is a record that contradicts itself, and nothing downstream could
+    // decide which half to believe, so writing one is refused rather than
+    // quietly ignored.
+    public int? DurationMonths { get; set; }
 
     public string? Qualifications { get; set; }
 
@@ -129,6 +189,13 @@ public class JobRequisition : ITenantScoped
         CandidateStage.Hired,
     ];
 
+    // The chain deciding whether this role may be advertised.
+    //
+    // Null for a vacancy nobody has submitted, and for one at a company with no
+    // chain configured — which is approved on submission rather than parked in a
+    // queue nobody owns, the same rule leave follows.
+    public Guid? ApprovalInstanceId { get; set; }
+
     public Guid? CreatedByUserId { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
@@ -143,7 +210,7 @@ public class JobRequisition : ITenantScoped
 // REQ-2026-00124. Shaped like the expense reference and for the same reasons:
 // per year so the number stays short and sortable, and parsed leniently so a
 // hand-edited row cannot stop the next vacancy being published.
-public static class RequisitionReferences
+public static class VacancyReferences
 {
     public const string Prefix = "REQ";
 
@@ -162,7 +229,7 @@ public static class RequisitionReferences
     }
 }
 
-public static class Requisitions
+public static class Vacancies
 {
     // What the badge should say, read from the pipeline rather than from a
     // field somebody has to remember to set.
@@ -171,13 +238,13 @@ public static class Requisitions
     // the vacancy's paperwork and are left exactly as decided — deriving a
     // draft from its applicants would mean a vacancy nobody published could
     // report itself as interviewing.
-    public static RequisitionStatus Derive(
-        RequisitionStatus current,
+    public static VacancyStatus Derive(
+        VacancyStatus current,
         int openings,
         IReadOnlyCollection<Candidate> candidates)
     {
-        if (current is not (RequisitionStatus.Open or RequisitionStatus.Interviewing
-            or RequisitionStatus.OfferStage or RequisitionStatus.Filled))
+        if (current is not (VacancyStatus.Open or VacancyStatus.Interviewing
+            or VacancyStatus.OfferStage or VacancyStatus.Filled))
         {
             return current;
         }
@@ -189,7 +256,7 @@ public static class Requisitions
 
         if (hired >= Math.Max(1, openings))
         {
-            return RequisitionStatus.Filled;
+            return VacancyStatus.Filled;
         }
 
         List<Candidate> live =
@@ -199,27 +266,27 @@ public static class Requisitions
 
         if (live.Any(candidate => candidate.Stage == CandidateStage.Offer))
         {
-            return RequisitionStatus.OfferStage;
+            return VacancyStatus.OfferStage;
         }
 
         return live.Any(candidate => candidate.Stage
             is CandidateStage.Interview or CandidateStage.Interviewed)
-            ? RequisitionStatus.Interviewing
-            : RequisitionStatus.Open;
+            ? VacancyStatus.Interviewing
+            : VacancyStatus.Open;
     }
 
     // Still published and still recruiting. Not the same as Open: a role being
     // interviewed for is very much a live vacancy, and a filled one is not.
-    public static bool IsRecruiting(RequisitionStatus status) =>
-        status is RequisitionStatus.Open or RequisitionStatus.Interviewing
-            or RequisitionStatus.OfferStage;
+    public static bool IsRecruiting(VacancyStatus status) =>
+        status is VacancyStatus.Open or VacancyStatus.Interviewing
+            or VacancyStatus.OfferStage;
 
     // Closed by its own expiry date rather than by a job. Derived for the same
     // reason an announcement's is: a date is the answer, and a sweep that has
     // not run yet would leave the vacancy taking applications it should refuse.
-    public static bool HasExpired(JobRequisition requisition, DateOnly today) =>
-        requisition.ExpiryDate is DateOnly expiry && expiry < today;
+    public static bool HasExpired(Vacancy vacancy, DateOnly today) =>
+        vacancy.ExpiryDate is DateOnly expiry && expiry < today;
 
-    public static bool IsAcceptingApplications(JobRequisition requisition, DateOnly today) =>
-        IsRecruiting(requisition.Status) && !HasExpired(requisition, today);
+    public static bool IsAcceptingApplications(Vacancy vacancy, DateOnly today) =>
+        IsRecruiting(vacancy.Status) && !HasExpired(vacancy, today);
 }

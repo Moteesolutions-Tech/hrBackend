@@ -31,8 +31,12 @@ public class CommunityController(
 {
     private const string Module = "workspace.community";
 
+    // Gated like every other action here. It was [Authorize] alone, which let
+    // any signed-in account read a company's whole feed whether or not the
+    // community module was switched on for them — and a tenant that never
+    // enabled it still had posts, because other routes write them.
     [HttpGet]
-    [Authorize]
+    [RequiresPermission(Module, PermissionAction.View)]
     [ProducesResponseType<PagedResult<PostDto>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Feed(
         [FromQuery] FeedQuery query,

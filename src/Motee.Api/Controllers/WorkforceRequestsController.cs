@@ -96,7 +96,7 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Convert(Guid id, CancellationToken cancellationToken) =>
         Respond(
-            await requests.ConvertToRequisitionAsync(id, cancellationToken),
+            await requests.ConvertToVacancyAsync(id, cancellationToken),
             "Vacancy created from the request.");
 
     [HttpDelete("{id:guid}")]
@@ -127,7 +127,7 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
             MoteeStatusCodes.NotFound,
 
         WorkforceRequestOutcome.CouldNotStartApproval
-            or WorkforceRequestOutcome.CouldNotCreateRequisition => MoteeStatusCodes.Conflict,
+            or WorkforceRequestOutcome.CouldNotCreateVacancy => MoteeStatusCodes.Conflict,
 
         WorkforceRequestOutcome.Refused => ConflictOrRequest(result.Refusal),
 
@@ -155,7 +155,7 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
             "No approval route is set up for headcount requests. "
             + "Add one under approval workflows first.",
 
-        WorkforceRequestOutcome.CouldNotCreateRequisition =>
+        WorkforceRequestOutcome.CouldNotCreateVacancy =>
             "Could not raise the vacancy from this request.",
 
         _ => ReasonFor(result.Refusal),

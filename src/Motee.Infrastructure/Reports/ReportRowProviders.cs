@@ -886,7 +886,7 @@ internal sealed class ReportRowProviders(
                     .Select(candidate => Row(dataset, key => key switch
                     {
                         "name" => candidate.Name,
-                        "role" => candidate.RequisitionTitle,
+                        "role" => candidate.VacancyTitle,
                         "stage" => candidate.Stage.ToString(),
                         "status" => candidate.Status.ToString(),
                         "source" => candidate.Source,

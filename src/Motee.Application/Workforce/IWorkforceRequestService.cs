@@ -46,7 +46,7 @@ public interface IWorkforceRequestService
     // Turns an approved request into a vacancy, carrying the position, the
     // department, the contract shape, the openings and the start date across
     // so the two cannot disagree about what is being recruited.
-    Task<WorkforceRequestResult> ConvertToRequisitionAsync(
+    Task<WorkforceRequestResult> ConvertToVacancyAsync(
         Guid id,
         CancellationToken cancellationToken = default);
 
@@ -104,11 +104,11 @@ public sealed record WorkforceRequestDto
     // caller having to fetch the chain.
     public string? WaitingOn { get; init; }
 
-    public Guid? RequisitionId { get; init; }
+    public Guid? VacancyId { get; init; }
 
     // The vacancy's own reference, once there is one. Closes the loop for
     // somebody reading the request and asking what came of it.
-    public string? RequisitionReference { get; init; }
+    public string? VacancyReference { get; init; }
 
     public DateTimeOffset? SubmittedAt { get; init; }
 
@@ -175,7 +175,7 @@ public enum WorkforceRequestOutcome
     CouldNotStartApproval,
 
     // The vacancy could not be created from the approved request.
-    CouldNotCreateRequisition,
+    CouldNotCreateVacancy,
 
     ReasonRequired,
 }

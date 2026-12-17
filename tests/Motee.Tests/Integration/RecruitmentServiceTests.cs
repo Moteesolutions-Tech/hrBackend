@@ -78,7 +78,7 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
     private static T Resolve<T>(ServiceProvider provider) where T : notnull =>
         provider.CreateScope().ServiceProvider.GetRequiredService<T>();
 
-    private RequisitionRequest Vacancy(
+    private VacancyRequest Vacancy(
         int openings = 1,
         DateOnly? expiryDate = null,
         IReadOnlyList<CandidateStage>? stages = null) => new()
@@ -101,24 +101,24 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
     // A published vacancy, which is the starting point for everything about
     // candidates — an unpublished one takes no applications at all.
     private async Task<Guid> OpenAsync(
-        ServiceProvider provider, RequisitionRequest? request = null)
+        ServiceProvider provider, VacancyRequest? request = null)
     {
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
 
-        RequisitionResult created = await requisitions.CreateAsync(request ?? Vacancy());
+        VacancyResult created = await vacancies.CreateAsync(request ?? Vacancy());
 
         Assert.True(created.Succeeded, created.Outcome.ToString());
 
-        RequisitionResult published = await requisitions.PublishAsync(created.Requisition!.Id);
+        VacancyResult published = await vacancies.PublishAsync(created.Vacancy!.Id);
 
         Assert.True(published.Succeeded, published.Outcome.ToString());
 
-        return published.Requisition!.Id;
+        return published.Vacancy!.Id;
     }
 
-    private static CandidateRequest Applicant(Guid requisitionId, string first = "Chidi") => new()
+    private static CandidateRequest Applicant(Guid vacancyId, string first = "Chidi") => new()
     {
-        RequisitionId = requisitionId,
+        VacancyId = vacancyId,
         FirstName = first,
         LastName = "Eze",
         Email = $"{first.ToLowerInvariant()}@example.com",
@@ -128,10 +128,10 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
     };
 
     private static async Task<Guid> ApplyAsync(
-        ServiceProvider provider, Guid requisitionId, string first = "Chidi")
+        ServiceProvider provider, Guid vacancyId, string first = "Chidi")
     {
         CandidateResult result = await Resolve<ICandidateService>(provider)
-            .CreateAsync(Applicant(requisitionId, first));
+            .CreateAsync(Applicant(vacancyId, first));
 
         Assert.True(result.Succeeded, result.Outcome.ToString());
 
@@ -146,10 +146,10 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        RequisitionDto created = (await Resolve<IRequisitionService>(provider)
-            .CreateAsync(Vacancy())).Requisition!;
+        VacancyDto created = (await Resolve<IVacancyService>(provider)
+            .CreateAsync(Vacancy())).Vacancy!;
 
-        Assert.Equal(RequisitionStatus.Draft, created.Status);
+        Assert.Equal(VacancyStatus.Draft, created.Status);
         Assert.Null(created.Reference);
         Assert.False(created.IsAcceptingApplications);
     }
@@ -162,17 +162,17 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
         Guid id = await OpenAsync(provider);
 
-        string reference = (await requisitions.GetAsync(id))!.Reference!;
+        string reference = (await vacancies.GetAsync(id))!.Reference!;
 
         Assert.StartsWith("REQ-2026-", reference, StringComparison.Ordinal);
 
-        await requisitions.HoldAsync(id);
-        await requisitions.ResumeAsync(id);
+        await vacancies.HoldAsync(id);
+        await vacancies.ResumeAsync(id);
 
-        Assert.Equal(reference, (await requisitions.GetAsync(id))!.Reference);
+        Assert.Equal(reference, (await vacancies.GetAsync(id))!.Reference);
     }
 
     [SkippableFact]
@@ -181,10 +181,10 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        RequisitionDto open = (await Resolve<IRequisitionService>(provider)
+        VacancyDto open = (await Resolve<IVacancyService>(provider)
             .GetAsync(await OpenAsync(provider)))!;
 
-        Assert.Equal(RequisitionStatus.Open, open.Status);
+        Assert.Equal(VacancyStatus.Open, open.Status);
         Assert.True(open.IsAcceptingApplications);
         Assert.NotNull(open.PublishedAt);
     }
@@ -197,17 +197,17 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
 
-        Guid id = (await requisitions.CreateAsync(Vacancy() with
+        Guid id = (await vacancies.CreateAsync(Vacancy() with
         {
             HiringManagerId = null,
             JobDescription = null,
             SalaryMin = null,
             SalaryMax = null,
-        })).Requisition!.Id;
+        })).Vacancy!.Id;
 
-        IReadOnlyList<PublishWarningDto> warnings = await requisitions.WarningsAsync(id);
+        IReadOnlyList<PublishWarningDto> warnings = await vacancies.WarningsAsync(id);
 
         Assert.Contains(
             warnings, warning => warning.Field == "Hiring manager" && warning.IsBlocking);
@@ -225,13 +225,13 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
 
-        Guid id = (await requisitions.CreateAsync(Vacancy() with { HiringManagerId = null }))
-            .Requisition!.Id;
+        Guid id = (await vacancies.CreateAsync(Vacancy() with { HiringManagerId = null }))
+            .Vacancy!.Id;
 
         Assert.Equal(
-            RequisitionOutcome.HiringManagerRequired, (await requisitions.PublishAsync(id)).Outcome);
+            VacancyOutcome.HiringManagerRequired, (await vacancies.PublishAsync(id)).Outcome);
     }
 
     [SkippableFact]
@@ -240,14 +240,14 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
 
-        Guid id = (await requisitions.CreateAsync(Vacancy() with { JobDescription = "  " }))
-            .Requisition!.Id;
+        Guid id = (await vacancies.CreateAsync(Vacancy() with { JobDescription = "  " }))
+            .Vacancy!.Id;
 
         Assert.Equal(
-            RequisitionOutcome.JobDescriptionRequired,
-            (await requisitions.PublishAsync(id)).Outcome);
+            VacancyOutcome.JobDescriptionRequired,
+            (await vacancies.PublishAsync(id)).Outcome);
     }
 
     [SkippableFact]
@@ -257,8 +257,8 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Assert.Equal(
-            RequisitionOutcome.SalaryRangeInverted,
-            (await Resolve<IRequisitionService>(provider).CreateAsync(
+            VacancyOutcome.SalaryRangeInverted,
+            (await Resolve<IVacancyService>(provider).CreateAsync(
                 Vacancy() with { SalaryMin = 9_000_000m, SalaryMax = 6_000_000m })).Outcome);
     }
 
@@ -271,12 +271,12 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
 
         Guid id = await OpenAsync(provider, Vacancy(expiryDate: Today.AddDays(1)));
 
-        Assert.True((await Resolve<IRequisitionService>(provider).GetAsync(id))!
+        Assert.True((await Resolve<IVacancyService>(provider).GetAsync(id))!
             .IsAcceptingApplications);
 
         _clock.Advance(TimeSpan.FromDays(2));
 
-        RequisitionDto expired = (await Resolve<IRequisitionService>(provider).GetAsync(id))!;
+        VacancyDto expired = (await Resolve<IVacancyService>(provider).GetAsync(id))!;
 
         Assert.True(expired.HasExpired);
         Assert.False(expired.IsAcceptingApplications);
@@ -352,8 +352,8 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         await ApplyAsync(provider, id);
 
         Assert.Equal(
-            RequisitionOutcome.HasCandidates,
-            await Resolve<IRequisitionService>(provider).DeleteAsync(id));
+            VacancyOutcome.HasCandidates,
+            await Resolve<IVacancyService>(provider).DeleteAsync(id));
     }
 
     [SkippableFact]
@@ -362,12 +362,12 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
         Guid id = await OpenAsync(provider);
 
-        Assert.True((await requisitions.HoldAsync(id)).Succeeded);
+        Assert.True((await vacancies.HoldAsync(id)).Succeeded);
         Assert.Equal(
-            RequisitionOutcome.NotInThatState, (await requisitions.HoldAsync(id)).Outcome);
+            VacancyOutcome.NotInThatState, (await vacancies.HoldAsync(id)).Outcome);
     }
 
     // ── the derived badge ───────────────────────────────────────────────────
@@ -378,28 +378,28 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        IRequisitionService requisitions = Resolve<IRequisitionService>(provider);
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
         ICandidateService candidates = Resolve<ICandidateService>(provider);
 
         Guid id = await OpenAsync(provider);
         Guid chidi = await ApplyAsync(provider, id);
 
-        Assert.Equal(RequisitionStatus.Open, (await requisitions.GetAsync(id))!.Status);
+        Assert.Equal(VacancyStatus.Open, (await vacancies.GetAsync(id))!.Status);
 
         await candidates.MoveAsync(chidi, CandidateStage.Interview);
 
-        Assert.Equal(RequisitionStatus.Interviewing, (await requisitions.GetAsync(id))!.Status);
+        Assert.Equal(VacancyStatus.Interviewing, (await vacancies.GetAsync(id))!.Status);
 
         await ScoreAsync(provider, chidi);
         await candidates.MoveAsync(chidi, CandidateStage.Interviewed);
         await candidates.MoveAsync(chidi, CandidateStage.Offer);
 
-        Assert.Equal(RequisitionStatus.OfferStage, (await requisitions.GetAsync(id))!.Status);
+        Assert.Equal(VacancyStatus.OfferStage, (await vacancies.GetAsync(id))!.Status);
 
         await AcceptAsync(provider, chidi);
         await candidates.MoveAsync(chidi, CandidateStage.Hired);
 
-        Assert.Equal(RequisitionStatus.Filled, (await requisitions.GetAsync(id))!.Status);
+        Assert.Equal(VacancyStatus.Filled, (await vacancies.GetAsync(id))!.Status);
     }
 
     [SkippableFact]
@@ -415,7 +415,7 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         await Resolve<ICandidateService>(provider).RejectAsync(chidi, "Not enough experience.");
 
         PipelineCountsDto pipeline =
-            (await Resolve<IRequisitionService>(provider).GetAsync(id))!.Pipeline;
+            (await Resolve<IVacancyService>(provider).GetAsync(id))!.Pipeline;
 
         Assert.Equal(2, pipeline.Openings);
         Assert.Equal(0, pipeline.Hired);
@@ -484,8 +484,8 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid id = (await Resolve<IRequisitionService>(provider).CreateAsync(Vacancy()))
-            .Requisition!.Id;
+        Guid id = (await Resolve<IVacancyService>(provider).CreateAsync(Vacancy()))
+            .Vacancy!.Id;
 
         Assert.Equal(
             CandidateOutcome.NotAcceptingApplications,

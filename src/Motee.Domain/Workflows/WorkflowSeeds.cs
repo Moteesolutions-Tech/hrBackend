@@ -62,7 +62,7 @@ public static class WorkflowSeeds
     public static IReadOnlyList<WorkflowSeed> All =>
         [Recruitment, Preboarding, Onboarding, Offboarding];
 
-    // From an approved requisition to a signed acceptance. The last step is the
+    // From an approved vacancy to a signed acceptance. The last step is the
     // seam: it hands over to preboarding, whose own trigger fires when a
     // candidate is hired.
     public static WorkflowSeed Recruitment => new()
@@ -70,7 +70,7 @@ public static class WorkflowSeeds
         Key = "recruitment",
         Title = "Standard Recruitment",
         Description =
-            "From an approved requisition to a signed acceptance, then handover to "
+            "From an approved vacancy to a signed acceptance, then handover to "
             + "preboarding.",
         TriggerEvent = WorkflowTriggerEvent.RecruitmentInitiated,
         Tasks =
@@ -106,7 +106,7 @@ public static class WorkflowSeeds
                 Title = "Publish to selected channels",
                 Description =
                     "Post the opening to the job boards and internal channels chosen on the "
-                    + "requisition.",
+                    + "vacancy.",
                 Assignee = Role.Recruiter,
                 DueDayOffset = 3,
                 ExpectedDurationDays = 1,
@@ -130,7 +130,7 @@ public static class WorkflowSeeds
             {
                 Title = "Screen incoming applications",
                 Description =
-                    "Work the applicant list against the requisition's filters and reject out "
+                    "Work the applicant list against the vacancy's filters and reject out "
                     + "of scope early.",
                 Assignee = Role.Recruiter,
                 DueDayOffset = 10,
@@ -248,7 +248,7 @@ public static class WorkflowSeeds
             {
                 Title = "Candidate accepts offer",
                 Description =
-                    "Record the acceptance. Closing the requisition and preboarding both wait "
+                    "Record the acceptance. Closing the vacancy and preboarding both wait "
                     + "on this.",
                 Assignee = Role.Recruiter,
                 DueDayOffset = 30,
@@ -258,7 +258,7 @@ public static class WorkflowSeeds
             },
             new()
             {
-                Title = "Close requisition & notify unsuccessful candidates",
+                Title = "Close vacancy & notify unsuccessful candidates",
                 Description =
                     "Close the opening and send outcomes to everyone still in the pipeline.",
                 Assignee = Role.Recruiter,

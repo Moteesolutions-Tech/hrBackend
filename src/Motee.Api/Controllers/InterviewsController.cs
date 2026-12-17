@@ -24,9 +24,9 @@ public class InterviewsController(IInterviewService interviews) : ApiControllerB
     [ProducesResponseType<IReadOnlyList<InterviewDto>>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Upcoming(
-        [FromQuery] Guid? requisitionId,
+        [FromQuery] Guid? vacancyId,
         CancellationToken cancellationToken) =>
-        Ok(await interviews.UpcomingAsync(requisitionId, cancellationToken));
+        Ok(await interviews.UpcomingAsync(vacancyId, cancellationToken));
 
     [HttpGet("candidate/{candidateId:guid}")]
     [ProducesResponseType<IReadOnlyList<InterviewDto>>(StatusCodes.Status200OK)]
