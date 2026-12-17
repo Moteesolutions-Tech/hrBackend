@@ -9,6 +9,10 @@ public static class ApprovalDocumentTypes
     public const string OffboardingClearance = "offboarding_clearance";
     public const string LeaveRequest = "leave_request";
     public const string WorkforceRequest = "workforce_request";
+    // The member keeps the old name because its value does: "job_requisition" is
+    // stored on every approval instance and on tenant-saved templates, so renaming
+    // the string would orphan chains that are running now. The entity it decides is
+    // called Vacancy; this is the one place the two deliberately disagree.
     public const string JobRequisition = "job_requisition";
     public const string Contract = "contract";
     public const string PromotionRequest = "promotion_request";

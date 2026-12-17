@@ -40,7 +40,7 @@ public sealed record WorkforceOverviewDto
     public required decimal AverageTenureYears { get; init; }
 
     // Openings still to fill across every recruiting vacancy, not the number
-    // of vacancies: one requisition for three engineers is three openings.
+    // of vacancies: one vacancy for three engineers is three openings.
     public required int OpenVacancies { get; init; }
 
     // Rolling twelve months. Null where there was nobody to leave.
@@ -96,9 +96,14 @@ public sealed record HiringRowDto
 
     public required string DepartmentName { get; init; }
 
-    public required int OpenRequisitions { get; init; }
-
+    // How many vacancies the department is recruiting for.
     public required int OpenVacancies { get; init; }
+
+    // How many people those vacancies are funded for, which is the larger and
+    // more useful number: one vacancy for six call-centre agents is six seats
+    // to fill, and a department comparing itself on vacancy count alone would
+    // look half as busy as it is.
+    public required int OpenHeadcount { get; init; }
 
     // Null until something has actually been filled. A department still
     // searching has no time-to-fill, and counting days-so-far would let the

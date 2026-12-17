@@ -34,9 +34,9 @@ internal sealed class CandidateService(
     {
         IQueryable<Candidate> source = dbContext.Candidates.AsNoTracking();
 
-        if (query.RequisitionId is Guid requisitionId)
+        if (query.VacancyId is Guid vacancyId)
         {
-            source = source.Where(candidate => candidate.RequisitionId == requisitionId);
+            source = source.Where(candidate => candidate.VacancyId == vacancyId);
         }
 
         if (query.Stage is CandidateStage stage)
@@ -116,14 +116,14 @@ internal sealed class CandidateService(
             return CandidateResult.Failed(problem);
         }
 
-        JobRequisition? requisition = await dbContext.JobRequisitions
+        Vacancy? vacancy = await dbContext.Vacancies
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                found => found.Id == request.RequisitionId, cancellationToken);
+                found => found.Id == request.VacancyId, cancellationToken);
 
-        if (requisition is null)
+        if (vacancy is null)
         {
-            return CandidateResult.Failed(CandidateOutcome.RequisitionNotFound);
+            return CandidateResult.Failed(CandidateOutcome.VacancyNotFound);
         }
 
         DateOnly today = await TodayAsync(cancellationToken);
@@ -132,13 +132,13 @@ internal sealed class CandidateService(
         // has quietly filled every opening is no longer taking applications,
         // and nothing writes that to the row.
         List<Candidate> existing = await dbContext.Candidates
-            .Where(candidate => candidate.RequisitionId == requisition.Id)
+            .Where(candidate => candidate.VacancyId == vacancy.Id)
             .ToListAsync(cancellationToken);
 
-        RequisitionStatus status = Requisitions.Derive(
-            requisition.Status, requisition.Openings, existing);
+        VacancyStatus status = Vacancies.Derive(
+            vacancy.Status, vacancy.Openings, existing);
 
-        if (!Requisitions.IsRecruiting(status) || Requisitions.HasExpired(requisition, today))
+        if (!Vacancies.IsRecruiting(status) || Vacancies.HasExpired(vacancy, today))
         {
             return CandidateResult.Failed(CandidateOutcome.NotAcceptingApplications);
         }
@@ -160,7 +160,7 @@ internal sealed class CandidateService(
         Candidate applicant = new()
         {
             Id = Guid.NewGuid(),
-            RequisitionId = requisition.Id,
+            VacancyId = vacancy.Id,
             FirstName = request.FirstName.Trim(),
             LastName = request.LastName.Trim(),
             Email = email,
@@ -177,7 +177,7 @@ internal sealed class CandidateService(
             // Falls to the vacancy's recruiter rather than to nobody. An
             // unowned applicant is one nobody is answerable for, and "who is
             // chasing Chidi?" then has no answer.
-            OwnerEmployeeId = request.OwnerEmployeeId ?? requisition.RecruiterId,
+            OwnerEmployeeId = request.OwnerEmployeeId ?? vacancy.RecruiterId,
 
             Stage = CandidateStage.Applicants,
             Status = CandidateStatus.Active,
@@ -518,17 +518,17 @@ internal sealed class CandidateService(
             return CandidateResult.Failed(CandidateOutcome.NotHired);
         }
 
-        JobRequisition? requisition = await dbContext.JobRequisitions
+        Vacancy? vacancy = await dbContext.Vacancies
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                found => found.Id == candidate.RequisitionId, cancellationToken);
+                found => found.Id == candidate.VacancyId, cancellationToken);
 
-        if (requisition is null)
+        if (vacancy is null)
         {
-            return CandidateResult.Failed(CandidateOutcome.RequisitionNotFound);
+            return CandidateResult.Failed(CandidateOutcome.VacancyNotFound);
         }
 
-        if (requisition.DepartmentId is not Guid departmentId)
+        if (vacancy.DepartmentId is not Guid departmentId)
         {
             return CandidateResult.Failed(CandidateOutcome.DepartmentRequired);
         }
@@ -542,7 +542,7 @@ internal sealed class CandidateService(
                 && offer.Status == OfferStatus.Accepted)
             .OrderByDescending(offer => offer.SentAt)
             .Select(offer => offer.StartDate)
-            .FirstOrDefaultAsync(cancellationToken) ?? requisition.TargetStartDate;
+            .FirstOrDefaultAsync(cancellationToken) ?? vacancy.TargetStartDate;
 
         // Creates the employee, issues the join token and ensures the
         // onboarding record, in that order and in one call. Nothing here
@@ -554,11 +554,11 @@ internal sealed class CandidateService(
                 FirstName = candidate.FirstName,
                 LastName = candidate.LastName,
                 Email = candidate.Email,
-                JobTitle = requisition.PositionTitle,
+                JobTitle = vacancy.PositionTitle,
                 DepartmentId = departmentId,
-                EmploymentType = requisition.EmploymentType,
+                EmploymentType = vacancy.EmploymentType,
                 StartDate = startDate,
-                ManagerId = requisition.HiringManagerId,
+                ManagerId = vacancy.HiringManagerId,
             },
             cancellationToken);
 
@@ -586,12 +586,12 @@ internal sealed class CandidateService(
         CandidateStage to,
         CancellationToken cancellationToken)
     {
-        JobRequisition? requisition = await dbContext.JobRequisitions
+        Vacancy? vacancy = await dbContext.Vacancies
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                found => found.Id == candidate.RequisitionId, cancellationToken);
+                found => found.Id == candidate.VacancyId, cancellationToken);
 
-        if (requisition is null)
+        if (vacancy is null)
         {
             return MoveRefusal.StageNotEnabled;
         }
@@ -609,17 +609,17 @@ internal sealed class CandidateService(
         int hired = await dbContext.Candidates
             .AsNoTracking()
             .CountAsync(
-                other => other.RequisitionId == candidate.RequisitionId
+                other => other.VacancyId == candidate.VacancyId
                     && other.Stage == CandidateStage.Hired,
                 cancellationToken);
 
         return RecruitmentPipeline.Refusal(
             candidate,
             to,
-            RecruitmentPipeline.StagesFor(requisition.Stages),
+            RecruitmentPipeline.StagesFor(vacancy.Stages),
             scorecards,
             offers,
-            requisition.Openings,
+            vacancy.Openings,
             hired);
     }
 
@@ -673,17 +673,17 @@ internal sealed class CandidateService(
             .Where(offer => ids.Contains(offer.CandidateId))
             .ToListAsync(cancellationToken);
 
-        List<Guid> requisitionIds =
+        List<Guid> vacancyIds =
         [
-            .. candidates.Select(candidate => candidate.RequisitionId).Distinct(),
+            .. candidates.Select(candidate => candidate.VacancyId).Distinct(),
         ];
 
-        Dictionary<Guid, string> titles = await dbContext.JobRequisitions
+        Dictionary<Guid, string> titles = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisitionIds.Contains(requisition.Id))
+            .Where(vacancy => vacancyIds.Contains(vacancy.Id))
             .ToDictionaryAsync(
-                requisition => requisition.Id,
-                requisition => requisition.PositionTitle,
+                vacancy => vacancy.Id,
+                vacancy => vacancy.PositionTitle,
                 cancellationToken);
 
         List<Guid> ownerIds =
@@ -713,8 +713,8 @@ internal sealed class CandidateService(
                 return new CandidateDto
                 {
                     Id = candidate.Id,
-                    RequisitionId = candidate.RequisitionId,
-                    RequisitionTitle = titles.GetValueOrDefault(candidate.RequisitionId),
+                    VacancyId = candidate.VacancyId,
+                    VacancyTitle = titles.GetValueOrDefault(candidate.VacancyId),
                     Name = candidate.FullName,
                     Email = candidate.Email,
                     Phone = candidate.Phone,

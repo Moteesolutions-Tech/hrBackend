@@ -369,7 +369,7 @@ public class HeadcountServiceTests(PostgresFixture fixture)
 
     private async Task<Guid> VacancyAsync(
         Guid departmentId,
-        RequisitionStatus status,
+        VacancyStatus status,
         int openings = 1,
         DateOnly? targetStart = null)
     {
@@ -377,7 +377,7 @@ public class HeadcountServiceTests(PostgresFixture fixture)
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        seed.JobRequisitions.Add(new JobRequisition
+        seed.Vacancies.Add(new Vacancy
         {
             Id = id,
             TenantId = _tenantId,
@@ -403,7 +403,7 @@ public class HeadcountServiceTests(PostgresFixture fixture)
 
         await HireAsync(provider, "Cara", _engineeringId);
         await TargetAsync(provider, _engineeringId, "Q4 2026", 3);
-        await VacancyAsync(_engineeringId, RequisitionStatus.Interviewing, openings: 2);
+        await VacancyAsync(_engineeringId, VacancyStatus.Interviewing, openings: 2);
 
         HeadcountPlanRowDto row = RowFor(
             await Headcount(provider).BoardAsync("Q4 2026"), _engineeringId);
@@ -455,8 +455,8 @@ public class HeadcountServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         await TargetAsync(provider, _engineeringId, "Q4 2026", 5);
-        await VacancyAsync(_engineeringId, RequisitionStatus.Draft);
-        await VacancyAsync(_engineeringId, RequisitionStatus.OfferStage);
+        await VacancyAsync(_engineeringId, VacancyStatus.Draft);
+        await VacancyAsync(_engineeringId, VacancyStatus.OfferStage);
 
         Assert.Equal(
             RecruitmentPipelineStage.OfferMade,
@@ -471,7 +471,7 @@ public class HeadcountServiceTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         await TargetAsync(provider, _engineeringId, "Q4 2026", 5);
-        await VacancyAsync(_engineeringId, RequisitionStatus.Draft);
+        await VacancyAsync(_engineeringId, VacancyStatus.Draft);
 
         HeadcountPlanRowDto row = RowFor(
             await Headcount(provider).BoardAsync("Q4 2026"), _engineeringId);
@@ -488,9 +488,9 @@ public class HeadcountServiceTests(PostgresFixture fixture)
 
         await TargetAsync(provider, _engineeringId, "Q4 2026", 5);
         await VacancyAsync(
-            _engineeringId, RequisitionStatus.Open, targetStart: new DateOnly(2027, 3, 1));
+            _engineeringId, VacancyStatus.Open, targetStart: new DateOnly(2027, 3, 1));
         await VacancyAsync(
-            _engineeringId, RequisitionStatus.Open, targetStart: new DateOnly(2027, 1, 15));
+            _engineeringId, VacancyStatus.Open, targetStart: new DateOnly(2027, 1, 15));
 
         Assert.Equal(
             new DateOnly(2027, 1, 15),

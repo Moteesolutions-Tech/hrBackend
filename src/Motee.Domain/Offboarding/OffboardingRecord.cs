@@ -55,6 +55,11 @@ public class OffboardingRecord : ITenantScoped
     // gap between them.
     public DateTimeOffset? ExitInterviewScheduledAt { get; set; }
 
+    // Who is holding it. Not derivable from anything else on the record: an exit
+    // interview is deliberately not run by the person's own manager, which is
+    // the one name the record already has.
+    public Guid? ExitInterviewerEmployeeId { get; set; }
+
     public DateTimeOffset? ExitInterviewCompletedAt { get; set; }
 
     public string? ExitInterviewNotes { get; set; }

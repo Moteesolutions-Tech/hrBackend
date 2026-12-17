@@ -87,5 +87,18 @@ public class EmployeeMedical : ITenantScoped
 
     public string? AccessibilityNeeds { get; set; }
 
+    // The employee's own doctor. Here rather than on the emergency contact
+    // because they answer different questions: the contact is who to ring about
+    // the person, the GP is who to ask about their health — and occupational
+    // health writes to the second, never the first.
+    //
+    // Behind the same permission as everything else on this block, which is the
+    // reason the block exists separately from the employee record.
+    public string? DoctorName { get; set; }
+
+    public string? DoctorPhone { get; set; }
+
+    public string? DoctorPractice { get; set; }
+
     public DateTimeOffset UpdatedAt { get; set; }
 }

@@ -171,16 +171,16 @@ internal sealed class WorkforceAnalyticsService(
 
         IReadOnlyDictionary<Guid, string> departments = await DepartmentsAsync(cancellationToken);
 
-        List<Vacancy> vacancies = await dbContext.JobRequisitions
+        List<Vacancy> vacancies = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisition.DepartmentId != null)
-            .Select(requisition => new Vacancy(
-                requisition.Id,
-                requisition.DepartmentId!.Value,
-                requisition.Status,
-                requisition.Openings,
-                requisition.PublishedAt,
-                requisition.ClosedAt))
+            .Where(vacancy => vacancy.DepartmentId != null)
+            .Select(vacancy => new Vacancy(
+                vacancy.Id,
+                vacancy.DepartmentId!.Value,
+                vacancy.Status,
+                vacancy.Openings,
+                vacancy.PublishedAt,
+                vacancy.ClosedAt))
             .ToListAsync(cancellationToken);
 
         List<Guid> ids = [.. vacancies.Select(vacancy => vacancy.Id)];
@@ -192,11 +192,11 @@ internal sealed class WorkforceAnalyticsService(
             : await dbContext.CandidateOffers
                 .AsNoTracking()
                 .Join(
-                    dbContext.Candidates.AsNoTracking().Where(c => ids.Contains(c.RequisitionId)),
+                    dbContext.Candidates.AsNoTracking().Where(c => ids.Contains(c.VacancyId)),
                     offer => offer.CandidateId,
                     candidate => candidate.Id,
                     (offer, candidate) => new Offer(
-                        candidate.RequisitionId, offer.Status, offer.SentAt, offer.RespondedAt))
+                        candidate.VacancyId, offer.Status, offer.SentAt, offer.RespondedAt))
                 .ToListAsync(cancellationToken);
 
         List<HiringRowDto> rows = [];
@@ -211,10 +211,10 @@ internal sealed class WorkforceAnalyticsService(
             HashSet<Guid> theirIds = [.. theirs.Select(vacancy => vacancy.Id)];
 
             List<Offer> theirOffers =
-                [.. offers.Where(offer => theirIds.Contains(offer.RequisitionId))];
+                [.. offers.Where(offer => theirIds.Contains(offer.VacancyId))];
 
             List<Vacancy> recruiting =
-                [.. theirs.Where(vacancy => Requisitions.IsRecruiting(vacancy.Status))];
+                [.. theirs.Where(vacancy => Vacancies.IsRecruiting(vacancy.Status))];
 
             // Opened to accepted, for the roles that actually got filled
             // inside the window.
@@ -225,7 +225,7 @@ internal sealed class WorkforceAnalyticsService(
                         && offer.RespondedAt is not null)
                     .Select(offer => new
                     {
-                        Opened = OpenedOn(theirs, offer.RequisitionId, offer.SentAt),
+                        Opened = OpenedOn(theirs, offer.VacancyId, offer.SentAt),
                         Accepted = DateOnly.FromDateTime(offer.RespondedAt!.Value.UtcDateTime),
                     })
                     .Where(role => role.Accepted >= since)
@@ -248,11 +248,11 @@ internal sealed class WorkforceAnalyticsService(
             {
                 DepartmentId = departmentId,
                 DepartmentName = name,
-                OpenRequisitions = recruiting.Count,
+                OpenVacancies = recruiting.Count,
 
-                // Openings still to fill, not requisitions: one requisition
+                // Openings still to fill, not vacancies: one vacancy
                 // for three engineers is three openings.
-                OpenVacancies = recruiting.Sum(vacancy => Math.Max(1, vacancy.Openings)),
+                OpenHeadcount = recruiting.Sum(vacancy => Math.Max(1, vacancy.Openings)),
                 AverageDaysToFill = Hiring.AverageDaysToFill(filled),
                 OffersExtended = extended,
                 OffersAccepted = accepted,
@@ -272,10 +272,10 @@ internal sealed class WorkforceAnalyticsService(
     // dating it from a null.
     private static DateOnly OpenedOn(
         IReadOnlyList<Vacancy> vacancies,
-        Guid requisitionId,
+        Guid vacancyId,
         DateTimeOffset offerSentAt)
     {
-        Vacancy? vacancy = vacancies.FirstOrDefault(row => row.Id == requisitionId);
+        Vacancy? vacancy = vacancies.FirstOrDefault(row => row.Id == vacancyId);
 
         return vacancy?.PublishedAt is DateTimeOffset published
             ? DateOnly.FromDateTime(published.UtcDateTime)
@@ -328,20 +328,20 @@ internal sealed class WorkforceAnalyticsService(
         Guid? departmentId,
         CancellationToken cancellationToken)
     {
-        List<Vacancy> recruiting = await dbContext.JobRequisitions
+        List<Vacancy> recruiting = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition =>
-                (requisition.Status == RequisitionStatus.Open
-                    || requisition.Status == RequisitionStatus.Interviewing
-                    || requisition.Status == RequisitionStatus.OfferStage)
-                && (departmentId == null || requisition.DepartmentId == departmentId))
-            .Select(requisition => new Vacancy(
-                requisition.Id,
-                requisition.DepartmentId ?? Guid.Empty,
-                requisition.Status,
-                requisition.Openings,
-                requisition.PublishedAt,
-                requisition.ClosedAt))
+            .Where(vacancy =>
+                (vacancy.Status == VacancyStatus.Open
+                    || vacancy.Status == VacancyStatus.Interviewing
+                    || vacancy.Status == VacancyStatus.OfferStage)
+                && (departmentId == null || vacancy.DepartmentId == departmentId))
+            .Select(vacancy => new Vacancy(
+                vacancy.Id,
+                vacancy.DepartmentId ?? Guid.Empty,
+                vacancy.Status,
+                vacancy.Openings,
+                vacancy.PublishedAt,
+                vacancy.ClosedAt))
             .ToListAsync(cancellationToken);
 
         return recruiting.Sum(vacancy => Math.Max(1, vacancy.Openings));
@@ -411,13 +411,13 @@ internal sealed class WorkforceAnalyticsService(
     private sealed record Vacancy(
         Guid Id,
         Guid DepartmentId,
-        RequisitionStatus Status,
+        VacancyStatus Status,
         int Openings,
         DateTimeOffset? PublishedAt,
         DateTimeOffset? ClosedAt);
 
     private sealed record Offer(
-        Guid RequisitionId,
+        Guid VacancyId,
         OfferStatus Status,
         DateTimeOffset SentAt,
         DateTimeOffset? RespondedAt);

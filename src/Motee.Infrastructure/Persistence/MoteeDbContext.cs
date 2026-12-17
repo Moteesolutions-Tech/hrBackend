@@ -113,7 +113,7 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<Notification> Notifications => Set<Notification>();
 
-    public DbSet<JobRequisition> JobRequisitions => Set<JobRequisition>();
+    public DbSet<Vacancy> Vacancies => Set<Vacancy>();
 
     public DbSet<InternalApplication> InternalApplications => Set<InternalApplication>();
 
@@ -156,6 +156,11 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<PositionSkill> PositionSkills => Set<PositionSkill>();
 
     public DbSet<EmployeeQualification> EmployeeQualifications => Set<EmployeeQualification>();
+
+    public DbSet<EmployeeLanguage> EmployeeLanguages => Set<EmployeeLanguage>();
+
+    public DbSet<EmployeeCareerAspiration> EmployeeCareerAspirations =>
+        Set<EmployeeCareerAspiration>();
 
     public DbSet<EmployeeBackgroundCheck> EmployeeBackgroundChecks =>
         Set<EmployeeBackgroundCheck>();

@@ -42,12 +42,12 @@ public class HiringChainTests
             HiringStage.WorkforcePlanning,
             HiringChain.Resolve(Chain(hasVacancy: false, published: false)));
 
-    // Approved but not advertised is the requisition stage, not attract.
+    // Approved but not advertised is the vacancy stage, not attract.
     // Nobody can apply to a vacancy that was never published.
     [Fact]
-    public void AVacancyNotYetAdvertisedIsAtRequisition() =>
+    public void AVacancyNotYetAdvertisedIsAtVacancy() =>
         Assert.Equal(
-            HiringStage.Requisition, HiringChain.Resolve(Chain(published: false)));
+            HiringStage.Vacancy, HiringChain.Resolve(Chain(published: false)));
 
     [Fact]
     public void AnAdvertisedVacancyIsAttracting() =>
@@ -107,7 +107,7 @@ public class HiringChainTests
 
     [Theory]
     [InlineData(HiringStage.WorkforcePlanning, 1)]
-    [InlineData(HiringStage.Requisition, 2)]
+    [InlineData(HiringStage.Vacancy, 2)]
     [InlineData(HiringStage.Attract, 3)]
     [InlineData(HiringStage.Select, 4)]
     [InlineData(HiringStage.PreEmployment, 5)]
@@ -171,13 +171,13 @@ public class HiringChainTests
         Assert.Equal(
             "Vacancy awaiting approval",
             HiringChain.Detail(
-                HiringStage.Requisition, Chain(published: false, approved: false)));
+                HiringStage.Vacancy, Chain(published: false, approved: false)));
 
     [Fact]
     public void AnApprovedVacancyIsWaitingToBeAdvertised() =>
         Assert.Equal(
             "Approved — not advertised yet",
-            HiringChain.Detail(HiringStage.Requisition, Chain(published: false)));
+            HiringChain.Detail(HiringStage.Vacancy, Chain(published: false)));
 
     [Fact]
     public void PlanningSaysWhatWasAsked() =>

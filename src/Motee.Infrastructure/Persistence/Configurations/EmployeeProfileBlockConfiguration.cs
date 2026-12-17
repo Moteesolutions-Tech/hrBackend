@@ -79,6 +79,9 @@ internal sealed class EmployeeMedicalConfiguration : IEntityTypeConfiguration<Em
         builder.HasKey(medical => medical.Id);
 
         builder.Property(medical => medical.Allergies).HasMaxLength(1000);
+        builder.Property(medical => medical.DoctorName).HasMaxLength(200);
+        builder.Property(medical => medical.DoctorPhone).HasMaxLength(40);
+        builder.Property(medical => medical.DoctorPractice).HasMaxLength(200);
         builder.Property(medical => medical.Conditions).HasMaxLength(1000);
         builder.Property(medical => medical.Medications).HasMaxLength(1000);
         builder.Property(medical => medical.DietaryRequirements).HasMaxLength(1000);

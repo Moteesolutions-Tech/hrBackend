@@ -240,7 +240,7 @@ public class RecruitmentPipelineTests
 }
 
 // What the vacancy's badge says, and where that comes from.
-public class RequisitionStatusTests
+public class VacancyStatusTests
 {
     private static Candidate At(
         CandidateStage stage, CandidateStatus status = CandidateStatus.Active) => new()
@@ -257,53 +257,53 @@ public class RequisitionStatusTests
     // from the pipeline would let an unpublished vacancy report itself as
     // interviewing.
     [Theory]
-    [InlineData(RequisitionStatus.Draft)]
-    [InlineData(RequisitionStatus.PendingApproval)]
-    [InlineData(RequisitionStatus.OnHold)]
-    [InlineData(RequisitionStatus.Closed)]
-    [InlineData(RequisitionStatus.Cancelled)]
-    public void PaperworkStatusesAreLeftAlone(RequisitionStatus status) =>
+    [InlineData(VacancyStatus.Draft)]
+    [InlineData(VacancyStatus.PendingApproval)]
+    [InlineData(VacancyStatus.OnHold)]
+    [InlineData(VacancyStatus.Closed)]
+    [InlineData(VacancyStatus.Cancelled)]
+    public void PaperworkStatusesAreLeftAlone(VacancyStatus status) =>
         Assert.Equal(
             status,
-            Requisitions.Derive(status, 1, [At(CandidateStage.Interview)]));
+            Vacancies.Derive(status, 1, [At(CandidateStage.Interview)]));
 
     [Fact]
     public void AVacancyWithOnlyApplicantsReadsAsOpen() =>
         Assert.Equal(
-            RequisitionStatus.Open,
-            Requisitions.Derive(
-                RequisitionStatus.Interviewing, 1, [At(CandidateStage.Applicants)]));
+            VacancyStatus.Open,
+            Vacancies.Derive(
+                VacancyStatus.Interviewing, 1, [At(CandidateStage.Applicants)]));
 
     [Fact]
     public void SomebodyInTheInterviewStagesMakesItInterviewing() =>
         Assert.Equal(
-            RequisitionStatus.Interviewing,
-            Requisitions.Derive(RequisitionStatus.Open, 1, [At(CandidateStage.Interviewed)]));
+            VacancyStatus.Interviewing,
+            Vacancies.Derive(VacancyStatus.Open, 1, [At(CandidateStage.Interviewed)]));
 
     [Fact]
     public void SomebodyAtOfferOutranksSomebodyInterviewing() =>
         Assert.Equal(
-            RequisitionStatus.OfferStage,
-            Requisitions.Derive(
-                RequisitionStatus.Open,
+            VacancyStatus.OfferStage,
+            Vacancies.Derive(
+                VacancyStatus.Open,
                 2,
                 [At(CandidateStage.Interview), At(CandidateStage.Offer)]));
 
     [Fact]
     public void EveryOpeningFilledMakesItFilled() =>
         Assert.Equal(
-            RequisitionStatus.Filled,
-            Requisitions.Derive(
-                RequisitionStatus.Open,
+            VacancyStatus.Filled,
+            Vacancies.Derive(
+                VacancyStatus.Open,
                 2,
                 [At(CandidateStage.Hired), At(CandidateStage.Hired), At(CandidateStage.Offer)]));
 
     [Fact]
     public void OneHireAgainstTwoOpeningsIsNotFilled() =>
         Assert.Equal(
-            RequisitionStatus.OfferStage,
-            Requisitions.Derive(
-                RequisitionStatus.Open,
+            VacancyStatus.OfferStage,
+            Vacancies.Derive(
+                VacancyStatus.Open,
                 2,
                 [At(CandidateStage.Hired), At(CandidateStage.Offer)]));
 
@@ -312,9 +312,9 @@ public class RequisitionStatusTests
     [Fact]
     public void AHireRejectedAfterwardsStillOccupiesTheirSeat() =>
         Assert.Equal(
-            RequisitionStatus.Filled,
-            Requisitions.Derive(
-                RequisitionStatus.Open,
+            VacancyStatus.Filled,
+            Vacancies.Derive(
+                VacancyStatus.Open,
                 1,
                 [At(CandidateStage.Hired, CandidateStatus.Rejected)]));
 
@@ -322,39 +322,39 @@ public class RequisitionStatusTests
     [Fact]
     public void RejectedCandidatesDoNotDriveTheStatus() =>
         Assert.Equal(
-            RequisitionStatus.Open,
-            Requisitions.Derive(
-                RequisitionStatus.Interviewing,
+            VacancyStatus.Open,
+            Vacancies.Derive(
+                VacancyStatus.Interviewing,
                 1,
                 [At(CandidateStage.Offer, CandidateStatus.Rejected)]));
 
     [Fact]
     public void AnInterviewingVacancyIsStillRecruiting() =>
-        Assert.True(Requisitions.IsRecruiting(RequisitionStatus.Interviewing));
+        Assert.True(Vacancies.IsRecruiting(VacancyStatus.Interviewing));
 
     [Fact]
     public void AFilledVacancyIsNot() =>
-        Assert.False(Requisitions.IsRecruiting(RequisitionStatus.Filled));
+        Assert.False(Vacancies.IsRecruiting(VacancyStatus.Filled));
 
     // Derived from the date, like an announcement's expiry, so it is right
     // without a job having run.
     [Fact]
     public void AVacancyPastItsClosingDateTakesNoMoreApplications()
     {
-        JobRequisition requisition = new()
+        Vacancy vacancy = new()
         {
             PositionTitle = "Engineer",
-            Status = RequisitionStatus.Open,
+            Status = VacancyStatus.Open,
             ExpiryDate = new DateOnly(2026, 6, 1),
         };
 
-        Assert.True(Requisitions.HasExpired(requisition, new DateOnly(2026, 6, 2)));
+        Assert.True(Vacancies.HasExpired(vacancy, new DateOnly(2026, 6, 2)));
         Assert.False(
-            Requisitions.IsAcceptingApplications(requisition, new DateOnly(2026, 6, 2)));
+            Vacancies.IsAcceptingApplications(vacancy, new DateOnly(2026, 6, 2)));
 
         // Still open on the closing day itself.
-        Assert.False(Requisitions.HasExpired(requisition, new DateOnly(2026, 6, 1)));
-        Assert.True(Requisitions.IsAcceptingApplications(requisition, new DateOnly(2026, 6, 1)));
+        Assert.False(Vacancies.HasExpired(vacancy, new DateOnly(2026, 6, 1)));
+        Assert.True(Vacancies.IsAcceptingApplications(vacancy, new DateOnly(2026, 6, 1)));
     }
 }
 

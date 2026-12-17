@@ -30,7 +30,7 @@ public class InternalApplication : ITenantScoped
 
     public Guid EmployeeId { get; set; }
 
-    public Guid RequisitionId { get; set; }
+    public Guid VacancyId { get; set; }
 
     public InternalApplicationStatus Status { get; set; } = InternalApplicationStatus.Submitted;
 
@@ -82,13 +82,13 @@ public static class InternalApplications
             or InternalApplicationStatus.UnderReview
             or InternalApplicationStatus.Shortlisted;
 
-    // Whether a requisition may be applied for. Both halves matter: a role can be
+    // Whether a vacancy may be applied for. Both halves matter: a role can be
     // flagged for internal applicants and since closed, and showing it would invite
     // applications to a vacancy that has been filled.
     public static bool AcceptsInternalApplications(
         bool openToInternalApplicants,
-        RequisitionStatus status) =>
-        openToInternalApplicants && status == RequisitionStatus.Approved;
+        VacancyStatus status) =>
+        openToInternalApplicants && status == VacancyStatus.Approved;
 
     public static InternalApplicationRefusal CanWithdraw(
         InternalApplication application,

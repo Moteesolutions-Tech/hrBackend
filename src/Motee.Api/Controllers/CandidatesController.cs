@@ -175,7 +175,7 @@ public class CandidatesController(ICandidateService candidates) : ApiControllerB
 
     private static string StatusFor(CandidateResult result) => result.Outcome switch
     {
-        CandidateOutcome.NotFound or CandidateOutcome.RequisitionNotFound
+        CandidateOutcome.NotFound or CandidateOutcome.VacancyNotFound
             or CandidateOutcome.OfferNotFound => MoteeStatusCodes.NotFound,
 
         CandidateOutcome.AlreadyApplied or CandidateOutcome.NotAcceptingApplications
@@ -191,7 +191,7 @@ public class CandidatesController(ICandidateService candidates) : ApiControllerB
     {
         CandidateOutcome.MoveRefused => ReasonFor(result.Refusal),
         CandidateOutcome.NotFound => "Candidate not found.",
-        CandidateOutcome.RequisitionNotFound => "Vacancy not found.",
+        CandidateOutcome.VacancyNotFound => "Vacancy not found.",
         CandidateOutcome.NameRequired => "A candidate needs a first and last name.",
         CandidateOutcome.EmailRequired => "A candidate needs an email address.",
         CandidateOutcome.EmailInvalid => "That email address does not look right.",

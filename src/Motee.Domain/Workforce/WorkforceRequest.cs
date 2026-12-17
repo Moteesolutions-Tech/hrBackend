@@ -116,7 +116,7 @@ public class WorkforceRequest : ITenantScoped
 
     // The vacancy it became. Set once, and the reason this record can be
     // read as "authorised, and here is what came of it".
-    public Guid? RequisitionId { get; set; }
+    public Guid? VacancyId { get; set; }
 
     public DateTimeOffset? SubmittedAt { get; set; }
 
@@ -173,7 +173,7 @@ public static class WorkforceRequests
         WorkforceRequest request,
         ApprovalStatus? approval)
     {
-        if (request.RequisitionId is not null)
+        if (request.VacancyId is not null)
         {
             return WorkforceRequestStatus.Converted;
         }
@@ -244,7 +244,7 @@ public static class WorkforceRequests
         WorkforceRequest request,
         ApprovalStatus? approval)
     {
-        if (request.RequisitionId is not null)
+        if (request.VacancyId is not null)
         {
             return WorkforceRefusal.AlreadyConverted;
         }

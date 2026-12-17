@@ -174,6 +174,274 @@ internal sealed class EmployeeProfileRecordService(
 
     // ── background checks ───────────────────────────────────────────────────
 
+    // ── languages ───────────────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<LanguageDto>?> LanguagesAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await CanSeeAsync(viewer, employeeId, cancellationToken))
+        {
+            return null;
+        }
+
+        List<EmployeeLanguage> rows = await dbContext.EmployeeLanguages
+            .AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+
+        return
+        [
+            // Strongest first, then alphabetically: somebody scanning for who can
+            // take a call in a language wants the native speakers at the top.
+            //
+            // Ordered here rather than in SQL because the proficiency is stored as
+            // its name, so the database would sort it alphabetically — Basic first,
+            // Native fourth — which is close enough to a real order to look right
+            // and be wrong. A person's languages are a handful of rows.
+            .. rows
+                .OrderBy(row => row.Proficiency)
+                .ThenBy(row => row.Language, StringComparer.OrdinalIgnoreCase)
+                .Select(Describe),
+        ];
+    }
+
+    public async Task<ProfileRecordResult<LanguageDto>> SaveLanguageAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid? id,
+        LanguageRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await CanSeeAsync(viewer, employeeId, cancellationToken))
+        {
+            return ProfileRecordResult<LanguageDto>.Failed(ProfileRecordOutcome.NotFound);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Language))
+        {
+            return ProfileRecordResult<LanguageDto>.Failed(ProfileRecordOutcome.TitleRequired);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        EmployeeLanguage row;
+
+        if (id is Guid existing)
+        {
+            EmployeeLanguage? found = await dbContext.EmployeeLanguages
+                .FirstOrDefaultAsync(candidate => candidate.Id == existing, cancellationToken);
+
+            if (found is null)
+            {
+                return ProfileRecordResult<LanguageDto>.Failed(ProfileRecordOutcome.NotFound);
+            }
+
+            if (found.EmployeeId != employeeId)
+            {
+                return ProfileRecordResult<LanguageDto>.Failed(ProfileRecordOutcome.WrongEmployee);
+            }
+
+            row = found;
+        }
+        else
+        {
+            row = new EmployeeLanguage
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employeeId,
+                Language = request.Language.Trim(),
+                CreatedAt = now,
+            };
+
+            dbContext.EmployeeLanguages.Add(row);
+        }
+
+        row.Language = request.Language.Trim();
+        row.Proficiency = request.Proficiency;
+        row.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ProfileRecordResult<LanguageDto>.Ok(Describe(row));
+    }
+
+    public async Task<ProfileRecordOutcome> RemoveLanguageAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await CanSeeAsync(viewer, employeeId, cancellationToken))
+        {
+            return ProfileRecordOutcome.NotFound;
+        }
+
+        EmployeeLanguage? row = await dbContext.EmployeeLanguages
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (row is null)
+        {
+            return ProfileRecordOutcome.NotFound;
+        }
+
+        if (row.EmployeeId != employeeId)
+        {
+            return ProfileRecordOutcome.WrongEmployee;
+        }
+
+        dbContext.EmployeeLanguages.Remove(row);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ProfileRecordOutcome.Succeeded;
+    }
+
+    private static LanguageDto Describe(EmployeeLanguage row) => new()
+    {
+        Id = row.Id,
+        Language = row.Language,
+        Proficiency = row.Proficiency,
+        UpdatedAt = row.UpdatedAt,
+    };
+
+    // ── career aspirations ──────────────────────────────────────────────────
+
+    public async Task<IReadOnlyList<CareerAspirationDto>?> CareerAspirationsAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await CanSeeAsync(viewer, employeeId, cancellationToken))
+        {
+            return null;
+        }
+
+        List<EmployeeCareerAspiration> rows = await dbContext.EmployeeCareerAspirations
+            .AsNoTracking()
+            .Where(row => row.EmployeeId == employeeId)
+            .ToListAsync(cancellationToken);
+
+        return
+        [
+            // Soonest first: what somebody wants within a year is what a
+            // development conversation is actually about. In memory for the same
+            // reason as the languages above — the timeframe is stored as its name,
+            // and alphabetically "ThreeToFiveYears" sorts before "WithinAYear".
+            .. rows
+                .OrderBy(row => row.Timeframe)
+                .ThenByDescending(row => row.UpdatedAt)
+                .Select(Describe),
+        ];
+    }
+
+    public async Task<ProfileRecordResult<CareerAspirationDto>> SaveCareerAspirationAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid? id,
+        CareerAspirationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await CanSeeAsync(viewer, employeeId, cancellationToken))
+        {
+            return ProfileRecordResult<CareerAspirationDto>.Failed(ProfileRecordOutcome.NotFound);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Aspiration))
+        {
+            return ProfileRecordResult<CareerAspirationDto>.Failed(
+                ProfileRecordOutcome.TitleRequired);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        EmployeeCareerAspiration row;
+
+        if (id is Guid existing)
+        {
+            EmployeeCareerAspiration? found = await dbContext.EmployeeCareerAspirations
+                .FirstOrDefaultAsync(candidate => candidate.Id == existing, cancellationToken);
+
+            if (found is null)
+            {
+                return ProfileRecordResult<CareerAspirationDto>.Failed(
+                    ProfileRecordOutcome.NotFound);
+            }
+
+            if (found.EmployeeId != employeeId)
+            {
+                return ProfileRecordResult<CareerAspirationDto>.Failed(
+                    ProfileRecordOutcome.WrongEmployee);
+            }
+
+            row = found;
+        }
+        else
+        {
+            row = new EmployeeCareerAspiration
+            {
+                Id = Guid.NewGuid(),
+                EmployeeId = employeeId,
+                Aspiration = request.Aspiration.Trim(),
+                CreatedAt = now,
+            };
+
+            dbContext.EmployeeCareerAspirations.Add(row);
+        }
+
+        row.Aspiration = request.Aspiration.Trim();
+        row.TargetRole = Trimmed(request.TargetRole);
+        row.Timeframe = request.Timeframe;
+        row.Mobility = request.Mobility;
+        row.DevelopmentNeeds = Trimmed(request.DevelopmentNeeds);
+        row.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ProfileRecordResult<CareerAspirationDto>.Ok(Describe(row));
+    }
+
+    public async Task<ProfileRecordOutcome> RemoveCareerAspirationAsync(
+        Viewer viewer,
+        Guid employeeId,
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await CanSeeAsync(viewer, employeeId, cancellationToken))
+        {
+            return ProfileRecordOutcome.NotFound;
+        }
+
+        EmployeeCareerAspiration? row = await dbContext.EmployeeCareerAspirations
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (row is null)
+        {
+            return ProfileRecordOutcome.NotFound;
+        }
+
+        if (row.EmployeeId != employeeId)
+        {
+            return ProfileRecordOutcome.WrongEmployee;
+        }
+
+        dbContext.EmployeeCareerAspirations.Remove(row);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ProfileRecordOutcome.Succeeded;
+    }
+
+    private static CareerAspirationDto Describe(EmployeeCareerAspiration row) => new()
+    {
+        Id = row.Id,
+        Aspiration = row.Aspiration,
+        TargetRole = row.TargetRole,
+        Timeframe = row.Timeframe,
+        Mobility = row.Mobility,
+        DevelopmentNeeds = row.DevelopmentNeeds,
+        UpdatedAt = row.UpdatedAt,
+    };
+
     public async Task<IReadOnlyList<BackgroundCheckDto>?> BackgroundChecksAsync(
         Viewer viewer,
         Guid employeeId,

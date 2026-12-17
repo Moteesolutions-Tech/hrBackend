@@ -231,3 +231,94 @@ public static class ProfileRecords
     public static bool CountsAsEvidence(QualificationVerification verification) =>
         verification == QualificationVerification.Verified;
 }
+
+// How well somebody speaks a language.
+//
+// Deliberately not a number. A five-point scale reads as a score and invites
+// comparison between people, which is not what the profile is for: a manager
+// staffing a Lagos call line wants to know who can hold a conversation in
+// Yoruba, not who ranks highest at it.
+public enum LanguageProficiency
+{
+    Native,
+    Fluent,
+    Professional,
+    Conversational,
+    Basic,
+}
+
+// A language somebody speaks.
+//
+// Distinct from EmployeePreferences.Language, which is the language the app is
+// shown in — one is a fact about the person, the other a setting on their
+// account, and conflating them would mean changing your interface language
+// claimed you had learnt one.
+public class EmployeeLanguage : ITenantScoped
+{
+    public Guid Id { get; set; }
+
+    public Guid TenantId { get; set; }
+
+    public Guid EmployeeId { get; set; }
+
+    // Free text rather than a code list. ISO 639 has no entry for "Pidgin",
+    // which a Nigerian workforce records constantly, and a list that refuses it
+    // would be worked around in the proficiency field.
+    public required string Language { get; set; }
+
+    public LanguageProficiency Proficiency { get; set; } = LanguageProficiency.Conversational;
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+// When somebody wants their next move to happen.
+public enum AspirationTimeframe
+{
+    WithinAYear,
+    OneToTwoYears,
+    TwoToThreeYears,
+    ThreeToFiveYears,
+}
+
+// How far somebody is willing to move for it.
+public enum AspirationMobility
+{
+    OpenToRelocation,
+    CurrentLocationOnly,
+    RemoteOrHybridOnly,
+}
+
+// Where somebody wants to get to, in their own words.
+//
+// Written by the employee rather than about them, which is what separates this
+// from a performance record: a manager's view of somebody's potential belongs
+// in a review, and putting both in one table would make it impossible to say
+// which of the two a line came from.
+public class EmployeeCareerAspiration : ITenantScoped
+{
+    public Guid Id { get; set; }
+
+    public Guid TenantId { get; set; }
+
+    public Guid EmployeeId { get; set; }
+
+    public required string Aspiration { get; set; }
+
+    // The job they are aiming at, where they can name one. Free text: it is
+    // often a role the company does not have yet, which is the useful case.
+    public string? TargetRole { get; set; }
+
+    public AspirationTimeframe Timeframe { get; set; } = AspirationTimeframe.OneToTwoYears;
+
+    public AspirationMobility Mobility { get; set; } = AspirationMobility.CurrentLocationOnly;
+
+    // What they think they need to get there. The half a development plan is
+    // built from, and the half nobody else can write for them.
+    public string? DevelopmentNeeds { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+}

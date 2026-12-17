@@ -92,7 +92,7 @@ public static class FeatureCatalogue
         {
             Id = "recruitment",
             Label = "Recruitment",
-            Description = "Requisitions, candidates and the hiring pipeline.",
+            Description = "Vacancies, candidates and the hiring pipeline.",
             ModuleKeys =
             [
                 "talent.workforce-requests",

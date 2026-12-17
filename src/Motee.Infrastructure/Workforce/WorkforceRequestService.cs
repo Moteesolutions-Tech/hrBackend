@@ -22,7 +22,7 @@ using Rules = Motee.Domain.Workforce.WorkforceRequests;
 // Two integrations and almost no logic of its own, which is the point. The
 // approval route comes from the existing engine, so headcount follows
 // whatever chain the tenant configured rather than a second set of rules; and
-// the vacancy comes from the existing requisition service, so there is one
+// the vacancy comes from the existing vacancy service, so there is one
 // definition of what a vacancy is.
 //
 // What this adds is the authorisation trail the chain was missing: who asked
@@ -33,7 +33,7 @@ internal sealed class WorkforceRequestService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     IApprovalService approvals,
-    IRequisitionService requisitions,
+    IVacancyService vacancies,
     TimeProvider timeProvider) : IWorkforceRequestService
 {
     private const string SubjectType = "workforce_request";
@@ -291,7 +291,7 @@ internal sealed class WorkforceRequestService(
         return WorkforceRequestResult.Ok((await DescribeAsync([row], cancellationToken))[0]);
     }
 
-    public async Task<WorkforceRequestResult> ConvertToRequisitionAsync(
+    public async Task<WorkforceRequestResult> ConvertToVacancyAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
@@ -310,12 +310,12 @@ internal sealed class WorkforceRequestService(
             return WorkforceRequestResult.Refused(refusal);
         }
 
-        // Created through the requisition service rather than written
+        // Created through the vacancy service rather than written
         // directly, so a vacancy raised this way is the same kind of thing as
         // one raised by hand — same validation, same reference scheme, same
         // default stages.
-        RequisitionResult created = await requisitions.CreateAsync(
-            new RequisitionRequest
+        VacancyResult created = await vacancies.CreateAsync(
+            new VacancyRequest
             {
                 PositionTitle = row.Position,
                 DepartmentId = row.DepartmentId,
@@ -328,13 +328,13 @@ internal sealed class WorkforceRequestService(
             },
             cancellationToken);
 
-        if (!created.Succeeded || created.Requisition is null)
+        if (!created.Succeeded || created.Vacancy is null)
         {
             return WorkforceRequestResult.Failed(
-                WorkforceRequestOutcome.CouldNotCreateRequisition);
+                WorkforceRequestOutcome.CouldNotCreateVacancy);
         }
 
-        row.RequisitionId = created.Requisition.Id;
+        row.VacancyId = created.Vacancy.Id;
         row.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -356,7 +356,7 @@ internal sealed class WorkforceRequestService(
         // Only a draft is deletable. Once it has been in front of an approver
         // it is part of the authorisation record, and withdrawing is what
         // cancelling is for.
-        if (row.SubmittedAt is not null || row.RequisitionId is not null)
+        if (row.SubmittedAt is not null || row.VacancyId is not null)
         {
             return WorkforceRequestOutcome.Refused;
         }
@@ -463,17 +463,17 @@ internal sealed class WorkforceRequestService(
             }
         }
 
-        List<Guid> requisitionIds =
-            [.. rows.Where(row => row.RequisitionId is not null).Select(row => row.RequisitionId!.Value)];
+        List<Guid> vacancyIds =
+            [.. rows.Where(row => row.VacancyId is not null).Select(row => row.VacancyId!.Value)];
 
-        Dictionary<Guid, string?> references = requisitionIds.Count == 0
+        Dictionary<Guid, string?> references = vacancyIds.Count == 0
             ? []
-            : await dbContext.JobRequisitions
+            : await dbContext.Vacancies
                 .AsNoTracking()
-                .Where(requisition => requisitionIds.Contains(requisition.Id))
+                .Where(vacancy => vacancyIds.Contains(vacancy.Id))
                 .ToDictionaryAsync(
-                    requisition => requisition.Id,
-                    requisition => requisition.Reference,
+                    vacancy => vacancy.Id,
+                    vacancy => vacancy.Reference,
                     cancellationToken);
 
         return
@@ -513,9 +513,9 @@ internal sealed class WorkforceRequestService(
                         ? chain.CurrentStep?.ResolvedName ?? chain.CurrentStep?.Label
                         : null,
 
-                    RequisitionId = row.RequisitionId,
-                    RequisitionReference = row.RequisitionId is Guid requisitionId
-                        ? references.GetValueOrDefault(requisitionId)
+                    VacancyId = row.VacancyId,
+                    VacancyReference = row.VacancyId is Guid vacancyId
+                        ? references.GetValueOrDefault(vacancyId)
                         : null,
                     SubmittedAt = row.SubmittedAt,
                     CancellationReason = row.CancellationReason,

@@ -41,19 +41,19 @@ internal sealed class HireTrackerService(
                 employee => employee.FirstName + " " + employee.LastName,
                 cancellationToken);
 
-        List<Vacancy> vacancies = await dbContext.JobRequisitions
+        List<Vacancy> vacancies = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisition.Status != RequisitionStatus.Cancelled)
-            .Select(requisition => new Vacancy(
-                requisition.Id,
-                requisition.PositionTitle,
-                requisition.DepartmentId,
-                requisition.HiringManagerId,
-                requisition.Status,
-                requisition.Openings,
-                requisition.PublishedAt,
-                requisition.CreatedAt,
-                requisition.UpdatedAt))
+            .Where(vacancy => vacancy.Status != VacancyStatus.Cancelled)
+            .Select(vacancy => new Vacancy(
+                vacancy.Id,
+                vacancy.PositionTitle,
+                vacancy.DepartmentId,
+                vacancy.HiringManagerId,
+                vacancy.Status,
+                vacancy.Openings,
+                vacancy.PublishedAt,
+                vacancy.CreatedAt,
+                vacancy.UpdatedAt))
             .ToListAsync(cancellationToken);
 
         List<Guid> vacancyIds = [.. vacancies.Select(vacancy => vacancy.Id)];
@@ -62,9 +62,9 @@ internal sealed class HireTrackerService(
             ? []
             : await dbContext.Candidates
                 .AsNoTracking()
-                .Where(candidate => vacancyIds.Contains(candidate.RequisitionId))
+                .Where(candidate => vacancyIds.Contains(candidate.VacancyId))
                 .Select(candidate => new Applicant(
-                    candidate.RequisitionId,
+                    candidate.VacancyId,
                     candidate.FirstName + " " + candidate.LastName,
                     candidate.Stage,
                     candidate.Status,
@@ -90,7 +90,7 @@ internal sealed class HireTrackerService(
         foreach (Vacancy vacancy in vacancies)
         {
             List<Applicant> theirs =
-                [.. applicants.Where(candidate => candidate.RequisitionId == vacancy.Id)];
+                [.. applicants.Where(candidate => candidate.VacancyId == vacancy.Id)];
 
             List<Applicant> live =
                 [.. theirs.Where(candidate => candidate.Status == CandidateStatus.Active)];
@@ -107,8 +107,8 @@ internal sealed class HireTrackerService(
             {
                 HasVacancy = true,
                 VacancyPublished = vacancy.PublishedAt is not null,
-                VacancyApproved = vacancy.Status != RequisitionStatus.Draft
-                    && vacancy.Status != RequisitionStatus.PendingApproval,
+                VacancyApproved = vacancy.Status != VacancyStatus.Draft
+                    && vacancy.Status != VacancyStatus.PendingApproval,
                 Applicants = live.Count(c => c.Stage == CandidateStage.Applicants),
                 InSelection = live.Count(c =>
                     c.Stage is CandidateStage.Interview or CandidateStage.Interviewed),
@@ -135,7 +135,7 @@ internal sealed class HireTrackerService(
             rows.Add(new HireTrackerRowDto
             {
                 Id = $"requisition:{vacancy.Id:D}",
-                RequisitionId = vacancy.Id,
+                VacancyId = vacancy.Id,
                 Title = vacancy.Title,
                 DepartmentId = vacancy.DepartmentId,
                 DepartmentName = vacancy.DepartmentId is Guid id
@@ -161,7 +161,7 @@ internal sealed class HireTrackerService(
         // most likely to be forgotten — nothing downstream knows it exists.
         List<Request> requests = await dbContext.WorkforceRequests
             .AsNoTracking()
-            .Where(request => request.RequisitionId == null && request.CancelledAt == null)
+            .Where(request => request.VacancyId == null && request.CancelledAt == null)
             .Select(request => new Request(
                 request.Id,
                 request.Position,
@@ -285,14 +285,14 @@ internal sealed class HireTrackerService(
         string Title,
         Guid? DepartmentId,
         Guid? HiringManagerId,
-        RequisitionStatus Status,
+        VacancyStatus Status,
         int Openings,
         DateTimeOffset? PublishedAt,
         DateTimeOffset CreatedAt,
         DateTimeOffset UpdatedAt);
 
     private sealed record Applicant(
-        Guid RequisitionId,
+        Guid VacancyId,
         string Name,
         CandidateStage Stage,
         CandidateStatus Status,

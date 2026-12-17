@@ -125,6 +125,9 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         // page, and the client would have to know the model to fill the gaps.
         Assert.Equal(
             [
+                // "requisition" rather than "vacancy", even though the entity is
+                // now called Vacancy: this key is read by the lifecycle guide on
+                // the client, which matches it against its own stage ids.
                 "workforce-planning", "requisition", "attract", "select",
                 "pre-employment", "onboard", "develop-perform-retain", "offboard",
             ],
@@ -180,7 +183,7 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Assert.Equal(2, await CountAsync(provider, "develop-perform-retain"));
     }
 
-    // ── planning and requisitions ───────────────────────────────────────────
+    // ── planning and vacancies ───────────────────────────────────────────
 
     [SkippableFact]
     public async Task WorkforcePlanningCountsRequestsNotYetConverted()
@@ -188,7 +191,7 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionIdAsync();
+        Guid vacancyId = await VacancyIdAsync();
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
@@ -197,9 +200,9 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
                 Request(),
 
                 // Converted is the end of this stage: the request became a
-                // requisition and is counted there instead. Counting it twice
+                // vacancy and is counted there instead. Counting it twice
                 // would make the funnel wider than the work going through it.
-                Request(convertedTo: requisitionId),
+                Request(convertedTo: vacancyId),
                 Request(cancelled: true));
 
             await seed.SaveChangesAsync();
@@ -209,18 +212,18 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
     }
 
     [SkippableFact]
-    public async Task AttractCountsRequisitionsActuallyRecruiting()
+    public async Task AttractCountsVacanciesActuallyRecruiting()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
-            seed.JobRequisitions.AddRange(
-                Requisition(RequisitionStatus.Open),
-                Requisition(RequisitionStatus.Interviewing),
-                Requisition(RequisitionStatus.Filled),
-                Requisition(RequisitionStatus.Cancelled));
+            seed.Vacancies.AddRange(
+                Vacancy(VacancyStatus.Open),
+                Vacancy(VacancyStatus.Interviewing),
+                Vacancy(VacancyStatus.Filled),
+                Vacancy(VacancyStatus.Cancelled));
 
             await seed.SaveChangesAsync();
         }
@@ -239,15 +242,15 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionIdAsync();
+        Guid vacancyId = await VacancyIdAsync();
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
             seed.Candidates.AddRange(
-                Candidate(requisitionId, CandidateStage.Applicants),
-                Candidate(requisitionId, CandidateStage.Interview),
-                Candidate(requisitionId, CandidateStage.Offer),
-                Candidate(requisitionId, CandidateStage.Applicants, CandidateStatus.Rejected));
+                Candidate(vacancyId, CandidateStage.Applicants),
+                Candidate(vacancyId, CandidateStage.Interview),
+                Candidate(vacancyId, CandidateStage.Offer),
+                Candidate(vacancyId, CandidateStage.Applicants, CandidateStatus.Rejected));
 
             await seed.SaveChangesAsync();
         }
@@ -263,17 +266,17 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid requisitionId = await RequisitionIdAsync();
+        Guid vacancyId = await VacancyIdAsync();
         Guid joinerId = await HireAsync(provider, "Ada", EmployeeStatus.Pending);
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
             // Hired, and nobody has turned them into an employee yet.
-            seed.Candidates.Add(Candidate(requisitionId, CandidateStage.Hired));
+            seed.Candidates.Add(Candidate(vacancyId, CandidateStage.Hired));
 
             // Hired and already an employee: they have moved on to onboarding,
             // and counting them here as well would double the stage.
-            Candidate converted = Candidate(requisitionId, CandidateStage.Hired);
+            Candidate converted = Candidate(vacancyId, CandidateStage.Hired);
             converted.CreatedEmployeeId = joinerId;
             seed.Candidates.Add(converted);
 
@@ -371,15 +374,15 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Justification = "Second site opens in January.",
         DepartmentId = _departmentId,
 
-        // Becoming a requisition is the whole definition of Converted — there
+        // Becoming a vacancy is the whole definition of Converted — there
         // is no flag, and the foreign key is the record of it.
-        RequisitionId = convertedTo,
+        VacancyId = convertedTo,
         CancelledAt = cancelled ? _clock.GetUtcNow() : null,
         CreatedAt = _clock.GetUtcNow(),
         UpdatedAt = _clock.GetUtcNow(),
     };
 
-    private JobRequisition Requisition(RequisitionStatus status) => new()
+    private Vacancy Vacancy(VacancyStatus status) => new()
     {
         Id = Guid.NewGuid(),
         TenantId = _tenantId,
@@ -392,27 +395,27 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         UpdatedAt = _clock.GetUtcNow(),
     };
 
-    private async Task<Guid> RequisitionIdAsync()
+    private async Task<Guid> VacancyIdAsync()
     {
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        JobRequisition requisition = Requisition(RequisitionStatus.Open);
+        Vacancy vacancy = Vacancy(VacancyStatus.Open);
 
-        seed.JobRequisitions.Add(requisition);
+        seed.Vacancies.Add(vacancy);
 
         await seed.SaveChangesAsync();
 
-        return requisition.Id;
+        return vacancy.Id;
     }
 
     private Candidate Candidate(
-        Guid requisitionId,
+        Guid vacancyId,
         CandidateStage stage,
         CandidateStatus status = CandidateStatus.Active) => new()
     {
         Id = Guid.NewGuid(),
         TenantId = _tenantId,
-        RequisitionId = requisitionId,
+        VacancyId = vacancyId,
         FirstName = "Cand",
         LastName = $"{Guid.NewGuid():N}"[..6],
         Email = $"cand-{Guid.NewGuid():N}@example.com",

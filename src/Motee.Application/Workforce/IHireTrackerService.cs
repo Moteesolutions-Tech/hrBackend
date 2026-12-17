@@ -40,7 +40,7 @@ public sealed record HireTrackerRowDto
 
     public Guid? WorkforceRequestId { get; init; }
 
-    public Guid? RequisitionId { get; init; }
+    public Guid? VacancyId { get; init; }
 
     public required string Title { get; init; }
 

@@ -5,7 +5,7 @@ namespace Motee.Domain.Workflows;
 // What a run is about: the record it was started for.
 public enum RunSubjectKind
 {
-    Requisition,
+    Vacancy,
     Candidate,
     OnboardingRecord,
 

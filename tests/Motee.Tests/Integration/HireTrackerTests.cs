@@ -93,7 +93,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Resolve<IHireTrackerService>(provider).ListAsync(query ?? new HireTrackerQuery());
 
     private async Task<Guid> VacancyAsync(
-        RequisitionStatus status,
+        VacancyStatus status,
         Guid? departmentId = null,
         bool published = true,
         DateOnly? movedOn = null,
@@ -104,7 +104,7 @@ public class HireTrackerTests(PostgresFixture fixture)
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        seed.JobRequisitions.Add(new JobRequisition
+        seed.Vacancies.Add(new Vacancy
         {
             Id = id,
             TenantId = _tenantId,
@@ -124,7 +124,7 @@ public class HireTrackerTests(PostgresFixture fixture)
     }
 
     private async Task<Guid> CandidateAsync(
-        Guid requisitionId,
+        Guid vacancyId,
         CandidateStage stage,
         CandidateStatus status = CandidateStatus.Active,
         Guid? createdEmployeeId = null,
@@ -139,7 +139,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         {
             Id = id,
             TenantId = _tenantId,
-            RequisitionId = requisitionId,
+            VacancyId = vacancyId,
             FirstName = first,
             LastName = "Eze",
             Email = $"{Guid.NewGuid():N}@example.com",
@@ -213,7 +213,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open);
+        await VacancyAsync(VacancyStatus.Open);
 
         HireTrackerRowDto row = Assert.Single(await TrackAsync(provider));
 
@@ -226,16 +226,16 @@ public class HireTrackerTests(PostgresFixture fixture)
     }
 
     [SkippableFact]
-    public async Task AnUnpublishedVacancyIsStillAtRequisition()
+    public async Task AnUnpublishedVacancyIsStillAtVacancy()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Approved, published: false);
+        await VacancyAsync(VacancyStatus.Approved, published: false);
 
         HireTrackerRowDto row = Assert.Single(await TrackAsync(provider));
 
-        Assert.Equal(HiringStage.Requisition, row.Stage);
+        Assert.Equal(HiringStage.Vacancy, row.Stage);
         Assert.Equal("Approved — not advertised yet", row.Detail);
     }
 
@@ -245,7 +245,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.Interviewing);
+        Guid vacancy = await VacancyAsync(VacancyStatus.Interviewing);
         await CandidateAsync(vacancy, CandidateStage.Interview);
         await CandidateAsync(vacancy, CandidateStage.Interviewed, first: "Tunde");
 
@@ -264,7 +264,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.OfferStage);
+        Guid vacancy = await VacancyAsync(VacancyStatus.OfferStage);
         await CandidateAsync(vacancy, CandidateStage.Applicants, first: "Ada");
         await CandidateAsync(vacancy, CandidateStage.Interview, first: "Tunde");
         await CandidateAsync(vacancy, CandidateStage.Offer, first: "Ngozi");
@@ -284,7 +284,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.Filled);
+        Guid vacancy = await VacancyAsync(VacancyStatus.Filled);
         await CandidateAsync(vacancy, CandidateStage.Hired);
 
         HireTrackerRowDto row = Assert.Single(await TrackAsync(provider));
@@ -299,7 +299,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.Filled);
+        Guid vacancy = await VacancyAsync(VacancyStatus.Filled);
         Guid employeeId = await JoinerAsync(provider, OnboardingStage.PreBoarding);
         await CandidateAsync(
             vacancy, CandidateStage.Hired, createdEmployeeId: employeeId);
@@ -317,7 +317,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.Filled);
+        Guid vacancy = await VacancyAsync(VacancyStatus.Filled);
         Guid employeeId = await JoinerAsync(provider, OnboardingStage.FirstWeek);
         await CandidateAsync(
             vacancy, CandidateStage.Hired, createdEmployeeId: employeeId);
@@ -334,7 +334,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.Open);
+        Guid vacancy = await VacancyAsync(VacancyStatus.Open);
         await CandidateAsync(vacancy, CandidateStage.Offer, CandidateStatus.Rejected);
 
         Assert.Equal(HiringStage.Attract, Assert.Single(await TrackAsync(provider)).Stage);
@@ -368,7 +368,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Assert.Equal("Sales", row.DepartmentName);
         Assert.Equal(2, row.Openings);
         Assert.NotNull(row.WorkforceRequestId);
-        Assert.Null(row.RequisitionId);
+        Assert.Null(row.VacancyId);
     }
 
     // Once it becomes a vacancy the vacancy is the row. Counting both would
@@ -379,7 +379,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.Open);
+        Guid vacancy = await VacancyAsync(VacancyStatus.Open);
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
@@ -391,7 +391,7 @@ public class HireTrackerTests(PostgresFixture fixture)
                 Justification = "Growth.",
                 DepartmentId = _engineeringId,
                 CostCentreCode = "ENG-01",
-                RequisitionId = vacancy,
+                VacancyId = vacancy,
                 CreatedAt = Instant(Today),
                 UpdatedAt = Instant(Today),
             });
@@ -401,7 +401,7 @@ public class HireTrackerTests(PostgresFixture fixture)
 
         HireTrackerRowDto row = Assert.Single(await TrackAsync(provider));
 
-        Assert.Equal(vacancy, row.RequisitionId);
+        Assert.Equal(vacancy, row.VacancyId);
     }
 
     // ── stalling ────────────────────────────────────────────────────────────
@@ -412,7 +412,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, movedOn: Today.AddDays(-40));
+        await VacancyAsync(VacancyStatus.Open, movedOn: Today.AddDays(-40));
 
         HireTrackerRowDto row = Assert.Single(await TrackAsync(provider));
 
@@ -421,7 +421,7 @@ public class HireTrackerTests(PostgresFixture fixture)
     }
 
     // One candidate progressing means the vacancy is moving, even if the
-    // requisition row itself has not been touched in months.
+    // vacancy row itself has not been touched in months.
     [SkippableFact]
     public async Task MovementOnAnyCandidateCountsAsMovement()
     {
@@ -429,7 +429,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid vacancy = await VacancyAsync(
-            RequisitionStatus.Interviewing, movedOn: Today.AddDays(-40));
+            VacancyStatus.Interviewing, movedOn: Today.AddDays(-40));
 
         await CandidateAsync(vacancy, CandidateStage.Interview, movedOn: Today.AddDays(-2));
 
@@ -445,9 +445,9 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, movedOn: Today);
+        await VacancyAsync(VacancyStatus.Open, movedOn: Today);
         await VacancyAsync(
-            RequisitionStatus.Open, departmentId: _salesId, movedOn: Today.AddDays(-30));
+            VacancyStatus.Open, departmentId: _salesId, movedOn: Today.AddDays(-30));
 
         IReadOnlyList<HireTrackerRowDto> rows = await TrackAsync(provider);
 
@@ -463,9 +463,9 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid interviewing = await VacancyAsync(RequisitionStatus.Interviewing);
+        Guid interviewing = await VacancyAsync(VacancyStatus.Interviewing);
         await CandidateAsync(interviewing, CandidateStage.Interview);
-        await VacancyAsync(RequisitionStatus.Open, departmentId: _salesId);
+        await VacancyAsync(VacancyStatus.Open, departmentId: _salesId);
 
         Assert.Equal(
             HiringStage.Select,
@@ -479,9 +479,9 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open, movedOn: Today);
+        await VacancyAsync(VacancyStatus.Open, movedOn: Today);
         await VacancyAsync(
-            RequisitionStatus.Open, departmentId: _salesId, movedOn: Today.AddDays(-30));
+            VacancyStatus.Open, departmentId: _salesId, movedOn: Today.AddDays(-30));
 
         Assert.Equal(
             _salesId,
@@ -495,7 +495,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid vacancy = await VacancyAsync(RequisitionStatus.OfferStage);
+        Guid vacancy = await VacancyAsync(VacancyStatus.OfferStage);
         await CandidateAsync(vacancy, CandidateStage.Offer, first: "Ngozi");
 
         Assert.Single(await TrackAsync(provider, new HireTrackerQuery { Search = "backend" }));
@@ -509,8 +509,8 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Open);
-        await VacancyAsync(RequisitionStatus.Open, departmentId: _salesId);
+        await VacancyAsync(VacancyStatus.Open);
+        await VacancyAsync(VacancyStatus.Open, departmentId: _salesId);
 
         Assert.Equal(
             _salesId,
@@ -524,7 +524,7 @@ public class HireTrackerTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await VacancyAsync(RequisitionStatus.Cancelled);
+        await VacancyAsync(VacancyStatus.Cancelled);
 
         Assert.Empty(await TrackAsync(provider));
     }

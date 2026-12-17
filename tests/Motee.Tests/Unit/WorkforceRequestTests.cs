@@ -21,7 +21,7 @@ public class WorkforceRequestTests
         int hires = 1,
         string? costCentre = "ENG-01",
         Guid? departmentId = null,
-        Guid? requisitionId = null,
+        Guid? vacancyId = null,
         DateTimeOffset? cancelledAt = null) => new()
         {
             Id = Guid.NewGuid(),
@@ -30,7 +30,7 @@ public class WorkforceRequestTests
             NumberOfHires = hires,
             CostCentreCode = costCentre,
             DepartmentId = departmentId ?? Guid.NewGuid(),
-            RequisitionId = requisitionId,
+            VacancyId = vacancyId,
             CancelledAt = cancelledAt,
         };
 
@@ -64,7 +64,7 @@ public class WorkforceRequestTests
         Assert.Equal(
             WorkforceRequestStatus.Converted,
             WorkforceRequests.Derive(
-                Asking(requisitionId: Guid.NewGuid()), ApprovalStatus.InProgress));
+                Asking(vacancyId: Guid.NewGuid()), ApprovalStatus.InProgress));
 
     [Fact]
     public void ACancelledRequestIsCancelled() =>
@@ -106,7 +106,7 @@ public class WorkforceRequestTests
     public void AConvertedRequestIsClosed() =>
         Assert.Equal(
             WorkforceRefusal.AlreadyClosed,
-            WorkforceRequests.CanSubmit(Asking(requisitionId: Guid.NewGuid()), null));
+            WorkforceRequests.CanSubmit(Asking(vacancyId: Guid.NewGuid()), null));
 
     // ── what an approver has to be given ────────────────────────────────────
 
@@ -166,7 +166,7 @@ public class WorkforceRequestTests
         Assert.Equal(
             WorkforceRefusal.AlreadyConverted,
             WorkforceRequests.CanConvert(
-                Asking(requisitionId: Guid.NewGuid()), ApprovalStatus.Approved));
+                Asking(vacancyId: Guid.NewGuid()), ApprovalStatus.Approved));
 
     [Fact]
     public void AVacancyNeedsToKnowItsDepartment()
@@ -215,7 +215,7 @@ public class WorkforceRequestTests
         Assert.Equal(
             WorkforceRefusal.AlreadyClosed,
             WorkforceRequests.CanCancel(
-                Asking(requisitionId: Guid.NewGuid()), ApprovalStatus.Approved));
+                Asking(vacancyId: Guid.NewGuid()), ApprovalStatus.Approved));
 
     // ── what the vacancy inherits ───────────────────────────────────────────
 

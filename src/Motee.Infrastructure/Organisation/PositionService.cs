@@ -390,16 +390,16 @@ internal sealed class PositionService(
             .ToListAsync(cancellationToken);
 
         // Live vacancies recruiting into each post. Matched on the post's own
-        // id where a requisition carries one, which it does once a vacancy is
+        // id where a vacancy carries one, which it does once a vacancy is
         // raised from the establishment rather than typed free-hand.
-        Dictionary<Guid, int> recruiting = await dbContext.JobRequisitions
+        Dictionary<Guid, int> recruiting = await dbContext.Vacancies
             .AsNoTracking()
-            .Where(requisition => requisition.PositionId != null
-                && ids.Contains(requisition.PositionId.Value)
-                && (requisition.Status == RequisitionStatus.Open
-                    || requisition.Status == RequisitionStatus.Interviewing
-                    || requisition.Status == RequisitionStatus.OfferStage))
-            .GroupBy(requisition => requisition.PositionId!.Value)
+            .Where(vacancy => vacancy.PositionId != null
+                && ids.Contains(vacancy.PositionId.Value)
+                && (vacancy.Status == VacancyStatus.Open
+                    || vacancy.Status == VacancyStatus.Interviewing
+                    || vacancy.Status == VacancyStatus.OfferStage))
+            .GroupBy(vacancy => vacancy.PositionId!.Value)
             .Select(group => new { Id = group.Key, Count = group.Sum(r => r.Openings) })
             .ToDictionaryAsync(row => row.Id, row => row.Count, cancellationToken);
 

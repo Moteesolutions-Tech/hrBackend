@@ -107,6 +107,13 @@ public sealed record MedicalRequest
     public string? DietaryRequirements { get; init; }
 
     public string? AccessibilityNeeds { get; init; }
+
+    // The employee's own doctor, for occupational health to contact.
+    public string? DoctorName { get; init; }
+
+    public string? DoctorPhone { get; init; }
+
+    public string? DoctorPractice { get; init; }
 }
 
 public sealed record BankDetailsDto
@@ -152,4 +159,11 @@ public sealed record MedicalDto
     public string? DietaryRequirements { get; init; }
 
     public string? AccessibilityNeeds { get; init; }
+
+    // The employee's own doctor, for occupational health to contact.
+    public string? DoctorName { get; init; }
+
+    public string? DoctorPhone { get; init; }
+
+    public string? DoctorPractice { get; init; }
 }

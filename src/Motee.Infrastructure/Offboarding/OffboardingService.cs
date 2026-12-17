@@ -403,8 +403,23 @@ internal sealed class OffboardingService(
     public Task<OffboardingResult> ScheduleExitInterviewAsync(
         Guid id,
         DateTimeOffset scheduledAt,
+        Guid? interviewerEmployeeId = null,
         CancellationToken cancellationToken = default) =>
-        StampAsync(id, record => record.ExitInterviewScheduledAt = scheduledAt, cancellationToken);
+        StampAsync(
+            id,
+            record =>
+            {
+                record.ExitInterviewScheduledAt = scheduledAt;
+
+                // Only when one was named. A reschedule that does not mention the
+                // interviewer keeps whoever was already holding it, rather than
+                // quietly unassigning them.
+                if (interviewerEmployeeId is Guid interviewer)
+                {
+                    record.ExitInterviewerEmployeeId = interviewer;
+                }
+            },
+            cancellationToken);
 
     public Task<OffboardingResult> CompleteExitInterviewAsync(
         Guid id,
@@ -544,6 +559,16 @@ internal sealed class OffboardingService(
         return matching;
     }
 
+    // The interviewer's name, for the one line a screen shows. A separate read
+    // because they are deliberately not the leaver's own manager, so none of the
+    // employees already loaded here is them.
+    private async Task<string?> NameOfAsync(Guid employeeId, CancellationToken cancellationToken) =>
+        await dbContext.Employees
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == employeeId)
+            .Select(candidate => candidate.FirstName + " " + candidate.LastName)
+            .FirstOrDefaultAsync(cancellationToken);
+
     private async Task<OffboardingDto> ProjectAsync(
         OffboardingRecord record,
         CancellationToken cancellationToken)
@@ -602,6 +627,10 @@ internal sealed class OffboardingService(
             ReactivatedAt = record.ReactivatedAt,
             SystemAccessRevokedAt = record.SystemAccessRevokedAt,
             ExitInterviewScheduledAt = record.ExitInterviewScheduledAt,
+            ExitInterviewerEmployeeId = record.ExitInterviewerEmployeeId,
+            ExitInterviewerName = record.ExitInterviewerEmployeeId is Guid interviewer
+                ? await NameOfAsync(interviewer, cancellationToken)
+                : null,
             ExitInterviewCompletedAt = record.ExitInterviewCompletedAt,
             ExitInterviewNotes = record.ExitInterviewNotes,
             ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,

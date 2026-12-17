@@ -93,9 +93,9 @@ public sealed record CandidateDto
 {
     public required Guid Id { get; init; }
 
-    public required Guid RequisitionId { get; init; }
+    public required Guid VacancyId { get; init; }
 
-    public string? RequisitionTitle { get; init; }
+    public string? VacancyTitle { get; init; }
 
     public required string Name { get; init; }
 
@@ -197,7 +197,7 @@ public sealed record OfferDto
 
 public sealed record CandidateRequest
 {
-    public required Guid RequisitionId { get; init; }
+    public required Guid VacancyId { get; init; }
 
     public required string FirstName { get; init; }
 
@@ -232,7 +232,7 @@ public sealed record CandidateRequest
 
 public sealed record CandidateQuery : PagedQuery
 {
-    public Guid? RequisitionId { get; init; }
+    public Guid? VacancyId { get; init; }
 
     public CandidateStage? Stage { get; init; }
 
@@ -284,7 +284,7 @@ public enum CandidateOutcome
 {
     Succeeded,
     NotFound,
-    RequisitionNotFound,
+    VacancyNotFound,
 
     NameRequired,
     EmailRequired,

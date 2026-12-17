@@ -24,7 +24,7 @@ public class Interview : ITenantScoped
 
     public Guid CandidateId { get; set; }
 
-    public Guid RequisitionId { get; set; }
+    public Guid VacancyId { get; set; }
 
     // "First round", "Technical", "With the CTO". Free text, because the shape
     // of a hiring process differs by role and a fixed set would be wrong for

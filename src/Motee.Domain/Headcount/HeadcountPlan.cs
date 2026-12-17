@@ -11,13 +11,13 @@ public enum GapStatus
 }
 
 // How far recruitment has got towards closing a department's gap. Derived
-// from the requisitions and candidates behind it rather than set by hand, so
+// from the vacancies and candidates behind it rather than set by hand, so
 // a stage cannot disagree with the pipeline it describes.
 public enum RecruitmentPipelineStage
 {
     NotStarted,
     RequestRaised,
-    RequisitionApproved,
+    VacancyApproved,
     VacancyPublished,
     Interviewing,
     OfferMade,

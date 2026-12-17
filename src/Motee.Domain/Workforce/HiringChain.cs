@@ -7,7 +7,7 @@ namespace Motee.Domain.Workforce;
 public enum HiringStage
 {
     WorkforcePlanning = 1,
-    Requisition = 2,
+    Vacancy = 2,
     Attract = 3,
     Select = 4,
     PreEmployment = 5,
@@ -25,7 +25,7 @@ public sealed record ChainFacts
     public bool HasVacancy { get; init; }
 
     // The vacancy has been advertised. Approved-but-unpublished is still the
-    // requisition stage: nobody can apply to it.
+    // vacancy stage: nobody can apply to it.
     public bool VacancyPublished { get; init; }
 
     public bool VacancyApproved { get; init; }
@@ -90,7 +90,7 @@ public static class HiringChain
         }
 
         // Advertised, so people can apply — whether or not anybody has.
-        return facts.VacancyPublished ? HiringStage.Attract : HiringStage.Requisition;
+        return facts.VacancyPublished ? HiringStage.Attract : HiringStage.Vacancy;
     }
 
     public static int StepOf(HiringStage stage) => (int)stage;
@@ -111,7 +111,7 @@ public static class HiringChain
         HiringStage.Attract => facts.Applicants > 0
             ? Count(facts.Applicants, "applicant") + " to screen"
             : "Advertised — no applicants yet",
-        HiringStage.Requisition => facts.VacancyApproved
+        HiringStage.Vacancy => facts.VacancyApproved
             ? "Approved — not advertised yet"
             : "Vacancy awaiting approval",
         _ => "Headcount requested",

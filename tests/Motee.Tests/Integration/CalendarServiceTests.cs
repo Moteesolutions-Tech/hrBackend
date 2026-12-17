@@ -765,19 +765,19 @@ public class CalendarServiceTests(PostgresFixture fixture)
         IEnumerable<Guid> panel,
         InterviewStatus status = InterviewStatus.Scheduled)
     {
-        Guid requisitionId = Guid.NewGuid();
+        Guid vacancyId = Guid.NewGuid();
         Guid candidateId = Guid.NewGuid();
         Guid interviewId = Guid.NewGuid();
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
-        seed.JobRequisitions.Add(new JobRequisition
+        seed.Vacancies.Add(new Vacancy
         {
-            Id = requisitionId,
+            Id = vacancyId,
             TenantId = _tenantId,
             PositionTitle = "Backend engineer",
             DepartmentId = _departmentId,
-            Status = RequisitionStatus.Open,
+            Status = VacancyStatus.Open,
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow,
         });
@@ -786,7 +786,7 @@ public class CalendarServiceTests(PostgresFixture fixture)
         {
             Id = candidateId,
             TenantId = _tenantId,
-            RequisitionId = requisitionId,
+            VacancyId = vacancyId,
             FirstName = "Ngozi",
             LastName = "Eze",
             Email = "ngozi@example.com",
@@ -801,7 +801,7 @@ public class CalendarServiceTests(PostgresFixture fixture)
             Id = interviewId,
             TenantId = _tenantId,
             CandidateId = candidateId,
-            RequisitionId = requisitionId,
+            VacancyId = vacancyId,
             Round = "First round",
             ScheduledAt = at,
             DurationMinutes = 45,
