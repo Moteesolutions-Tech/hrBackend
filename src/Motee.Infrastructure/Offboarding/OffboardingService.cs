@@ -13,6 +13,7 @@ namespace Motee.Infrastructure.Offboarding;
 internal sealed class OffboardingService(
     MoteeDbContext dbContext,
     IRequestContext requestContext,
+    ICurrentEmployee currentEmployee,
     IRefreshTokenService refreshTokens,
     IWorkflowTrigger workflows,
     TimeProvider timeProvider) : IOffboardingService
@@ -91,6 +92,67 @@ internal sealed class OffboardingService(
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
         return record is null ? null : await ProjectAsync(record, cancellationToken);
+    }
+
+    public async Task<MyOffboardingDto?> MineAsync(CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid employeeId)
+        {
+            // No employee record, so no exit of their own. The owner is permanently here.
+            return null;
+        }
+
+        // Newest first: somebody can leave, be reinstated and leave again, and the one
+        // they care about is the current one.
+        OffboardingRecord? record = await dbContext.OffboardingRecords
+            .AsNoTracking()
+            .Where(candidate => candidate.EmployeeId == employeeId)
+            .OrderByDescending(candidate => candidate.InitiatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (record is null)
+        {
+            return null;
+        }
+
+        List<MyClearanceItemDto> clearance = await dbContext.OffboardingClearance
+            .AsNoTracking()
+            .Where(item => item.OffboardingRecordId == record.Id)
+            .OrderBy(item => item.Sequence)
+            .Select(item => new MyClearanceItemDto
+            {
+                Id = item.Id,
+                Label = item.Label,
+                Department = item.Department,
+                Sequence = item.Sequence,
+                Completed = item.Completed,
+                CompletedAt = item.CompletedAt,
+            })
+            .ToListAsync(cancellationToken);
+
+        string? interviewer = record.ExitInterviewerEmployeeId is Guid interviewerId
+            ? await dbContext.Employees
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == interviewerId)
+                .Select(candidate => candidate.FirstName + " " + candidate.LastName)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
+        return new MyOffboardingDto
+        {
+            Id = record.Id,
+            Status = record.Status,
+            ExitReason = record.ExitReason,
+            LastWorkingDate = record.LastWorkingDate,
+            Clearance = clearance,
+            ExitInterviewScheduledAt = record.ExitInterviewScheduledAt,
+            ExitInterviewerName = interviewer,
+            ExitInterviewCompletedAt = record.ExitInterviewCompletedAt,
+            ExitDocumentsGeneratedAt = record.ExitDocumentsGeneratedAt,
+            SystemAccessRevokedAt = record.SystemAccessRevokedAt,
+            InitiatedAt = record.InitiatedAt,
+            CompletedAt = record.CompletedAt,
+        };
     }
 
     public async Task<OffboardingStatsDto> StatsAsync(CancellationToken cancellationToken = default)

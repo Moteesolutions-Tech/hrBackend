@@ -877,6 +877,44 @@ internal sealed class ApprovalService(
         return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
     }
 
+    public async Task<ApprovalResult> RedescribeAsync(
+        Guid id,
+        string? title,
+        string? summary,
+        CancellationToken cancellationToken = default)
+    {
+        ApprovalInstance? instance = await dbContext.ApprovalInstances
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (instance is null)
+        {
+            return ApprovalResult.Failed(ApprovalOutcome.NotFound);
+        }
+
+        // A settled chain's record of what it decided is not editable. Draft and
+        // InProgress are the two states where nothing has been concluded. The caller
+        // checks the individual steps as well — this is the coarser guard, so the rule
+        // holds whatever else ever calls it.
+        if (instance.Status is not (ApprovalStatus.Draft or ApprovalStatus.InProgress))
+        {
+            return ApprovalResult.Failed(ApprovalOutcome.NotAllowed);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        instance.Title = Trimmed(title);
+        instance.Summary = Trimmed(summary);
+        instance.UpdatedAt = now;
+
+        // On the timeline, so a reader can see the request changed under the chain rather
+        // than wondering why the summary does not match what they remember.
+        Record(instance, ApprovalEventTypes.Amended, null, "The request was amended.", now);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
+    }
+
     public async Task<ApprovalResult> CancelAsync(
         Guid id,
         string? reason = null,

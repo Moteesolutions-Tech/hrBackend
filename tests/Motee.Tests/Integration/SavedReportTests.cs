@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
 using Motee.Application.Reports;
@@ -69,6 +70,104 @@ public class SavedReportTests(PostgresFixture fixture)
             Filters = filters,
             IsShared = shared,
         };
+
+    // ── the Studio's own setup ──────────────────────────────────────────────
+    //
+    // Everything the report screen can configure beyond columns and one exact filter:
+    // grouping, aggregates, renamed columns, calculated fields, sort, output type. The
+    // backend holds it opaquely — it is the Studio's shape, and a release here every
+    // time the screen gains a control is the cost of parsing it.
+
+    [SkippableFact]
+    public async Task TheStudiosFullSetupSurvivesASave()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        JsonElement definition = Parse(
+            """
+            {
+              "match": "all",
+              "filters": [{ "field": "startDate", "op": "gte", "value": "2026-01-01" }],
+              "labels": { "department": "Team" },
+              "calculated": [],
+              "groupBy": "department",
+              "aggregates": { "fullName": "count" },
+              "sort": { "key": "department", "dir": "asc" },
+              "output": "chart",
+              "chartMeasure": "fullName"
+            }
+            """);
+
+        SavedReportResult saved = await Reports(provider)
+            .SaveAsync(null, Definition() with { Definition = definition });
+
+        Assert.True(saved.Succeeded, $"{saved.Outcome} / {saved.Refusal}");
+
+        // Read back through the list, which is the path another computer takes.
+        SavedReportDto listed = Assert.Single(await Reports(provider).SavedAsync());
+
+        JsonElement read = listed.Definition!.Value;
+
+        Assert.Equal("chart", read.GetProperty("output").GetString());
+        Assert.Equal("department", read.GetProperty("groupBy").GetString());
+        Assert.Equal("count", read.GetProperty("aggregates").GetProperty("fullName").GetString());
+        Assert.Equal("Team", read.GetProperty("labels").GetProperty("department").GetString());
+        Assert.Equal("gte", read.GetProperty("filters")[0].GetProperty("op").GetString());
+    }
+
+    // Columns and filters keep working on their own, so Build Custom Report — which
+    // sends neither — is not broken by the new field.
+    [SkippableFact]
+    public async Task AReportWithNoStudioSetupIsStillSaved()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        SavedReportResult saved = await Reports(provider).SaveAsync(null, Definition());
+
+        Assert.True(saved.Succeeded, $"{saved.Outcome} / {saved.Refusal}");
+        Assert.Null(saved.Report!.Definition);
+    }
+
+    // Editing replaces it, and clearing it clears it — a definition that could only
+    // ever be added would leave a chart on a report somebody switched back to a table.
+    [SkippableFact]
+    public async Task TheSetupIsReplacedAndCleared()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await Reports(provider).SaveAsync(
+            null,
+            Definition() with { Definition = Parse("""{ "output": "chart" }""") })).Report!.Id;
+
+        SavedReportDto table = (await Reports(provider).SaveAsync(
+            id,
+            Definition() with { Definition = Parse("""{ "output": "table" }""") })).Report!;
+
+        Assert.Equal("table", table.Definition!.Value.GetProperty("output").GetString());
+
+        SavedReportDto cleared = (await Reports(provider).SaveAsync(id, Definition())).Report!;
+
+        Assert.Null(cleared.Definition);
+    }
+
+    // A cap, because this field is opaque and therefore the one place somebody could
+    // park a megabyte of anything on the company's row.
+    [SkippableFact]
+    public async Task AnOversizedSetupIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        string padding = new('x', SavedReports.LongestDefinition);
+
+        SavedReportResult saved = await Reports(provider).SaveAsync(
+            null,
+            Definition() with { Definition = Parse($$"""{ "note": "{{padding}}" }""") });
+
+        Assert.Equal(SavedReportRefusal.DefinitionTooLarge, saved.Refusal);
+    }
+
+    private static JsonElement Parse(string json) =>
+        JsonDocument.Parse(json).RootElement.Clone();
 
     // ── saving ──────────────────────────────────────────────────────────────
 

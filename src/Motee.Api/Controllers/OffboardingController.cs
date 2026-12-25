@@ -24,6 +24,18 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         CancellationToken cancellationToken) =>
         Ok(await offboarding.ListAsync(query, cancellationToken));
 
+    // The caller's own exit. No permission attribute: this is theirs, and requiring the
+    // offboarding module would mean giving a departing analyst the register of everybody
+    // else who is leaving. A narrower body than GET {id} — see MyOffboardingDto.
+    //
+    // 200 with a null body when they are not leaving: "are you on your way out" has an
+    // answer, and it is usually no.
+    [HttpGet("mine")]
+    [RequiresEmployee]
+    [ProducesResponseType<MyOffboardingDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Mine(CancellationToken cancellationToken) =>
+        Ok(await offboarding.MineAsync(cancellationToken));
+
     [HttpGet("stats")]
     [ProducesResponseType<OffboardingStatsDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]

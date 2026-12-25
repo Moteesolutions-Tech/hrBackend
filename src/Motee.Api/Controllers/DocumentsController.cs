@@ -322,6 +322,14 @@ public class DocumentsController(IDocumentService documents) : ApiControllerBase
     public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken) =>
         Respond(await documents.RestoreAsync(id, cancellationToken), "Document restored.");
 
+    // Gone for good, and only out of the bin — trash it first. The employee equivalent
+    // is DELETE mine/{id}; this is the same two-step for the company's library.
+    [HttpDelete("{id:guid}")]
+    [ProducesResponseType<DocumentDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken) =>
+        Respond(await documents.DeleteAsync(id, cancellationToken), "Document deleted.");
+
     // ── sharing and acknowledgement reporting ───────────────────────────────
 
     [HttpPost("{id:guid}/shares")]

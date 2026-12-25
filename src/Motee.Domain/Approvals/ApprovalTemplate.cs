@@ -319,4 +319,10 @@ public static class ApprovalEventTypes
     // and reading it out of two tables interleaved by timestamp is how it gets told
     // wrongly.
     public const string Commented = "commented";
+
+    // The subject was changed under a chain nobody had decided yet — a leave request's
+    // dates corrected before an approver looked at it. Its own type rather than a
+    // comment, because a reader who sees a summary that is not what they remember needs
+    // to find out why from the timeline, and "commented" does not say it.
+    public const string Amended = "amended";
 }

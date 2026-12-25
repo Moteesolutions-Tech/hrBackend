@@ -272,6 +272,22 @@ internal sealed class RefreshTokenService(
                 cancellationToken);
     }
 
+    public async Task RevokeForTenantAsync(
+        Guid userId,
+        Guid tenantId,
+        CancellationToken cancellationToken = default)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        await dbContext.RefreshTokens
+            .Where(token => token.UserId == userId
+                && token.TenantId == tenantId
+                && token.RevokedAt == null)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(token => token.RevokedAt, now),
+                cancellationToken);
+    }
+
     // The company's session timeout, from the user's tenant.
     //
     // Read by user id rather than from the current tenant: a token is issued

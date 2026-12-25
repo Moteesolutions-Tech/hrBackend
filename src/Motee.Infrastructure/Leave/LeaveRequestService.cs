@@ -178,6 +178,100 @@ internal sealed class LeaveRequestService(
             (await GetAsync(booking.Id, Viewer.Everything, cancellationToken))!);
     }
 
+    public async Task<LeaveRequestResult> AmendAsync(
+        Guid id,
+        LeaveRequestAmendment request,
+        CancellationToken cancellationToken = default)
+    {
+        LeaveRequest? booking = await dbContext.LeaveRequests
+            .FirstOrDefaultAsync(existing => existing.Id == id, cancellationToken);
+
+        if (booking is null)
+        {
+            return LeaveRequestResult.Failed(LeaveRequestOutcome.NotFound);
+        }
+
+        // Only while it is still waiting. Approved leave changes by being cancelled and
+        // rebooked, which leaves a trace that it changed.
+        if (booking.Status != LeaveRequestStatus.Pending)
+        {
+            return LeaveRequestResult.Failed(LeaveRequestOutcome.NotAmendable);
+        }
+
+        // The rule that matters. An approver decided on the dates they were shown, and a
+        // chain where step one has signed off cannot have its subject rewritten — their
+        // approval would then attest to something they never saw.
+        //
+        // Read off the steps rather than the instance's status: a three-step chain with
+        // one approval is still Pending overall, and that is exactly the case to refuse.
+        if (booking.ApprovalInstanceId is Guid instance
+            && await dbContext.ApprovalStepInstances.AnyAsync(
+                step => step.InstanceId == instance && step.DecidedAt != null,
+                cancellationToken))
+        {
+            return LeaveRequestResult.Failed(LeaveRequestOutcome.AlreadyDecided);
+        }
+
+        Validation check = await ValidateAsync(
+            new LeaveQuoteRequest
+            {
+                EmployeeId = booking.EmployeeId,
+                LeaveTypeId = request.LeaveTypeId,
+                StartDate = request.StartDate,
+                EndDate = request.EndDate,
+                IsHalfDay = request.IsHalfDay,
+
+                // Itself. See LeaveQuoteRequest.ExcludeRequestId: a Pending request holds
+                // its own days and occupies its own dates.
+                ExcludeRequestId = id,
+            },
+            cancellationToken);
+
+        if (check.Problems.Count > 0)
+        {
+            return LeaveRequestResult.Failed(check.Problems[0], check.Message);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        booking.LeaveTypeId = request.LeaveTypeId;
+        booking.StartDate = request.StartDate;
+        booking.EndDate = request.EndDate;
+        booking.IsHalfDay = request.IsHalfDay;
+        booking.HalfDayPeriod = request.IsHalfDay ? Trimmed(request.HalfDayPeriod) : null;
+
+        // Re-snapshotted, like a submission: the cost is worked out once against the
+        // policy and the calendar as they are now, not recomputed on every read.
+        booking.TotalDays = check.TotalDays;
+        booking.LeaveYearStart = check.Year.Start;
+
+        booking.Reason = Trimmed(request.Reason);
+        booking.Notes = Trimmed(request.Notes);
+        booking.ReliefEmployeeId = request.ReliefEmployeeId;
+        booking.ContactPhone = Trimmed(request.ContactPhone);
+        booking.ContactAddress = Trimmed(request.ContactAddress);
+        booking.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        // The chain is told what it is now deciding. Nobody has ruled on it — the check
+        // above guarantees that — so no approval is being rewritten, and the alternative
+        // is a queue describing dates the request no longer has.
+        if (booking.ApprovalInstanceId is Guid chain)
+        {
+            await approvals.RedescribeAsync(
+                chain,
+                await LeaveTypeNameAsync(request.LeaveTypeId, cancellationToken),
+                Describe(booking),
+                cancellationToken);
+        }
+
+        await notices.OnRequestedAsync(booking, cancellationToken);
+
+        return LeaveRequestResult.Ok(
+            (await GetAsync(id, Viewer.Everything, cancellationToken))!);
+    }
+
     public async Task<LeaveRequestResult> CancelAsync(
         Guid id,
         string? reason = null,
@@ -379,8 +473,12 @@ internal sealed class LeaveRequestService(
                 + $"({blackout.StartDate:d MMM} to {blackout.EndDate:d MMM}).";
         }
 
+        // The request being amended is left out: it is Pending, so it occupies its own
+        // dates and would read as an overlap with itself. Everybody else's bookings, and
+        // this person's other ones, still block it.
         bool overlaps = await dbContext.LeaveRequests.AnyAsync(
             existing => existing.EmployeeId == request.EmployeeId
+                && existing.Id != request.ExcludeRequestId
                 && existing.StartDate <= request.EndDate
                 && existing.EndDate >= request.StartDate
                 && (existing.Status == LeaveRequestStatus.Pending
@@ -397,6 +495,29 @@ internal sealed class LeaveRequestService(
             request.EmployeeId, request.LeaveTypeId, request.StartDate, cancellationToken);
 
         decimal available = balance?.Available ?? 0m;
+
+        // Give back what the request being amended is already holding, or the edit is
+        // measured against a balance its own days have come out of: six days booked out
+        // of ten, amended to eight, would read as asking for fourteen.
+        //
+        // Only when it is the same leave type and the same leave year — the days are
+        // reserved against that pair, and returning them to a different pot would invent
+        // entitlement. A request that reserves nothing (rejected, cancelled) gives
+        // nothing back.
+        if (request.ExcludeRequestId is Guid amending)
+        {
+            decimal held = await dbContext.LeaveRequests
+                .AsNoTracking()
+                .Where(existing => existing.Id == amending
+                    && existing.LeaveTypeId == request.LeaveTypeId
+                    && existing.LeaveYearStart == year.Start
+                    && (existing.Status == LeaveRequestStatus.Pending
+                        || existing.Status == LeaveRequestStatus.Approved))
+                .Select(existing => (decimal?)existing.TotalDays)
+                .FirstOrDefaultAsync(cancellationToken) ?? 0m;
+
+            available += held;
+        }
 
         // Unpaid leave has no entitlement to run down, so a balance check would refuse
         // every request. The limit there is what a manager will agree to, which is what

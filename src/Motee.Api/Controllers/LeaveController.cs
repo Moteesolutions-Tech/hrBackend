@@ -81,6 +81,17 @@ public class LeaveController(
         CancellationToken cancellationToken) =>
         Respond(await requests.SubmitAsync(request, cancellationToken), created: true);
 
+    // Changing a request nobody has decided yet. Refused once anybody in the chain has
+    // ruled on it — see ILeaveRequestService.AmendAsync.
+    [HttpPut("{id:guid}")]
+    [ProducesResponseType<LeaveRequestDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> Amend(
+        Guid id,
+        LeaveRequestAmendment request,
+        CancellationToken cancellationToken) =>
+        Respond(await requests.AmendAsync(id, request, cancellationToken));
+
     // Behind Edit rather than Delete: withdrawing leave is not deleting the record of it,
     // and the request stays visible as cancelled.
     [HttpPost("{id:guid}/cancel")]
@@ -111,7 +122,10 @@ public class LeaveController(
 
         // Everything else is the caller asking for something the rules do not allow, not
         // a server problem — so they are all 4xx and the message carries the detail.
-        LeaveRequestOutcome.Overlaps or LeaveRequestOutcome.NotCancellable =>
+        LeaveRequestOutcome.Overlaps
+            or LeaveRequestOutcome.NotCancellable
+            or LeaveRequestOutcome.NotAmendable
+            or LeaveRequestOutcome.AlreadyDecided =>
             MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InvalidRequest,
     };
@@ -129,6 +143,11 @@ public class LeaveController(
         LeaveRequestOutcome.InsufficientBalance => "There are not enough days left.",
         LeaveRequestOutcome.Overlaps => "There is already leave booked over those dates.",
         LeaveRequestOutcome.NotCancellable => "That request can no longer be cancelled.",
+        LeaveRequestOutcome.NotAmendable =>
+            "That request can no longer be changed. Cancel it and book again.",
+        LeaveRequestOutcome.AlreadyDecided =>
+            "Somebody has already responded to this request, so it cannot be changed. "
+            + "Cancel it and book again.",
         _ => "Could not save the leave request.",
     };
 }

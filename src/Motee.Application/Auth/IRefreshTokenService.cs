@@ -19,6 +19,14 @@ public interface IRefreshTokenService
         CancellationToken cancellationToken = default);
 
     Task RevokeAllAsync(Guid userId, CancellationToken cancellationToken = default);
+
+    // Only the sessions held at one company. For an administrator barring somebody here:
+    // the same address may be working normally at its other employer, and signing it out
+    // of that one too would make a local decision a platform-wide one.
+    Task RevokeForTenantAsync(
+        Guid userId,
+        Guid tenantId,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record IssuedRefreshToken

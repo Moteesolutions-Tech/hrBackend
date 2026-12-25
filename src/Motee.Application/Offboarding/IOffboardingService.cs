@@ -11,6 +11,14 @@ public interface IOffboardingService
 
     Task<OffboardingDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // The caller's own exit, if they are leaving. Null when they are not, and null for
+    // an account with no employee record — the owner is permanently in that case.
+    //
+    // A narrower shape than GetAsync on purpose: see MyOffboardingDto. Every other route
+    // here is behind the HR permission, which is correct for HR's register and wrong for
+    // the one person the record is about.
+    Task<MyOffboardingDto?> MineAsync(CancellationToken cancellationToken = default);
+
     Task<OffboardingStatsDto> StatsAsync(CancellationToken cancellationToken = default);
 
     Task<OffboardingResult> InitiateAsync(
@@ -243,6 +251,64 @@ public sealed record OffboardingDto
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
+}
+
+// A leaver's own copy of their exit.
+//
+// Deliberately not OffboardingDto. The HR record carries the exit interview notes, the
+// internal note behind the decision and whether they said they would recommend the
+// company — all of it written about them and none of it theirs to read. Handing the
+// interview back to its subject is how an exit interview stops being worth running.
+//
+// What is here is what a leaver has to act on: what they must return, when the interview
+// is, and whether their documents are ready. A field added to the HR record does not
+// arrive here by accident, which is the point of the second type.
+public sealed record MyOffboardingDto
+{
+    public required Guid Id { get; init; }
+
+    public required OffboardingStatus Status { get; init; }
+
+    public required ExitReason ExitReason { get; init; }
+
+    public required DateOnly LastWorkingDate { get; init; }
+
+    // What they have to hand back. Theirs to see: a clearance list somebody cannot read
+    // is a list they cannot clear.
+    public required IReadOnlyList<MyClearanceItemDto> Clearance { get; init; }
+
+    public DateTimeOffset? ExitInterviewScheduledAt { get; init; }
+
+    // Who they are meeting. The name, so they know who to expect.
+    public string? ExitInterviewerName { get; init; }
+
+    // That it happened, never what was said.
+    public DateTimeOffset? ExitInterviewCompletedAt { get; init; }
+
+    public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
+
+    public DateTimeOffset? SystemAccessRevokedAt { get; init; }
+
+    public required DateTimeOffset InitiatedAt { get; init; }
+
+    public DateTimeOffset? CompletedAt { get; init; }
+}
+
+// One line of the leaver's own checklist. No CompletedByUserId and no notes: who in IT
+// ticked the laptop off, and what they wrote about it, is the company's record.
+public sealed record MyClearanceItemDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Label { get; init; }
+
+    public required string Department { get; init; }
+
+    public required int Sequence { get; init; }
+
+    public required bool Completed { get; init; }
+
+    public DateTimeOffset? CompletedAt { get; init; }
 }
 
 public sealed record ClearanceItemDto

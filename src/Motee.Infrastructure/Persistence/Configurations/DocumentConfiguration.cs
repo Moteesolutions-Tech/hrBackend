@@ -106,6 +106,8 @@ internal sealed class HrDocumentConfiguration : IEntityTypeConfiguration<HrDocum
             .HasDatabaseName("ix_hr_documents_uploader");
         builder.Property(document => document.Description).HasMaxLength(2000);
 
+        builder.Property(document => document.Issuer).HasMaxLength(200);
+
         builder.Property(document => document.Category)
             .HasConversion<string>()
             .HasMaxLength(20)

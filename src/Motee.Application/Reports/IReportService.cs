@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Motee.Application.Common;
 using Motee.Domain.Reports;
 
@@ -76,6 +77,12 @@ public sealed record SavedReportRequest
 
     public IReadOnlyDictionary<string, string?>? Filters { get; init; }
 
+    // The report screen's own setup — grouping, aggregates, renamed columns, calculated
+    // fields, the other filter operators, sort, output type. Stored as sent and never
+    // read here; see SavedReport.Definition. Null from the plainer Build Custom Report
+    // path, which sends columns and filters only.
+    public JsonElement? Definition { get; init; }
+
     public bool IsShared { get; init; } = true;
 }
 
@@ -96,6 +103,10 @@ public sealed record SavedReportDto
     public required IReadOnlyList<string> Columns { get; init; }
 
     public required IReadOnlyDictionary<string, string?> Filters { get; init; }
+
+    // Returned as the object that went in, not as an escaped string, so the Studio
+    // reads it back without a second parse. Null on a report saved without one.
+    public JsonElement? Definition { get; init; }
 
     public required bool IsShared { get; init; }
 

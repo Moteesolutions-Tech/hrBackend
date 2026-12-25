@@ -51,6 +51,25 @@ public class MyProfileController(IChangeRequestService requests) : ApiController
                 result.Reason ?? ChangeRequestResponses.MessageFor(result.Outcome));
     }
 
+    // Asking for one of the profile's lists to change: a qualification added, a degree
+    // grade corrected, a language removed. Its own route rather than the one above
+    // because the subject is a row, not a field — see RaiseRecordChangeRequest.
+    [HttpPost("records")]
+    [RequiresEmployee]
+    [ProducesResponseType<ChangeRequestDto>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> RaiseRecord(
+        RaiseRecordChangeRequest request,
+        CancellationToken cancellationToken)
+    {
+        ChangeRequestResult result = await requests.RaiseRecordAsync(request, cancellationToken);
+
+        return result.Succeeded
+            ? CreatedEnvelope(result.Request!, "Change requested.")
+            : Failure<ChangeRequestDto>(
+                ChangeRequestResponses.StatusFor(result.Outcome),
+                result.Reason ?? ChangeRequestResponses.MessageFor(result.Outcome));
+    }
+
     // Taken back before anybody decided. Theirs to withdraw, and the service checks
     // they raised it — a withdrawal is not a rejection, and the log should not read as
     // though HR refused something nobody ever ruled on.

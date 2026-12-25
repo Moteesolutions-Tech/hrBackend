@@ -25,9 +25,38 @@ public class EmployeeChangeRequest : ITenantScoped
 
     // A key from ProfileFields.Catalogue. Stored as the key rather than a label, so a
     // change to the wording does not orphan the history.
-    public required string Field { get; set; }
+    //
+    // Null on a record request, where the subject is a whole row rather than one field —
+    // see RecordKind below. Exactly one of the two is set, which ChangeRequests.IsCoherent
+    // states and the service enforces.
+    public string? Field { get; set; }
 
     public string? RequestedValue { get; set; }
+
+    // ── a request about a whole row, rather than one field ──────────────────
+    //
+    // A qualification, a language, a career aspiration, a skill. These are lists on
+    // somebody's profile, not fields on it, so "change my degree grade" cannot be said as
+    // a field key and a value — there is no key for "the grade of the third one down".
+    //
+    // Null together on a field request. Kept in this table rather than a second one
+    // because they are the same thing to everybody who handles them: one queue HR works
+    // through, one history an employee reads, one set of decision columns below.
+
+    public ProfileRecordKind? RecordKind { get; set; }
+
+    public ProfileRecordAction? RecordAction { get; set; }
+
+    // Which row, for a change or a removal. Null on an addition, where it does not exist
+    // yet. Checked at approval rather than trusted: the row may have gone in the meantime.
+    public Guid? RecordId { get; set; }
+
+    // The proposed row, as JSON. Null on a removal, which proposes nothing.
+    //
+    // Opaque here and parsed at approval, into a shape per kind that carries only the
+    // fields an employee may set — never Id, TenantId or EmployeeId. A payload that could
+    // name its own employee id would be a way to write onto somebody else's profile.
+    public string? RecordPayload { get; set; }
 
     // What the field held when the request was raised.
     //
@@ -62,6 +91,27 @@ public class EmployeeChangeRequest : ITenantScoped
     public string? DecisionNote { get; set; }
 }
 
+// Which list on the profile a record request is about.
+//
+// Only the lists that are the employee's own claims about themselves. Background checks
+// are deliberately absent: those are the company's evidence about somebody, and letting
+// the subject request a change to their own right-to-work result is the one thing the
+// record exists to prevent.
+public enum ProfileRecordKind
+{
+    Qualification,
+    Language,
+    CareerAspiration,
+    Skill,
+}
+
+public enum ProfileRecordAction
+{
+    Add,
+    Change,
+    Remove,
+}
+
 public enum ChangeRequestStatus
 {
     Pending,
@@ -84,4 +134,25 @@ public static class ChangeRequests
     // the audit trail, which would record two different people deciding the same thing.
     public static bool IsOpen(ChangeRequestStatus status) =>
         status == ChangeRequestStatus.Pending;
+
+    public const int LongestPayload = 8 * 1024;
+
+    // A request is about one field or about one row, never both and never neither.
+    //
+    // Stated here so a reader of the type can see the rule the two halves above are
+    // subject to. The service refuses an incoherent request; this is what it refuses by.
+    public static bool IsCoherent(EmployeeChangeRequest request) =>
+        (request.Field is not null) ^ (request.RecordKind is not null)
+        && (request.RecordKind is null || request.RecordAction is not null)
+
+        // A change or a removal names a row; an addition does not have one yet.
+        && (request.RecordAction is not ProfileRecordAction.Add || request.RecordId is null)
+        && (request.RecordAction is ProfileRecordAction.Add || request.RecordKind is null
+            || request.RecordId is not null)
+
+        // A removal proposes nothing; the other two propose a row.
+        && (request.RecordAction is not ProfileRecordAction.Remove
+            || request.RecordPayload is null)
+        && (request.RecordAction is ProfileRecordAction.Remove || request.RecordKind is null
+            || request.RecordPayload is not null);
 }

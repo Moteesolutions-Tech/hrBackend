@@ -186,6 +186,8 @@ public class ReportsController(IReportService reports) : ApiControllerBase
             SavedReportRefusal.UnknownColumn =>
                 $"This report cannot be filtered by '{result.Offending}'.",
             SavedReportRefusal.NotYours => "That is somebody else's draft.",
+            SavedReportRefusal.DefinitionTooLarge =>
+                "This report's setup is too large to save.",
             _ => "Could not save the report.",
         },
         _ => "Could not save the report.",

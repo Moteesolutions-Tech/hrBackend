@@ -16,7 +16,25 @@ internal sealed class EmployeeChangeRequestConfiguration
         builder.HasKey(request => request.Id);
 
         // The catalogue key, not a label. Short because it is an identifier.
-        builder.Property(request => request.Field).HasMaxLength(60).IsRequired();
+        //
+        // No longer required: a record request names a list and a row instead. Exactly
+        // one of the two is set — see ChangeRequests.IsCoherent.
+        builder.Property(request => request.Field).HasMaxLength(60);
+
+        builder.Property(request => request.RecordKind)
+            .HasConversion<string>()
+            .HasMaxLength(30);
+
+        builder.Property(request => request.RecordAction)
+            .HasConversion<string>()
+            .HasMaxLength(20);
+
+        // The proposed row, held as raw jsonb text. A string property, so EF detects a
+        // change to it without a value comparer; jsonb only so the database can read into
+        // it if anybody ever needs to.
+        builder.Property(request => request.RecordPayload)
+            .HasColumnName("record_payload")
+            .HasColumnType("jsonb");
 
         // Wide enough for the longest field in the catalogue, which is the address.
         builder.Property(request => request.RequestedValue).HasMaxLength(400);
