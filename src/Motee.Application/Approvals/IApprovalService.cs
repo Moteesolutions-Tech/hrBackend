@@ -158,6 +158,22 @@ public interface IApprovalService
     // who is looking at it.
     Task<ApprovalResult> ReresolveAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // Update what a chain says it is deciding, after its subject was amended.
+    //
+    // Title and summary are snapshots of the request as the approvers were asked about
+    // it, which is why nothing else rewrites them. The one caller is an amendment, and
+    // it has already established that no step has been decided — so this cannot alter
+    // what anybody approved, and without it the queue would describe dates the request
+    // no longer has.
+    //
+    // Refused on a chain that has settled: a decided approval's record of what it decided
+    // is not editable.
+    Task<ApprovalResult> RedescribeAsync(
+        Guid id,
+        string? title,
+        string? summary,
+        CancellationToken cancellationToken = default);
+
     Task<ApprovalResult> CancelAsync(
         Guid id,
         string? reason = null,

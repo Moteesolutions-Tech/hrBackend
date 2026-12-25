@@ -18,6 +18,8 @@ internal sealed class TenantMembershipConfiguration : IEntityTypeConfiguration<T
             .HasConversion<string>()
             .HasMaxLength(20);
 
+        builder.Property(membership => membership.StatusReason).HasMaxLength(500);
+
         // One membership per person per company. Onboarding the same address twice at the
         // same company is the mistake this stops; at a second company is what it allows.
         builder.HasIndex(membership => new { membership.UserId, membership.TenantId })

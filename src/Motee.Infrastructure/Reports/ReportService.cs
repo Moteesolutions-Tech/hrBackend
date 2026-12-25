@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Exports;
@@ -379,6 +380,17 @@ internal sealed class ReportService(
             return SavedReportResult.Refused(SavedReportRefusal.DuplicateName, name);
         }
 
+        // Compacted rather than stored as sent: the Studio's whitespace is not the
+        // company's data, and the cap below should measure the report, not its indenting.
+        string? definition = request.Definition is JsonElement sent
+            ? JsonSerializer.Serialize(sent, DefinitionJson)
+            : null;
+
+        if (definition is not null && definition.Length > SavedReports.LongestDefinition)
+        {
+            return SavedReportResult.Refused(SavedReportRefusal.DefinitionTooLarge);
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
         SavedReport row;
 
@@ -426,6 +438,7 @@ internal sealed class ReportService(
         row.Filters = request.Filters is null
             ? []
             : new Dictionary<string, string?>(request.Filters);
+        row.Definition = definition;
         row.IsShared = request.IsShared;
         row.UpdatedAt = now;
 
@@ -462,6 +475,29 @@ internal sealed class ReportService(
         return SavedReportResult.Ok(Describe(row, ReportCatalogue.Find(row.Dataset), me));
     }
 
+    private static readonly JsonSerializerOptions DefinitionJson = new(JsonSerializerDefaults.Web);
+
+    // Back out as the object that went in, so the Studio does not parse a string. A row
+    // whose jsonb somebody hand-edited into something unparseable reads as no definition
+    // rather than throwing: a broken display setting should not make the report
+    // unopenable, and the columns and filters beside it are still good.
+    private static JsonElement? ReadDefinition(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonDocument.Parse(stored).RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static SavedReportDto Describe(
         SavedReport row,
         ReportDataset? dataset,
@@ -474,6 +510,7 @@ internal sealed class ReportService(
             DatasetLabel = dataset?.Label,
             Columns = [.. row.Columns],
             Filters = new Dictionary<string, string?>(row.Filters),
+            Definition = ReadDefinition(row.Definition),
             IsShared = row.IsShared,
             IsMine = viewerUserId is Guid me && row.CreatedByUserId == me,
             CreatedAt = row.CreatedAt,

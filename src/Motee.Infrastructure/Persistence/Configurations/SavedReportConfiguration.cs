@@ -56,6 +56,14 @@ internal sealed class SavedReportConfiguration : IEntityTypeConfiguration<SavedR
                     value => JsonSerializer.Deserialize<Dictionary<string, string?>>(
                         JsonSerializer.Serialize(value, Json), Json)!));
 
+        // The Studio's own setup, held as raw jsonb text. No value converter and no
+        // comparer: the property is a string, so EF already detects a change to it, and
+        // the column is jsonb only so the database can read into it if anybody ever
+        // needs to — nothing in this codebase does.
+        builder.Property(report => report.Definition)
+            .HasColumnName("definition")
+            .HasColumnType("jsonb");
+
         // One name per tenant: two reports called "Headcount" is a picker nobody can
         // use, and the figures behind them differ.
         builder.HasIndex(report => new { report.TenantId, report.Name }).IsUnique();

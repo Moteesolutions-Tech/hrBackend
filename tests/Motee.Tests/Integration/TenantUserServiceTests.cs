@@ -95,6 +95,212 @@ public class TenantUserServiceTests(PostgresFixture fixture)
     private static ITenantUserService Service(ServiceProvider provider) =>
         provider.CreateScope().ServiceProvider.GetRequiredService<ITenantUserService>();
 
+    // ── locking, restricting and revoking ───────────────────────────────────
+    //
+    // Three states an admin can put somebody in, all per company: the same address can
+    // be revoked here and working normally at its other employer. Each carries a reason
+    // and who set it, because "why can Ben not sign in" is the question that follows.
+
+    [SkippableFact]
+    public async Task AnAccountIsLockedAndReleased()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+        Guid benId = Guid.NewGuid();
+
+        await AddUserAsync(adminId, "Ada", "ada@acme.com", isOwner: true);
+        await AddUserAsync(benId, "Ben", "ben@acme.com");
+
+        ActAs(provider, adminId);
+
+        TenantUserResult locked = await Service(provider).SetStateAsync(
+            benId,
+            new AccountStateRequest
+            {
+                State = ManagedAccountState.Locked,
+                Reason = "Investigating a data export",
+            });
+
+        Assert.True(locked.Succeeded, locked.Outcome.ToString());
+        Assert.Equal(UserAccountState.Locked, locked.User!.State);
+        Assert.Equal("Investigating a data export", locked.User.StateReason);
+        Assert.Equal(adminId, locked.User.StateChangedByUserId);
+        Assert.NotNull(locked.User.StateChangedAt);
+
+        // Locked cannot sign in here.
+        Assert.False(await CanSignInAsync(benId));
+
+        TenantUserResult released = await Service(provider).SetStateAsync(
+            benId,
+            new AccountStateRequest { State = ManagedAccountState.Active });
+
+        Assert.Equal(UserAccountState.Active, released.User!.State);
+        Assert.Null(released.User.StateReason);
+        Assert.True(await CanSignInAsync(benId));
+    }
+
+    // Restricted is the one that still signs in. They keep their own profile and lose
+    // every permission — which is the difference from locked, where they get nothing.
+    [SkippableFact]
+    public async Task ARestrictedAccountSignsInAndHoldsNoPermissions()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+        Guid benId = Guid.NewGuid();
+
+        await AddUserAsync(adminId, "Ada", "ada@acme.com", isOwner: true);
+        await AddUserAsync(benId, "Ben", "ben@acme.com");
+
+        ActAs(provider, adminId);
+
+        TenantUserResult restricted = await Service(provider).SetStateAsync(
+            benId,
+            new AccountStateRequest
+            {
+                State = ManagedAccountState.Restricted,
+                Reason = "Performance review in progress",
+            });
+
+        Assert.Equal(UserAccountState.Restricted, restricted.User!.State);
+
+        // The point of the state: they can still get in.
+        Assert.True(await CanSignInAsync(benId));
+
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(
+            MembershipStatus.Restricted,
+            (await context.TenantMemberships
+                .IgnoreQueryFilters()
+                .FirstAsync(membership => membership.UserId == benId)).Status);
+    }
+
+    // Revoking is the hard one: no access to this company at all.
+    [SkippableFact]
+    public async Task ARevokedAccountLosesThisCompanyOnly()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+        Guid benId = Guid.NewGuid();
+
+        await AddUserAsync(adminId, "Ada", "ada@acme.com", isOwner: true);
+        await AddUserAsync(benId, "Ben", "ben@acme.com");
+
+        ActAs(provider, adminId);
+
+        TenantUserResult revoked = await Service(provider).SetStateAsync(
+            benId,
+            new AccountStateRequest
+            {
+                State = ManagedAccountState.Revoked,
+                Reason = "Left the company",
+            });
+
+        Assert.Equal(UserAccountState.Revoked, revoked.User!.State);
+        Assert.False(await CanSignInAsync(benId));
+
+        // The account itself is untouched — no lockout stamped on it, so the address
+        // carries on working wherever else it is employed.
+        await using MoteeDbContext context = fixture.CreateContext();
+
+        Assert.Null((await context.Users.FirstAsync(user => user.Id == benId)).LockoutEnd);
+
+        // And the row survives: "who used to have access here" is an audit question.
+        Assert.Equal(
+            MembershipStatus.Suspended,
+            (await context.TenantMemberships
+                .IgnoreQueryFilters()
+                .FirstAsync(membership => membership.UserId == benId)).Status);
+    }
+
+    // The owner is the company's way back in. Locking them out leaves nobody who can
+    // undo it, so it is refused rather than left as a support call.
+    [SkippableFact]
+    public async Task TheOwnerCannotBeLockedOut()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+        Guid ownerId = Guid.NewGuid();
+
+        await AddUserAsync(ownerId, "Ada", "ada@acme.com", isOwner: true);
+        await AddUserAsync(adminId, "Ben", "ben@acme.com");
+
+        ActAs(provider, adminId);
+
+        Assert.Equal(
+            TenantUserOutcome.CannotActOnOwner,
+            (await Service(provider).SetStateAsync(
+                ownerId,
+                new AccountStateRequest { State = ManagedAccountState.Revoked })).Outcome);
+    }
+
+    // Nor themselves. An admin who revokes their own account is a support ticket, and
+    // the mistake is one click away on a screen listing everybody.
+    [SkippableFact]
+    public async Task AnAdminCannotActOnTheirOwnAccount()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+
+        await AddUserAsync(Guid.NewGuid(), "Ada", "ada@acme.com", isOwner: true);
+        await AddUserAsync(adminId, "Ben", "ben@acme.com");
+
+        ActAs(provider, adminId);
+
+        Assert.Equal(
+            TenantUserOutcome.CannotActOnSelf,
+            (await Service(provider).SetStateAsync(
+                adminId,
+                new AccountStateRequest { State = ManagedAccountState.Locked })).Outcome);
+    }
+
+    // Somebody at another company is not on this list, so they cannot be acted on from
+    // here. Without the check an admin could suspend an address they cannot even see.
+    [SkippableFact]
+    public async Task SomebodyWithNoMembershipHereIsNotFound()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+
+        await AddUserAsync(adminId, "Ada", "ada@acme.com", isOwner: true);
+
+        ActAs(provider, adminId);
+
+        Assert.Equal(
+            TenantUserOutcome.NotFound,
+            (await Service(provider).SetStateAsync(
+                Guid.NewGuid(),
+                new AccountStateRequest { State = ManagedAccountState.Locked })).Outcome);
+    }
+
+    private static void ActAs(ServiceProvider provider, Guid userId) =>
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+
+    private async Task<bool> CanSignInAsync(Guid userId)
+    {
+        await using MoteeDbContext context = fixture.CreateContext();
+
+        TenantMembership membership = await context.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstAsync(candidate => candidate.UserId == userId
+                && candidate.TenantId == _tenantId);
+
+        return TenantMemberships.CanSignIn(membership);
+    }
+
     [SkippableFact]
     public async Task ListsTheTenantsUsers()
     {
@@ -221,7 +427,9 @@ public class TenantUserServiceTests(PostgresFixture fixture)
 
         TenantUserDto user = Assert.Single(await Service(provider).ListAsync());
 
-        Assert.Equal(UserAccountState.Locked, user.State);
+        // AutoLocked rather than Locked: this one ends by itself, and an administrator's
+        // lock does not. The screen needs to tell a reader which, because the fix differs.
+        Assert.Equal(UserAccountState.AutoLocked, user.State);
         Assert.NotNull(user.LockedUntil);
     }
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Audit;
 using Motee.Application.Common;
@@ -6,6 +7,7 @@ using Motee.Domain.Audit;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
+using Motee.Domain.Skills;
 using Motee.Infrastructure.Approvals;
 using Motee.Infrastructure.Persistence;
 
@@ -79,6 +81,152 @@ internal sealed class ChangeRequestService(
             }),
         ];
     }
+
+    public async Task<ChangeRequestResult> RaiseRecordAsync(
+        RaiseRecordChangeRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.NoEmployeeRecord);
+        }
+
+        string? reason = Trimmed(request.Reason);
+
+        if (reason is null)
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.ReasonRequired);
+        }
+
+        if (reason.Length > ChangeRequests.LongestReason)
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.ReasonTooLong);
+        }
+
+        // Shape first: a removal names a row and proposes nothing, an addition proposes a
+        // row and names none, a change does both.
+        if (request.Action == ProfileRecordAction.Add
+            ? request.RecordId is not null || request.Record is null
+            : request.RecordId is null
+                || (request.Action == ProfileRecordAction.Remove) == (request.Record is not null))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.RecordRefused);
+        }
+
+        // That the row is theirs, checked now as well as at approval. Now, so somebody
+        // typing a row id that is not on their profile is told at once rather than after
+        // HR has read it; again later, because it can go in the meantime.
+        if (request.RecordId is Guid recordId
+            && !await RecordExistsAsync(request.Kind, recordId, me, cancellationToken))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.RecordNotFound);
+        }
+
+        string? payload = request.Record is null
+            ? null
+            : JsonSerializer.Serialize(request.Record, RecordJson);
+
+        if (payload is not null && payload.Length > ChangeRequests.LongestPayload)
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.PayloadTooLarge);
+        }
+
+        // One open request per row, and one open addition per list. Two would leave the
+        // queue with the same decision to make twice, and the second approval would
+        // either overwrite the first or apply to a row the first had removed.
+        bool already = await dbContext.EmployeeChangeRequests.AnyAsync(
+            row => row.EmployeeId == me
+                && row.RecordKind == request.Kind
+                && row.RecordId == request.RecordId
+                && row.Status == ChangeRequestStatus.Pending,
+            cancellationToken);
+
+        if (already)
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.AlreadyPending);
+        }
+
+        if (request.FileId is Guid fileId && !await IsEvidenceAsync(fileId, cancellationToken))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.UnknownFile);
+        }
+
+        EmployeeChangeRequest created = new()
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = me,
+            RecordKind = request.Kind,
+            RecordAction = request.Action,
+            RecordId = request.RecordId,
+            RecordPayload = payload,
+            Reason = reason,
+            FileId = request.FileId,
+            Status = ChangeRequestStatus.Pending,
+            RequestedByUserId = CurrentUser(),
+            RequestedAt = timeProvider.GetUtcNow(),
+        };
+
+        if (!ChangeRequests.IsCoherent(created))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.RecordRefused);
+        }
+
+        dbContext.EmployeeChangeRequests.Add(created);
+
+        // The row's contents stay out of the audit line, for the same reason a field's
+        // values do: a qualification is somebody's own detail, and spelling it into an
+        // audit trail puts it somewhere with different reading rules from the profile.
+        audit.Record(
+            AuditAction.Create,
+            Module,
+            $"Change requested to {Describe(request.Kind, request.Action)}",
+            entityId: created.Id,
+            entityType: nameof(EmployeeChangeRequest));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ChangeRequestResult.Ok(await DescribeAsync(created, cancellationToken));
+    }
+
+    private static readonly JsonSerializerOptions RecordJson = new(JsonSerializerDefaults.Web);
+
+    // "Add a qualification", "Remove a language". What a reviewer reads in the queue, and
+    // what stands in for the field label on a record request.
+    internal static string Describe(ProfileRecordKind kind, ProfileRecordAction action)
+    {
+        string noun = kind switch
+        {
+            ProfileRecordKind.Qualification => "qualification",
+            ProfileRecordKind.Language => "language",
+            ProfileRecordKind.CareerAspiration => "career aspiration",
+            _ => "skill",
+        };
+
+        string verb = action switch
+        {
+            ProfileRecordAction.Add => "Add a",
+            ProfileRecordAction.Remove => "Remove a",
+            _ => "Change a",
+        };
+
+        return $"{verb} {noun}";
+    }
+
+    private Task<bool> RecordExistsAsync(
+        ProfileRecordKind kind,
+        Guid recordId,
+        Guid employeeId,
+        CancellationToken cancellationToken) => kind switch
+        {
+            ProfileRecordKind.Qualification => dbContext.EmployeeQualifications.AnyAsync(
+                row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
+            ProfileRecordKind.Language => dbContext.EmployeeLanguages.AnyAsync(
+                row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
+            ProfileRecordKind.CareerAspiration => dbContext.EmployeeCareerAspirations.AnyAsync(
+                row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
+            _ => dbContext.EmployeeSkills.AnyAsync(
+                row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
+        };
 
     public async Task<ChangeRequestResult> RaiseAsync(
         RaiseChangeRequest request,
@@ -277,6 +425,300 @@ internal sealed class ChangeRequestService(
         };
     }
 
+    // Applying a record request: the row goes in, changes or goes, in the same
+    // transaction as the decision. Same reasoning as the field path — a request recorded
+    // as approved whose row never moved is worse than a failure, because nothing
+    // afterwards will notice.
+    private async Task<ChangeRequestResult> ApproveRecordAsync(
+        EmployeeChangeRequest row,
+        ProfileRecordKind kind,
+        string? note,
+        CancellationToken cancellationToken)
+    {
+        ProfileRecordAction action = row.RecordAction ?? ProfileRecordAction.Change;
+
+        ProfileRecordPayload? payload = Read(row.RecordPayload);
+
+        if (action != ProfileRecordAction.Remove && payload is null)
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.RecordRefused);
+        }
+
+        // Checked again here, not only at raising. HR or the employee may have deleted
+        // the row in the meantime, and applying a change to a row that is gone would
+        // silently create one — with the employee's proposed contents and none of the
+        // fields they were not allowed to set.
+        if (row.RecordId is Guid recordId
+            && !await RecordExistsAsync(kind, recordId, row.EmployeeId, cancellationToken))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.RecordNotFound);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        ChangeRequestOutcome applied = await ApplyRecordAsync(
+            kind, action, row, payload, now, cancellationToken);
+
+        if (applied != ChangeRequestOutcome.Succeeded)
+        {
+            // Nothing is saved and the request stays pending, like a refused field value:
+            // an unapplicable row is something to go back to the employee about rather
+            // than a decision to record.
+            return ChangeRequestResult.Failed(applied);
+        }
+
+        row.Status = ChangeRequestStatus.Approved;
+        row.DecidedByUserId = CurrentUser();
+        row.DecidedAt = now;
+        row.DecisionNote = Trimmed(note);
+
+        audit.Record(
+            AuditAction.Update,
+            Module,
+            $"Approved: {Describe(kind, action)}",
+            entityId: row.Id,
+            entityType: nameof(EmployeeChangeRequest));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ChangeRequestResult.Ok(await DescribeAsync(row, cancellationToken));
+    }
+
+    private async Task<ChangeRequestOutcome> ApplyRecordAsync(
+        ProfileRecordKind kind,
+        ProfileRecordAction action,
+        EmployeeChangeRequest row,
+        ProfileRecordPayload? payload,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        switch (kind)
+        {
+            case ProfileRecordKind.Qualification:
+            {
+                if (action == ProfileRecordAction.Remove)
+                {
+                    dbContext.EmployeeQualifications.RemoveRange(
+                        await dbContext.EmployeeQualifications
+                            .Where(record => record.Id == row.RecordId)
+                            .ToListAsync(cancellationToken));
+
+                    return ChangeRequestOutcome.Succeeded;
+                }
+
+                // A qualification with no title is not a qualification. Checked here
+                // rather than at raising, so a reviewer sees what was asked for.
+                if (Trimmed(payload!.Title) is not string title)
+                {
+                    return ChangeRequestOutcome.RecordRefused;
+                }
+
+                EmployeeQualification record = action == ProfileRecordAction.Add
+                    ? NewQualification(row.EmployeeId, now)
+                    : await dbContext.EmployeeQualifications
+                        .FirstAsync(candidate => candidate.Id == row.RecordId, cancellationToken);
+
+                record.Kind = payload.QualificationKind ?? record.Kind;
+                record.Title = title;
+                record.Institution = Trimmed(payload.Institution);
+                record.FieldOfStudy = Trimmed(payload.FieldOfStudy);
+                record.Grade = Trimmed(payload.Grade);
+                record.AwardedOn = payload.AwardedOn;
+                record.ExpiresOn = payload.ExpiresOn;
+                record.DocumentFileId = payload.DocumentFileId;
+                record.Notes = Trimmed(payload.Notes);
+                record.UpdatedAt = now;
+
+                // Verification is deliberately untouched. It is HR's judgement of the
+                // evidence, and a change to the claim does not re-verify it — if
+                // anything, an edited qualification needs checking again.
+                return ChangeRequestOutcome.Succeeded;
+            }
+
+            case ProfileRecordKind.Language:
+            {
+                if (action == ProfileRecordAction.Remove)
+                {
+                    dbContext.EmployeeLanguages.RemoveRange(
+                        await dbContext.EmployeeLanguages
+                            .Where(record => record.Id == row.RecordId)
+                            .ToListAsync(cancellationToken));
+
+                    return ChangeRequestOutcome.Succeeded;
+                }
+
+                if (Trimmed(payload!.Language) is not string language)
+                {
+                    return ChangeRequestOutcome.RecordRefused;
+                }
+
+                EmployeeLanguage record = action == ProfileRecordAction.Add
+                    ? NewLanguage(row.EmployeeId, now)
+                    : await dbContext.EmployeeLanguages
+                        .FirstAsync(candidate => candidate.Id == row.RecordId, cancellationToken);
+
+                record.Language = language;
+                record.Proficiency = payload.LanguageProficiency ?? record.Proficiency;
+                record.UpdatedAt = now;
+
+                return ChangeRequestOutcome.Succeeded;
+            }
+
+            case ProfileRecordKind.CareerAspiration:
+            {
+                if (action == ProfileRecordAction.Remove)
+                {
+                    dbContext.EmployeeCareerAspirations.RemoveRange(
+                        await dbContext.EmployeeCareerAspirations
+                            .Where(record => record.Id == row.RecordId)
+                            .ToListAsync(cancellationToken));
+
+                    return ChangeRequestOutcome.Succeeded;
+                }
+
+                if (Trimmed(payload!.Aspiration) is not string aspiration)
+                {
+                    return ChangeRequestOutcome.RecordRefused;
+                }
+
+                EmployeeCareerAspiration record = action == ProfileRecordAction.Add
+                    ? NewAspiration(row.EmployeeId, now)
+                    : await dbContext.EmployeeCareerAspirations
+                        .FirstAsync(candidate => candidate.Id == row.RecordId, cancellationToken);
+
+                record.Aspiration = aspiration;
+                record.TargetRole = Trimmed(payload.TargetRole);
+                record.Timeframe = payload.Timeframe ?? record.Timeframe;
+                record.Mobility = payload.Mobility ?? record.Mobility;
+                record.DevelopmentNeeds = Trimmed(payload.DevelopmentNeeds);
+                record.UpdatedAt = now;
+
+                return ChangeRequestOutcome.Succeeded;
+            }
+
+            default:
+            {
+                if (action == ProfileRecordAction.Remove)
+                {
+                    dbContext.EmployeeSkills.RemoveRange(
+                        await dbContext.EmployeeSkills
+                            .Where(record => record.Id == row.RecordId)
+                            .ToListAsync(cancellationToken));
+
+                    return ChangeRequestOutcome.Succeeded;
+                }
+
+                // The skill has to exist in this company's catalogue. Without the check
+                // an approval would write a row pointing at nothing, and the skills-gap
+                // report counts those.
+                if (payload!.SkillId is not Guid skillId
+                    || !await dbContext.Skills.AnyAsync(
+                        skill => skill.Id == skillId, cancellationToken))
+                {
+                    return ChangeRequestOutcome.RecordRefused;
+                }
+
+                EmployeeSkill record = action == ProfileRecordAction.Add
+                    ? NewSkill(row.EmployeeId, now)
+                    : await dbContext.EmployeeSkills
+                        .FirstAsync(candidate => candidate.Id == row.RecordId, cancellationToken);
+
+                record.SkillId = skillId;
+                record.Proficiency = payload.SkillProficiency ?? record.Proficiency;
+                record.Notes = Trimmed(payload.Notes);
+                record.UpdatedAt = now;
+
+                // LastAssessedOn is untouched, for the same reason as a qualification's
+                // verification: when somebody last checked is not something the claimant
+                // sets by claiming.
+                return ChangeRequestOutcome.Succeeded;
+            }
+        }
+    }
+
+    private EmployeeQualification NewQualification(Guid employeeId, DateTimeOffset now)
+    {
+        EmployeeQualification record = new()
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            Title = string.Empty,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.EmployeeQualifications.Add(record);
+
+        return record;
+    }
+
+    private EmployeeLanguage NewLanguage(Guid employeeId, DateTimeOffset now)
+    {
+        EmployeeLanguage record = new()
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            Language = string.Empty,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.EmployeeLanguages.Add(record);
+
+        return record;
+    }
+
+    private EmployeeCareerAspiration NewAspiration(Guid employeeId, DateTimeOffset now)
+    {
+        EmployeeCareerAspiration record = new()
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            Aspiration = string.Empty,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.EmployeeCareerAspirations.Add(record);
+
+        return record;
+    }
+
+    private EmployeeSkill NewSkill(Guid employeeId, DateTimeOffset now)
+    {
+        EmployeeSkill record = new()
+        {
+            Id = Guid.NewGuid(),
+            EmployeeId = employeeId,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.EmployeeSkills.Add(record);
+
+        return record;
+    }
+
+    // A payload nobody can parse leaves the request readable rather than making the queue
+    // unopenable. It cannot be applied — the callers above refuse on null — which is the
+    // right outcome for a row whose contents are unreadable.
+    private static ProfileRecordPayload? Read(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<ProfileRecordPayload>(stored, RecordJson);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     public async Task<ChangeRequestResult> ApproveAsync(
         Guid id,
         Viewer viewer,
@@ -296,6 +738,14 @@ internal sealed class ChangeRequestService(
         if (!ChangeRequests.IsOpen(row.Status))
         {
             return ChangeRequestResult.Failed(ChangeRequestOutcome.AlreadyDecided);
+        }
+
+        // A record request takes the other path entirely: there is no catalogue field to
+        // find and no profile to write, so everything below would be asking the wrong
+        // questions of it.
+        if (row.RecordKind is ProfileRecordKind kind)
+        {
+            return await ApproveRecordAsync(row, kind, note, cancellationToken);
         }
 
         // Re-found in the catalogue rather than trusted from the row. A field removed
@@ -477,10 +927,17 @@ internal sealed class ChangeRequestService(
                 Field = row.Field,
 
                 // From the catalogue, falling back to the stored key for a field that
-                // has since been withdrawn from it — the history still has to read.
-                Label = ProfileFields.Find(row.Field)?.Label ?? row.Field,
+                // has since been withdrawn from it — the history still has to read. On a
+                // record request there is no field, so the kind and action name it.
+                Label = row.RecordKind is ProfileRecordKind kind
+                    ? Describe(kind, row.RecordAction ?? ProfileRecordAction.Change)
+                    : ProfileFields.Find(row.Field)?.Label ?? row.Field ?? "Unknown",
                 CurrentValue = row.CurrentValue,
                 RequestedValue = row.RequestedValue,
+                RecordKind = row.RecordKind,
+                RecordAction = row.RecordAction,
+                RecordId = row.RecordId,
+                Record = Read(row.RecordPayload),
                 Reason = row.Reason,
                 FileId = row.FileId,
                 FileUrl = row.FileId is Guid fileId

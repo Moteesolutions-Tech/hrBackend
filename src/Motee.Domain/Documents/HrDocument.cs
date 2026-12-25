@@ -102,6 +102,14 @@ public class HrDocument : ITenantScoped
 
     public string? Description { get; set; }
 
+    // Who issued it — a government for a passport, an awarding body for a certificate,
+    // the company itself for a contract. Free text, because no fixed list spans those,
+    // and the question "who do we go back to to verify this" has no other answer here.
+    //
+    // Matters most on Identity documents, where a right-to-work check asks exactly this,
+    // but not restricted to them: a certificate's awarding body is the same fact.
+    public string? Issuer { get; set; }
+
     // When it stops being valid — an insurance certificate, a signed policy due for
     // renewal. Null for the ones that do not expire, which is most.
     public DateOnly? ExpiryDate { get; set; }

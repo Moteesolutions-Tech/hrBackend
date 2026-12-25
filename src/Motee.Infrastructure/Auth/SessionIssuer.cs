@@ -18,8 +18,12 @@ internal sealed class SessionIssuer(
     {
         List<Guid> companies = await dbContext.TenantMemberships
             .AsNoTracking()
-            .Where(membership => membership.UserId == userId
-                && membership.Status == Domain.Tenants.MembershipStatus.Active)
+            // Restricted counts: they sign in and hold nothing. Excluding them here would
+            // leave somebody mid-investigation unable to reach their own payslips.
+            .Where(membership =>
+                membership.Status == Domain.Tenants.MembershipStatus.Active
+                || membership.Status == Domain.Tenants.MembershipStatus.Restricted)
+            .Where(membership => membership.UserId == userId)
             .Select(membership => membership.TenantId)
 
             // Two is enough to know it is ambiguous; there is no reason to read more.
@@ -50,7 +54,11 @@ internal sealed class SessionIssuer(
             .Select(row => new { row.EmployeeId, row.IsOwner, row.Status })
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (membership is null || membership.Status != Domain.Tenants.MembershipStatus.Active)
+        // Locked and suspended mint nothing; restricted mints a session that grants
+        // nothing. See TenantMemberships.CanSignIn.
+        if (membership is null
+            || membership.Status is not (Domain.Tenants.MembershipStatus.Active
+                or Domain.Tenants.MembershipStatus.Restricted))
         {
             return null;
         }

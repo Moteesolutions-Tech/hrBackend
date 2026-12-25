@@ -31,6 +31,19 @@ public interface ILeaveRequestService
         LeaveRequestSubmission request,
         CancellationToken cancellationToken = default);
 
+    // Changing a request nobody has decided yet — a typo in a date, a trip that got
+    // shorter. The row and its place in the queue survive, which cancel-and-rebook
+    // loses.
+    //
+    // Refused once anybody in the chain has ruled on it: they decided on the dates in
+    // front of them. Every policy rule is re-checked, with this request's own days and
+    // dates left out of the balance and overlap tests — it is Pending, so it reserves
+    // days and overlaps itself, and counting either would refuse most edits.
+    Task<LeaveRequestResult> AmendAsync(
+        Guid id,
+        LeaveRequestAmendment request,
+        CancellationToken cancellationToken = default);
+
     // Withdrawing. Allowed after approval as well as before — plans change, and the
     // alternative is somebody's balance permanently down for a holiday they never took.
     Task<LeaveRequestResult> CancelAsync(
@@ -83,6 +96,15 @@ public enum LeaveRequestOutcome
 
     // Already decided, or already withdrawn.
     NotCancellable,
+
+    // Not waiting any more, so there is nothing to amend. Approved leave is changed by
+    // cancelling and rebooking, which leaves a record that it changed.
+    NotAmendable,
+
+    // Somebody in the chain has already ruled on it. They decided on the dates in front
+    // of them, and editing those underneath them would make their approval attest to
+    // something they never saw — so the request is cancelled and rebooked instead.
+    AlreadyDecided,
 }
 
 public sealed record LeaveRequestQuery : PagedQuery
@@ -138,6 +160,34 @@ public sealed record LeaveRequestSubmission
     public IReadOnlyList<Guid> FileIds { get; init; } = [];
 }
 
+// A change to a request nobody has decided yet.
+//
+// EmployeeId is absent on purpose: whose leave it is cannot be amended. Moving a booking
+// to another person is a different request, and allowing it here would let somebody edit
+// their way into booking leave for a colleague.
+public sealed record LeaveRequestAmendment
+{
+    public required Guid LeaveTypeId { get; init; }
+
+    public required DateOnly StartDate { get; init; }
+
+    public required DateOnly EndDate { get; init; }
+
+    public bool IsHalfDay { get; init; }
+
+    public string? HalfDayPeriod { get; init; }
+
+    public string? Reason { get; init; }
+
+    public string? Notes { get; init; }
+
+    public Guid? ReliefEmployeeId { get; init; }
+
+    public string? ContactPhone { get; init; }
+
+    public string? ContactAddress { get; init; }
+}
+
 public sealed record LeaveQuoteRequest
 {
     public required Guid EmployeeId { get; init; }
@@ -149,6 +199,16 @@ public sealed record LeaveQuoteRequest
     public required DateOnly EndDate { get; init; }
 
     public bool IsHalfDay { get; init; }
+
+    // A request to leave out of the balance and overlap checks: the one being amended.
+    //
+    // Without it an amendment is measured against itself. A Pending request reserves its
+    // days and occupies its dates, so keeping the same range reads as an overlap and
+    // lengthening it reads as asking for the old days plus the new ones.
+    //
+    // Also what the edit form quotes against, so the number on screen matches the answer
+    // the save gives.
+    public Guid? ExcludeRequestId { get; init; }
 }
 
 // What the form needs to show while somebody is still choosing dates: the cost, what

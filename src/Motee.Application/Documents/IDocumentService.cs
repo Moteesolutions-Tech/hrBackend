@@ -97,6 +97,11 @@ public interface IDocumentService
 
     Task<DocumentResult> RestoreAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // Gone for good, and only out of the bin — a document still filed has to be trashed
+    // first, so one click cannot destroy it irrecoverably. The employee-side equivalent
+    // is DeleteMineAsync; this is the same two-step for the company's own library.
+    Task<DocumentResult> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
     // ── sharing ─────────────────────────────────────────────────────────────
 
     Task<DocumentResult> ShareAsync(
@@ -259,6 +264,10 @@ public sealed record SelfUploadRequest
 
     public string? Description { get; init; }
 
+    // Who issued it. Asked of the employee because they are holding the thing — HR
+    // filling it in afterwards from a scan is how the field goes stale or empty.
+    public string? Issuer { get; init; }
+
     // One of their own drawers, or null for the top of their list.
     public Guid? FolderId { get; init; }
 }
@@ -304,6 +313,10 @@ public sealed record DocumentDto
     public string? FolderName { get; init; }
 
     public string? Description { get; init; }
+
+    // Who issued it. Null on most of the library; the ones that carry it are identity
+    // evidence and certificates, where "who do we verify this with" is the point.
+    public string? Issuer { get; init; }
 
     public DateOnly? ExpiryDate { get; init; }
 
@@ -401,6 +414,9 @@ public sealed record CreateDocumentRequest
 
     public string? Description { get; init; }
 
+    // Who issued it. See HrDocument.Issuer — free text on purpose.
+    public string? Issuer { get; init; }
+
     public DateOnly? ExpiryDate { get; init; }
 
     public AssignmentScope Assignment { get; init; } = AssignmentScope.Specific;
@@ -419,6 +435,8 @@ public sealed record UpdateDocumentRequest
     public required Guid FolderId { get; init; }
 
     public string? Description { get; init; }
+
+    public string? Issuer { get; init; }
 
     public DateOnly? ExpiryDate { get; init; }
 

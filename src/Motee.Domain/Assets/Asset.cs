@@ -9,6 +9,11 @@ public enum AssetStatus
 
     Assigned,
 
+    // Away being repaired or serviced, and nobody is holding it. A status rather than
+    // a condition because it answers "where is it" — a Damaged laptop is still on
+    // somebody's desk, and this one is on a workshop bench.
+    UnderMaintenance,
+
     // Reported missing. Kept rather than deleted: an audit asks what happened to it,
     // and a laptop that turns up needs somewhere to come back to.
     Lost,
@@ -82,13 +87,22 @@ public static class AssetLifecycle
 {
     private static readonly Dictionary<AssetStatus, AssetStatus[]> Allowed = new()
     {
-        [AssetStatus.Available] = [AssetStatus.Assigned, AssetStatus.Lost, AssetStatus.Retired],
+        [AssetStatus.Available] =
+            [AssetStatus.Assigned, AssetStatus.UnderMaintenance, AssetStatus.Lost, AssetStatus.Retired],
 
         // Returning goes to Available. Retiring straight from Assigned covers the
         // laptop that dies while someone is holding it.
-        [AssetStatus.Assigned] = [AssetStatus.Available, AssetStatus.Lost, AssetStatus.Retired],
+        [AssetStatus.Assigned] =
+            [AssetStatus.Available, AssetStatus.UnderMaintenance, AssetStatus.Lost, AssetStatus.Retired],
 
-        // It turned up, or it is written off.
+        // Fixed, written off, or mislaid by whoever was repairing it. Deliberately not
+        // straight to Assigned: coming back through Available is what records that
+        // somebody checked it was fit to hand out again.
+        [AssetStatus.UnderMaintenance] =
+            [AssetStatus.Available, AssetStatus.Lost, AssetStatus.Retired],
+
+        // It turned up, or it is written off. Not to maintenance — something nobody can
+        // find cannot be on a bench, so it is found first.
         [AssetStatus.Lost] = [AssetStatus.Available, AssetStatus.Retired],
 
         // Scrapped is scrapped. Bringing one back is a new record, not a status change.

@@ -377,6 +377,7 @@ internal sealed class DocumentService(
             Category = request.Category,
             FolderId = request.FolderId,
             Description = request.Description?.Trim(),
+            Issuer = Trimmed(request.Issuer),
             ExpiryDate = request.ExpiryDate,
             Assignment = request.Assignment,
             AssignedDepartmentIds = [.. request.AssignedDepartmentIds ?? []],
@@ -432,6 +433,7 @@ internal sealed class DocumentService(
         document.Category = request.Category;
         document.FolderId = request.FolderId;
         document.Description = request.Description?.Trim();
+        document.Issuer = Trimmed(request.Issuer);
         document.ExpiryDate = request.ExpiryDate;
         document.Assignment = request.Assignment;
         document.AssignedDepartmentIds = [.. request.AssignedDepartmentIds ?? []];
@@ -514,6 +516,36 @@ internal sealed class DocumentService(
                 document.IsArchived = false;
             },
             cancellationToken);
+
+    // The company library's permanent delete. Only out of the bin, like the employee
+    // side: trashing is the recoverable step and this is the one that is not.
+    public async Task<DocumentResult> DeleteAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        HrDocument? document = await dbContext.HrDocuments
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (document is null)
+        {
+            return DocumentResult.Failed(DocumentOutcome.NotFound);
+        }
+
+        if (document.TrashedAt is null)
+        {
+            return DocumentResult.Failed(DocumentOutcome.NotTrashed);
+        }
+
+        DocumentDto deleted = (await DescribeAsync([document], cancellationToken))[0];
+
+        dbContext.HrDocuments.Remove(document);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        // The deleted record, so a client can confirm what went rather than guess from
+        // an empty success.
+        return DocumentResult.Ok(deleted);
+    }
 
     public async Task<DocumentResult> ShareAsync(
         Guid id,
@@ -834,6 +866,7 @@ internal sealed class DocumentService(
             Category = request.Category,
             FolderId = folderId,
             Description = Trimmed(request.Description),
+            Issuer = Trimmed(request.Issuer),
             ExpiryDate = request.ExpiryDate,
 
             // Theirs alone. Not Global or Department: an upload awaiting review is one
@@ -1487,6 +1520,7 @@ internal sealed class DocumentService(
                 FolderId = document.FolderId,
                 FolderName = folders.GetValueOrDefault(document.FolderId),
                 Description = document.Description,
+                Issuer = document.Issuer,
                 ExpiryDate = document.ExpiryDate,
                 IsExpired = Domain.Documents.Documents.IsExpired(document, today),
                 Assignment = document.Assignment,

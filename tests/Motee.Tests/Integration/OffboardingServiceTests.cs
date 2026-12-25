@@ -74,6 +74,43 @@ public class OffboardingServiceTests(PostgresFixture fixture)
         return (await context.Employees.FirstAsync(employee => employee.Id == _employeeId)).Status;
     }
 
+    // Signs the provider in as the account behind an employee. employeeId null is the
+    // owner's shape: an account on the company that is nobody on the payroll.
+    private async Task ActAsync(ServiceProvider provider, Guid? employeeId)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Users.Add(new Infrastructure.Identity.ApplicationUser
+            {
+                Id = userId,
+                FirstName = "Signed",
+                LastName = "In",
+                Email = $"user-{userId:N}@acme.com",
+                NormalizedEmail = $"USER-{userId:N}@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            // Ties this account to the company: ICurrentEmployee reads the membership.
+            seed.TenantMemberships.Add(new TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = MembershipStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+    }
+
     private Task<OffboardingResult> InitiateAsync(IOffboardingService service) =>
         service.InitiateAsync(new InitiateOffboardingRequest
         {
@@ -82,6 +119,89 @@ public class OffboardingServiceTests(PostgresFixture fixture)
             LastWorkingDate = new DateOnly(2026, 9, 30),
             Notes = "Moving abroad",
         });
+
+    // A leaver can see their own exit — what they have to hand back, when the interview
+    // is, whether their documents are ready. Every one of those screens previously
+    // needed the HR permission, which meant giving a departing analyst the list of
+    // everybody else who is leaving.
+    [SkippableFact]
+    public async Task TheLeaverSeesTheirOwnExit()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await InitiateAsync(Service(provider));
+        await ActAsync(provider, _employeeId);
+
+        MyOffboardingDto mine = (await Service(provider).MineAsync())!;
+
+        Assert.Equal(new DateOnly(2026, 9, 30), mine.LastWorkingDate);
+        Assert.Equal(ExitReason.Resignation, mine.ExitReason);
+        Assert.NotEmpty(mine.Clearance);
+    }
+
+    // HR's record about somebody is not the same as their copy of it. Exit interview
+    // notes, the internal note behind the decision and whether they said they would
+    // recommend the company are the company's; handing them back to the subject is how
+    // an exit interview stops being worth running.
+    [SkippableFact]
+    public async Task TheLeaversCopyCarriesNoneOfHrsNotes()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid recordId = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).CompleteExitInterviewAsync(
+            recordId,
+            notes: "Says the manager was the reason.",
+            wouldRecommend: false);
+
+        await ActAsync(provider, _employeeId);
+
+        MyOffboardingDto mine = (await Service(provider).MineAsync())!;
+
+        // The fact of the interview, never its content.
+        Assert.NotNull(mine.ExitInterviewCompletedAt);
+
+        Assert.DoesNotContain(
+            nameof(OffboardingDto.ExitInterviewNotes),
+            typeof(MyOffboardingDto).GetProperties().Select(property => property.Name));
+
+        Assert.DoesNotContain(
+            nameof(OffboardingDto.ExitInterviewWouldRecommend),
+            typeof(MyOffboardingDto).GetProperties().Select(property => property.Name));
+
+        Assert.DoesNotContain(
+            nameof(OffboardingDto.Notes),
+            typeof(MyOffboardingDto).GetProperties().Select(property => property.Name));
+    }
+
+    // Most people are not leaving, and that is an answer rather than a missing row.
+    [SkippableFact]
+    public async Task SomebodyWhoIsNotLeavingHasNoExitRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ActAsync(provider, _employeeId);
+
+        Assert.Null(await Service(provider).MineAsync());
+    }
+
+    // The owner runs the company rather than working there, so they have no exit of
+    // their own. Null rather than somebody else's record.
+    [SkippableFact]
+    public async Task AnAccountWithNoEmployeeRecordHasNoExit()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await InitiateAsync(Service(provider));
+        await ActAsync(provider, employeeId: null);
+
+        Assert.Null(await Service(provider).MineAsync());
+    }
 
     [SkippableFact]
     public async Task InitiatingCreatesTheStandardChecklistAndMarksThemLeaving()

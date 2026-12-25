@@ -88,6 +88,10 @@ internal static class ChangeRequestResponses
         ChangeRequestOutcome.AlreadyDecided or ChangeRequestOutcome.AlreadyPending
             or ChangeRequestOutcome.NoChange => MoteeStatusCodes.Conflict,
 
+        // The row named is not on their profile — gone, or never theirs. Not found rather
+        // than forbidden: saying which would confirm whose row it is.
+        ChangeRequestOutcome.RecordNotFound => MoteeStatusCodes.NotFound,
+
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -100,6 +104,11 @@ internal static class ChangeRequestResponses
         ChangeRequestOutcome.AlreadyDecided => "That request has already been decided.",
         ChangeRequestOutcome.AlreadyPending =>
             "There is already a request waiting on that field.",
+        ChangeRequestOutcome.RecordRefused =>
+            "That entry is missing something it needs — a qualification needs a title, a "
+            + "language needs a language, a skill needs to name one.",
+        ChangeRequestOutcome.RecordNotFound => "That entry is not on your profile.",
+        ChangeRequestOutcome.PayloadTooLarge => "That entry is too large to save.",
         ChangeRequestOutcome.NoChange => "That is the value already on the record.",
         ChangeRequestOutcome.FieldNotRequestable =>
             "That is not a field which can be changed by request.",

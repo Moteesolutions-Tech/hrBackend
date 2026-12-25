@@ -1,3 +1,5 @@
+using Motee.Domain.Tenants;
+
 namespace Motee.Application.Authorization;
 
 // Who has an account in this company, and what each of them holds.
@@ -10,22 +12,98 @@ namespace Motee.Application.Authorization;
 public interface ITenantUserService
 {
     Task<IReadOnlyList<TenantUserDto>> ListAsync(CancellationToken cancellationToken = default);
+
+    // Lock, restrict, revoke, or put back. Per company: the membership carries the state,
+    // so the same address can be revoked here and working normally at its other employer.
+    //
+    // Refused on the owner — they are the company's way back in — and on the caller's own
+    // account, because an admin who revokes themselves is a support call and the mistake
+    // is one click away on a list of everybody.
+    Task<TenantUserResult> SetStateAsync(
+        Guid userId,
+        AccountStateRequest request,
+        CancellationToken cancellationToken = default);
 }
 
-// What the backend actually knows about an account, rather than what an admin might
-// eventually want to do to one.
+// What an administrator can set. Narrower than UserAccountState, which also reports the
+// two states nobody chooses: Identity's automatic lockout, and an unverified sign-up.
+public enum ManagedAccountState
+{
+    Active,
+    Locked,
+    Restricted,
+    Revoked,
+}
+
+public sealed record AccountStateRequest
+{
+    public required ManagedAccountState State { get; init; }
+
+    // Required for every state but Active, where it is cleared. "Ben cannot sign in" with
+    // no reason recorded is a question for whoever set it, who has usually left.
+    public string? Reason { get; init; }
+}
+
+public enum TenantUserOutcome
+{
+    Succeeded,
+
+    // No membership at this company. Covers both an id that does not exist and somebody
+    // who works elsewhere on Motee — the same answer to each, because telling them apart
+    // would confirm an address exists on the platform.
+    NotFound,
+
+    // The owner bypasses every permission check and is the only account guaranteed able
+    // to undo this. Locking them out leaves nobody who can.
+    CannotActOnOwner,
+
+    // Their own account.
+    CannotActOnSelf,
+
+    // A state other than Active with nothing said about why.
+    ReasonRequired,
+}
+
+public sealed record TenantUserResult
+{
+    public required TenantUserOutcome Outcome { get; init; }
+
+    public TenantUserDto? User { get; init; }
+
+    public bool Succeeded => Outcome == TenantUserOutcome.Succeeded;
+
+    public static TenantUserResult Failed(TenantUserOutcome outcome) =>
+        new() { Outcome = outcome };
+
+    public static TenantUserResult Ok(TenantUserDto user) =>
+        new() { Outcome = TenantUserOutcome.Succeeded, User = user };
+}
+
+// Where an account stands at this company.
 //
-// The frontend's model also has "restricted" and "revoked", plus a reason and who
-// changed it. None of that exists here: there is no status column on a user and no
-// record of account actions, so reporting those states would mean inventing them.
-// Adding them is a schema change and a product decision, not a mapping.
+// Two of these nobody chooses — AutoLocked comes from failed sign-ins and Pending from
+// never verifying the emailed code — and the rest an administrator sets. They are one
+// enum because the screen shows one column: what matters to a reader is whether somebody
+// can get in, not which mechanism stopped them.
 public enum UserAccountState
 {
     // Verified and able to sign in.
     Active,
 
-    // Identity's lockout is in effect, from failed sign-ins. Ends by itself.
+    // Barred by an administrator. Reversible, and the reason says why.
     Locked,
+
+    // Signs in, holds nothing. Their own profile and documents still reach them; every
+    // permission check fails.
+    Restricted,
+
+    // No access to this company. The membership row survives, because "who used to have
+    // access here" is a question auditors ask.
+    Revoked,
+
+    // Identity's own lockout, from failed sign-ins. Ends by itself, which is why it is
+    // not the same state as an administrator's Locked — one waits, the other is lifted.
+    AutoLocked,
 
     // Registered but never verified the emailed code. They cannot sign in, and they
     // are not locked out either - the distinction matters because the fix is different:
@@ -61,13 +139,29 @@ public sealed record TenantUserDto
 
     public required UserAccountState State { get; init; }
 
-    // When the lockout ends, so the interface can say how long rather than only that
-    // they are locked.
+    // Why an administrator set it, and who did. Null while Active — a reason left beside
+    // a working account reads as a restriction still in force.
+    public string? StateReason { get; init; }
+
+    public Guid? StateChangedByUserId { get; init; }
+
+    public DateTimeOffset? StateChangedAt { get; init; }
+
+    // When Identity's automatic lockout ends, so the interface can say how long rather
+    // than only that they are locked. Null for an administrator's lock, which has no end
+    // until somebody lifts it.
     public DateTimeOffset? LockedUntil { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
 
     public DateTimeOffset? LastLoginAt { get; init; }
+
+    // Carried so State can be folded out of the membership and the account together,
+    // after the query rather than inside it. Both are what State is computed from, and
+    // they are on the record because a projection cannot call a method.
+    public MembershipStatus MembershipStatus { get; init; }
+
+    public bool EmailConfirmed { get; init; }
 }
 
 public sealed record HeldAccessLevelDto

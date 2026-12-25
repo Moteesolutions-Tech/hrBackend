@@ -26,6 +26,21 @@ public class SavedReport : ITenantScoped
 
     public Dictionary<string, string?> Filters { get; set; } = [];
 
+    // Everything else the report screen can configure: grouping and aggregates, renamed
+    // columns, calculated fields, the other filter operators, match-any, sort order, and
+    // whether it draws as a table, a chart or a KPI.
+    //
+    // Raw JSON, held opaquely and never read here. That is deliberate rather than lazy:
+    // the shape belongs to the Studio, and parsing it would mean a backend release every
+    // time the screen gained a control. Columns and Filters stay as they are above, so a
+    // report built by the plainer Build Custom Report path still saves with this null.
+    //
+    // Storing it does not widen what anybody can read. A run still resolves its columns
+    // through the catalogue against the caller's own permissions, so a definition naming
+    // a column its author could see and the reader cannot is narrowed at run time, not
+    // honoured from here.
+    public string? Definition { get; set; }
+
     // Private to its author, or the company's. Shared by default, because a company's
     // reports are the company's; private is somebody's working draft.
     public bool IsShared { get; set; } = true;
@@ -56,11 +71,20 @@ public enum SavedReportRefusal
 
     // Somebody else's private draft.
     NotYours,
+
+    // The Studio's setup blob is past the cap. Opaque fields are the one place somebody
+    // can park anything, so this one has a size and the others do not.
+    DefinitionTooLarge,
 }
 
 public static class SavedReports
 {
     public const int LongestName = 150;
+
+    // Generous for a report definition — the largest the Studio can produce, with every
+    // column renamed and a dozen calculated fields, is a few kilobytes. The cap is here
+    // because the field is never parsed: nothing else would notice a megabyte going in.
+    public const int LongestDefinition = 64 * 1024;
 
     // Whether a viewer may see a saved report at all.
     //

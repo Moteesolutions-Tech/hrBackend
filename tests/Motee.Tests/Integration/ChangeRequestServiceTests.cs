@@ -81,6 +81,356 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
     private static IChangeRequestService Service(ServiceProvider provider) =>
         Resolve<IChangeRequestService>(provider);
 
+    // ── requests about a row, rather than a field ───────────────────────────
+    //
+    // Qualifications, languages, career aspirations and skills are lists on the profile,
+    // not fields on it. "Change the grade of my second degree" has no field key, which is
+    // why these go through their own path — and why the approval has to write a row.
+
+    [SkippableFact]
+    public async Task AQualificationIsAddedByRequestAndApproval()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Add,
+                Record = new ProfileRecordPayload
+                {
+                    Title = "BSc Computer Science",
+                    Institution = "University of Lagos",
+                    Grade = "2:1",
+                    AwardedOn = new DateOnly(2018, 7, 1),
+                },
+                Reason = "Finished my degree.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+        Assert.Equal("Add a qualification", raised.Request!.Label);
+        Assert.Equal("BSc Computer Science", raised.Request.Record!.Title);
+
+        // Nothing on the profile yet. The request is a request.
+        Assert.Empty(await QualificationsAsync(_adaId));
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request.Id, Viewer.Everything)).Succeeded);
+
+        EmployeeQualification added = Assert.Single(await QualificationsAsync(_adaId));
+
+        Assert.Equal("BSc Computer Science", added.Title);
+        Assert.Equal("University of Lagos", added.Institution);
+        Assert.Equal("2:1", added.Grade);
+        Assert.Equal(_adaId, added.EmployeeId);
+    }
+
+    // The whole reason this path exists: the approval writes the row. A request recorded
+    // as approved whose row never moved is worse than a failure — nothing afterwards
+    // notices, which is exactly what the client-side override map used to do.
+    [SkippableFact]
+    public async Task ApprovingAChangeRewritesTheRow()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid qualificationId = await SeedQualificationAsync(_adaId, "BSc Computer Science", "2:2");
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Change,
+                RecordId = qualificationId,
+                Record = new ProfileRecordPayload
+                {
+                    Title = "BSc Computer Science",
+                    Grade = "2:1",
+                },
+                Reason = "The transcript says 2:1.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything)).Succeeded);
+
+        EmployeeQualification changed = Assert.Single(await QualificationsAsync(_adaId));
+
+        Assert.Equal(qualificationId, changed.Id);
+        Assert.Equal("2:1", changed.Grade);
+    }
+
+    [SkippableFact]
+    public async Task ApprovingARemovalTakesTheRowAway()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid qualificationId = await SeedQualificationAsync(_adaId, "Typo Degree", null);
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Remove,
+                RecordId = qualificationId,
+                Reason = "I entered this twice.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+        Assert.Equal("Remove a qualification", raised.Request!.Label);
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request.Id, Viewer.Everything)).Succeeded);
+
+        Assert.Empty(await QualificationsAsync(_adaId));
+    }
+
+    // Somebody else's row. The check is what stops a request being a way to write onto
+    // another person's profile through an approval nobody reads closely.
+    [SkippableFact]
+    public async Task ARowOnSomebodyElsesProfileCannotBeRequested()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid bensQualification = await SeedQualificationAsync(_benId, "MSc Finance", "Merit");
+
+        ActAs(provider, _adaUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.RecordNotFound,
+            (await Service(provider).RaiseRecordAsync(new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Remove,
+                RecordId = bensQualification,
+                Reason = "Not mine to remove.",
+            })).Outcome);
+    }
+
+    // Raised against a row, then the row goes. The approval must not quietly create one
+    // with the employee's proposed contents and none of the fields they could not set.
+    [SkippableFact]
+    public async Task ApprovingAChangeToARowThatHasGoneIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid qualificationId = await SeedQualificationAsync(_adaId, "BSc", "2:2");
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Change,
+                RecordId = qualificationId,
+                Record = new ProfileRecordPayload { Title = "BSc", Grade = "2:1" },
+                Reason = "Transcript.",
+            });
+
+        await using (MoteeDbContext context = fixture.CreateContext(_tenantId))
+        {
+            context.EmployeeQualifications.RemoveRange(
+                await context.EmployeeQualifications
+                    .Where(row => row.Id == qualificationId)
+                    .ToListAsync());
+
+            await context.SaveChangesAsync();
+        }
+
+        ActAs(provider, _hrUserId);
+
+        ChangeRequestResult approved = await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything);
+
+        Assert.Equal(ChangeRequestOutcome.RecordNotFound, approved.Outcome);
+
+        // Still waiting, not silently decided: an unapplicable row is something to go
+        // back to the employee about.
+        Assert.Empty(await QualificationsAsync(_adaId));
+    }
+
+    // A qualification with no title is not a qualification. Refused at approval, so the
+    // reviewer sees what was asked for rather than the employee being stopped mid-
+    // explanation.
+    [SkippableFact]
+    public async Task AnUnapplicableRowIsRefusedAtApprovalAndStaysPending()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Add,
+                Record = new ProfileRecordPayload { Institution = "Somewhere" },
+                Reason = "Adding my degree.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).ApproveAsync(raised.Request!.Id, Viewer.Everything)).Outcome);
+
+        Assert.Empty(await QualificationsAsync(_adaId));
+
+        Assert.Equal(
+            ChangeRequestStatus.Pending,
+            Assert.Single(await Service(provider).ForEmployeeAsync(_adaId)).Status);
+    }
+
+    // Two open requests on one row would leave the queue with the same decision twice,
+    // and the second approval would overwrite the first or apply to a row it removed.
+    [SkippableFact]
+    public async Task OneOpenRequestPerRow()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid qualificationId = await SeedQualificationAsync(_adaId, "BSc", "2:2");
+
+        ActAs(provider, _adaUserId);
+
+        RaiseRecordChangeRequest request = new()
+        {
+            Kind = ProfileRecordKind.Qualification,
+            Action = ProfileRecordAction.Change,
+            RecordId = qualificationId,
+            Record = new ProfileRecordPayload { Title = "BSc", Grade = "2:1" },
+            Reason = "Transcript.",
+        };
+
+        Assert.True((await Service(provider).RaiseRecordAsync(request)).Succeeded);
+
+        Assert.Equal(
+            ChangeRequestOutcome.AlreadyPending,
+            (await Service(provider).RaiseRecordAsync(request)).Outcome);
+    }
+
+    // A language, to pin that the path is not qualification-shaped by accident.
+    [SkippableFact]
+    public async Task ALanguageIsAddedTheSameWay()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Language,
+                Action = ProfileRecordAction.Add,
+                Record = new ProfileRecordPayload
+                {
+                    Language = "Yoruba",
+                    LanguageProficiency = LanguageProficiency.Native,
+                },
+                Reason = "First language.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything)).Succeeded);
+
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        EmployeeLanguage added = await context.EmployeeLanguages
+            .FirstAsync(row => row.EmployeeId == _adaId);
+
+        Assert.Equal("Yoruba", added.Language);
+        Assert.Equal(LanguageProficiency.Native, added.Proficiency);
+    }
+
+    // The shape rules: an addition names no row, a change and a removal do, and a removal
+    // proposes nothing.
+    [SkippableFact]
+    public async Task AMalformedRecordRequestIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        // An addition with no row to add.
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).RaiseRecordAsync(new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Add,
+                Reason = "Nothing attached.",
+            })).Outcome);
+
+        // A change naming no row.
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).RaiseRecordAsync(new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload { Title = "BSc" },
+                Reason = "Which one?",
+            })).Outcome);
+    }
+
+    private async Task<List<EmployeeQualification>> QualificationsAsync(Guid employeeId)
+    {
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        return await context.EmployeeQualifications
+            .Where(row => row.EmployeeId == employeeId)
+            .ToListAsync();
+    }
+
+    private async Task<Guid> SeedQualificationAsync(Guid employeeId, string title, string? grade)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        context.EmployeeQualifications.Add(new EmployeeQualification
+        {
+            Id = id,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Title = title,
+            Grade = grade,
+            CreatedAt = _clock.GetUtcNow(),
+            UpdatedAt = _clock.GetUtcNow(),
+        });
+
+        await context.SaveChangesAsync();
+
+        return id;
+    }
+
     private static void ActAs(ServiceProvider provider, Guid userId) =>
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
             userId.ToString();

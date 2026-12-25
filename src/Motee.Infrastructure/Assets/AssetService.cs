@@ -310,10 +310,13 @@ internal sealed class AssetService(
 
         DateTimeOffset changedAt = timeProvider.GetUtcNow();
 
-        // Nobody is holding a lost or retired asset, so the assignment goes with it — but
-        // the spell is closed rather than dropped. "Lost while Tunde had it" is the fact an
-        // investigation needs, and clearing the pointer alone would erase exactly that.
-        if (status is AssetStatus.Lost or AssetStatus.Retired or AssetStatus.Available)
+        // Nobody is holding a lost, retired or away-for-repair asset, so the assignment goes
+        // with it — but the spell is closed rather than dropped. "Lost while Tunde had it" is
+        // the fact an investigation needs, and clearing the pointer alone would erase it.
+        if (status is AssetStatus.Lost
+            or AssetStatus.Retired
+            or AssetStatus.Available
+            or AssetStatus.UnderMaintenance)
         {
             await CloseOpenAssignmentAsync(
                 asset.Id,

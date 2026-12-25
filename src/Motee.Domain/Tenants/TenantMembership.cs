@@ -11,6 +11,21 @@ public enum MembershipStatus
 {
     Active,
 
+    // Barred from signing in here for now, by an administrator rather than by failed
+    // attempts. Distinct from Suspended by intent: this is "while we look into it", and
+    // it is expected to be lifted.
+    //
+    // Deliberately not Identity's lockout, which is one flag on the account and would
+    // therefore bar the address at every company it works for.
+    Locked,
+
+    // Signs in, and holds nothing. They reach their own profile and their own documents
+    // and every permission check fails, which is the state for somebody who must keep
+    // their self-service while an investigation runs.
+    //
+    // The only one of the three that can still sign in — see CanSignIn below.
+    Restricted,
+
     // Kept rather than deleted. "Who used to have access here" is a question auditors
     // ask, and a deleted row answers it with silence.
     Suspended,
@@ -69,6 +84,19 @@ public class TenantMembership
 
     public MembershipStatus Status { get; set; } = MembershipStatus.Active;
 
+    // Why it is not Active, as the administrator wrote it. Cleared on returning to
+    // Active: a stale reason beside a working account reads as a current restriction.
+    //
+    // Required by the service for every state but Active. "Ben cannot sign in" with no
+    // reason is a question for whoever set it, who has usually left.
+    public string? StatusReason { get; set; }
+
+    // Who set it and when. The account itself records neither, and an access change
+    // nobody is accountable for is the kind an audit asks about first.
+    public Guid? StatusChangedByUserId { get; set; }
+
+    public DateTimeOffset? StatusChangedAt { get; set; }
+
     // Where the chooser puts them first. Not a setting anybody edits — just where they
     // were last, so the ordinary case of one real job and one dormant membership stops
     // asking after the first time.
@@ -95,7 +123,19 @@ public static class TenantMemberships
     //
     // Suspension is per company, so a suspended membership is skipped by the chooser
     // while the account and its other companies carry on working.
+    //
+    // Restricted signs in. That is the whole difference between it and Locked: a
+    // restricted person keeps their own profile, their documents and their payslips and
+    // holds no permission over anybody else — which is useless if they cannot get in.
+    // Grants are refused separately, in UserPermissions.
     public static bool CanSignIn(TenantMembership membership) =>
+        membership.Status is MembershipStatus.Active or MembershipStatus.Restricted;
+
+    // Whether this membership grants anything beyond self-service.
+    //
+    // Only Active. Kept beside CanSignIn because the two differ on exactly one state and
+    // a reader needs to see that they do.
+    public static bool Grants(TenantMembership membership) =>
         membership.Status == MembershipStatus.Active;
 
     // The rule that was ck_users_owner_is_not_an_employee, now asked per company.

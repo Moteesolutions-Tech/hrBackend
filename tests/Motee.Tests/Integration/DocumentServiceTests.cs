@@ -373,6 +373,59 @@ public class DocumentServiceTests(PostgresFixture fixture)
         Assert.False((await documents.RestoreAsync(id)).Document!.IsTrashed);
     }
 
+    // HR can destroy a document for good, and only out of the bin — the same two-step
+    // an employee gets on their own uploads. One click should not be irrecoverable.
+    [SkippableFact]
+    public async Task HrDeletesADocumentForGoodOnlyOutOfTheBin()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(provider))).Document!.Id;
+
+        Assert.Equal(
+            DocumentOutcome.NotTrashed,
+            (await documents.DeleteAsync(id)).Outcome);
+
+        await documents.TrashAsync(id);
+
+        Assert.True((await documents.DeleteAsync(id)).Succeeded);
+
+        Assert.Equal(DocumentOutcome.NotFound, (await documents.DeleteAsync(id)).Outcome);
+        Assert.Null(await documents.GetAsync(id, Viewer.Everything));
+    }
+
+    // Who issued it, which is the question a right-to-work check asks and the row could
+    // not previously answer. Free text: the issuer of a passport is a government, of a
+    // certificate an awarding body, and no fixed list covers both.
+    [SkippableFact]
+    public async Task ADocumentRecordsWhoIssuedIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        CreateDocumentRequest request = await DocumentAsync(provider);
+
+        DocumentDto filed = (await documents.CreateAsync(
+            request with { Category = DocumentCategory.Identity, Issuer = "NIMC" })).Document!;
+
+        Assert.Equal("NIMC", filed.Issuer);
+
+        DocumentDto corrected = (await documents.UpdateAsync(filed.Id, new UpdateDocumentRequest
+        {
+            Name = filed.Name,
+            Category = DocumentCategory.Identity,
+            FolderId = filed.FolderId,
+            Issuer = "Nigeria Immigration Service",
+        })).Document!;
+
+        Assert.Equal("Nigeria Immigration Service", corrected.Issuer);
+    }
+
     // Derived, so it becomes true at midnight without anybody touching the row.
     [SkippableFact]
     public async Task ADocumentPastItsExpiryReadsAsExpired()

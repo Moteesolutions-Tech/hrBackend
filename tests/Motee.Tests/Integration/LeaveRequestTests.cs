@@ -399,7 +399,195 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
     // A leave chain with a line manager who can actually act. Returns their user id so a
     // test can decide as them.
-    private async Task<Guid> ChainAsync(ServiceProvider provider)
+    // ── amending a request nobody has decided ───────────────────────────────
+    //
+    // Previously the only way to fix a typo in a date was cancel and rebook, which loses
+    // the request and its place in the queue. Amending keeps the row; what it must not do
+    // is change what an approver already decided on, so it stops the moment anybody has.
+
+    [SkippableFact]
+    public async Task APendingRequestIsAmendedBeforeAnybodyDecides()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+        Assert.Equal(5m, booked.Request!.TotalDays);
+
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendAsync(booked.Request.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(2),
+                Reason = "Shorter trip",
+            });
+
+        Assert.True(amended.Succeeded, $"{amended.Outcome} {amended.Reason}");
+
+        // Same row, new dates, still waiting.
+        Assert.Equal(booked.Request.Id, amended.Request!.Id);
+        Assert.Equal(3m, amended.Request.TotalDays);
+        Assert.Equal(monday.AddDays(2), amended.Request.EndDate);
+        Assert.Equal(LeaveRequestStatus.Pending, amended.Request.Status);
+    }
+
+    // The request being amended is Pending, so its own days are already reserved and it
+    // already overlaps itself. Counting either against the amendment would refuse every
+    // edit that keeps the same dates or lengthens them — which is most of them.
+    [SkippableFact]
+    public async Task AmendingDoesNotCountTheRequestsOwnDaysOrDatesAgainstIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync(annualDays: 10m);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        // Six of ten days, so a naive check sees 6 + 8 = 14 and refuses.
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(7));
+        Assert.Equal(6m, booked.Request!.TotalDays);
+
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendAsync(booked.Request.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(9),
+            });
+
+        Assert.True(amended.Succeeded, $"{amended.Outcome} {amended.Reason}");
+        Assert.Equal(8m, amended.Request!.TotalDays);
+    }
+
+    // Somebody else's booking still blocks it. The exemption is for this request alone,
+    // not for the overlap rule.
+    [SkippableFact]
+    public async Task AmendingOnToOtherBookedLeaveIsStillRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult first = await BookAsync(provider, monday, monday.AddDays(2));
+        await BookAsync(provider, monday.AddDays(14), monday.AddDays(16), _sickTypeId);
+
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendAsync(first.Request!.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday.AddDays(14),
+                EndDate = monday.AddDays(16),
+            });
+
+        Assert.Equal(LeaveRequestOutcome.Overlaps, amended.Outcome);
+    }
+
+    // The hard rule. An approver decided on five days in March; changing it underneath
+    // them to two weeks in August is a forgery, however convenient.
+    [SkippableFact]
+    public async Task ARequestSomebodyHasDecidedCannotBeAmended()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync(annualDays: 20m);
+
+        // Two steps, so approving the first leaves the request still Pending. With a
+        // one-step chain the whole request goes Approved and the coarser status guard
+        // answers first — which is correct, but tests the other rule.
+        Guid managerUserId = await ChainAsync(provider, steps: 2);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            managerUserId.ToString();
+
+        await Resolve<IApprovalService>(provider)
+            .DecideAsync(booked.Request!.Approval!.Id, ApprovalStepStatus.Approved, "Fine");
+
+        // Still waiting on step two, so the status guard lets it through to the one
+        // under test.
+        Assert.Equal(
+            LeaveRequestStatus.Pending,
+            (await Resolve<ILeaveRequestService>(provider)
+                .GetAsync(booked.Request.Id, Viewer.Everything))!.Status);
+
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendAsync(booked.Request.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(2),
+            });
+
+        Assert.Equal(LeaveRequestOutcome.AlreadyDecided, amended.Outcome);
+    }
+
+    // Once it is approved there is no window left. Cancel and rebook is the route.
+    [SkippableFact]
+    public async Task ApprovedLeaveCannotBeAmended()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerUserId = await ChainAsync(provider);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(2));
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            managerUserId.ToString();
+
+        await Resolve<IApprovalService>(provider)
+            .DecideAsync(booked.Request!.Approval!.Id, ApprovalStepStatus.Approved, "Fine");
+
+        Assert.Equal(
+            LeaveRequestStatus.Approved,
+            (await Resolve<ILeaveRequestService>(provider)
+                .GetAsync(booked.Request.Id, Viewer.Everything))!.Status);
+
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendAsync(booked.Request.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(1),
+            });
+
+        Assert.Equal(LeaveRequestOutcome.NotAmendable, amended.Outcome);
+    }
+
+    // The policy rules are not waived for an amendment: the notice period, the maximum
+    // consecutive days and the blackouts all still apply.
+    [SkippableFact]
+    public async Task AnAmendmentIsStillHeldToThePolicy()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(2));
+
+        // Tomorrow, against a policy asking for 14 days' notice.
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendAsync(booked.Request!.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = Pinned.AddDays(1),
+                EndDate = Pinned.AddDays(1),
+            });
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, amended.Outcome);
+    }
+
+    // steps: how many approvals the chain asks for, all landing on the same manager. Two
+    // is how a test reaches a request that has one approval and is still waiting.
+    private async Task<Guid> ChainAsync(ServiceProvider provider, int steps = 1)
     {
         Guid managerId = Guid.NewGuid();
         Guid managerUserId = Guid.NewGuid();
@@ -454,12 +642,13 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 IsDefault = true,
                 Steps =
                 [
-                    new ApprovalTemplateStepRequest
-                    {
-                        Label = "Manager review",
-                        Approver = ApproverResolver.LineManager,
-                        Required = true,
-                    },
+                    .. Enumerable.Range(1, steps).Select(step =>
+                        new ApprovalTemplateStepRequest
+                        {
+                            Label = $"Manager review {step}",
+                            Approver = ApproverResolver.LineManager,
+                            Required = true,
+                        }),
                 ],
             });
 

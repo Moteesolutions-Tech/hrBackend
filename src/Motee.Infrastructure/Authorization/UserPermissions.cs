@@ -73,7 +73,20 @@ internal sealed class UserPermissions(
         // holding it" — true while an account belonged to one company, and now false.
         // Without this clause an address employed at two companies would be granted the
         // union of what it holds at both, at whichever one it signed in to.
-        List<AccessLevel> held = await dbContext.UserAccessLevels
+        // A restricted membership grants nothing, so the levels on it are not read. The
+        // owner bypass above is already gated on Active; without this clause the levels
+        // beside it were not, and restricting somebody would have left every permission
+        // they held still working — the one thing the state exists to stop.
+        bool grants = tenantId is Guid granting
+            && await dbContext.TenantMemberships
+                .AsNoTracking()
+                .AnyAsync(
+                    membership => membership.UserId == userId
+                        && membership.TenantId == granting
+                        && membership.Status == Domain.Tenants.MembershipStatus.Active,
+                    cancellationToken);
+
+        List<AccessLevel> held = !grants ? [] : await dbContext.UserAccessLevels
             .IgnoreQueryFilters()
             .Where(assignment => assignment.UserId == userId
                 && assignment.TenantId == tenantId)

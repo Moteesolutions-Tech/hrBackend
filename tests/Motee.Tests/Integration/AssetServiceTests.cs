@@ -223,6 +223,60 @@ public class AssetServiceTests(PostgresFixture fixture)
         Assert.Null(lost.Asset.AssignedToEmployeeId);
     }
 
+    // Away being fixed, then back on the shelf. The holder goes with it: a laptop at
+    // the repair shop is not on somebody's desk, which is what Assigned claims.
+    [SkippableFact]
+    public async Task AnAssetGoesInForRepairAndComesBack()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid assetId = (await Service(owned).CreateAsync(Request())).Asset!.Id;
+        Guid employeeId = await HireAsync(owned, departmentId);
+
+        await Service(owned).AssignAsync(assetId, new AssignAssetRequest { EmployeeId = employeeId });
+
+        AssetResult away = await Service(owned)
+            .ChangeStatusAsync(assetId, AssetStatus.UnderMaintenance);
+
+        Assert.Equal(AssetStatus.UnderMaintenance, away.Asset!.Status);
+        Assert.Null(away.Asset.AssignedToEmployeeId);
+
+        AssetResult back = await Service(owned)
+            .ChangeStatusAsync(assetId, AssetStatus.Available);
+
+        Assert.Equal(AssetStatus.Available, back.Asset!.Status);
+    }
+
+    // Beyond economical repair, straight from the bench. And it cannot be handed to
+    // somebody while it is still away — it comes back to Available first, so "who has
+    // it" is never answered by a row that is sitting in a workshop.
+    [SkippableFact]
+    public async Task SomethingUnderRepairIsRetiredButNotHandedOut()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = await HireAsync(owned, departmentId);
+        Guid handedOut = (await Service(owned).CreateAsync(Request())).Asset!.Id;
+        Guid scrapped = (await Service(owned)
+            .CreateAsync(Request(tag: "AST-0200", serial: "F17Y9999"))).Asset!.Id;
+
+        await Service(owned).ChangeStatusAsync(handedOut, AssetStatus.UnderMaintenance);
+        await Service(owned).ChangeStatusAsync(scrapped, AssetStatus.UnderMaintenance);
+
+        Assert.Equal(
+            AssetOutcome.InvalidStatusChange,
+            (await Service(owned).AssignAsync(
+                handedOut, new AssignAssetRequest { EmployeeId = employeeId })).Outcome);
+
+        Assert.Equal(
+            AssetStatus.Retired,
+            (await Service(owned).ChangeStatusAsync(scrapped, AssetStatus.Retired)).Asset!.Status);
+    }
+
     [SkippableFact]
     public async Task SearchesTagNameAndSerial()
     {
