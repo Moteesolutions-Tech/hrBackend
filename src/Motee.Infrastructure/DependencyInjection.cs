@@ -75,6 +75,9 @@ public static class DependencyInjection
         services.AddScoped<IBranchService, BranchService>();
         services.AddScoped<IBusinessUnitService, BusinessUnitService>();
         services.AddScoped<Application.Onboarding.IOnboardingService, Onboarding.OnboardingService>();
+        services.AddScoped<Application.Onboarding.IOnboardingDay, Onboarding.OnboardingDay>();
+        services.AddScoped<
+            Application.Onboarding.IOnboardingCompletion, Onboarding.OnboardingCompletion>();
         services.AddScoped<Application.Onboarding.IJoinerPackService, Onboarding.JoinerPackService>();
         services.AddScoped<Application.Offboarding.IOffboardingService, Offboarding.OffboardingService>();
         services.AddScoped<Application.Approvals.IApproverResolution, Approvals.ApproverResolution>();
@@ -236,6 +239,15 @@ public static class DependencyInjection
             Application.Workflows.IWorkflowService, Workflows.WorkflowService>();
         services.AddScoped<
             Application.Workflows.IWorkflowRunService, Workflows.WorkflowRunService>();
+        services.AddScoped<
+            Application.Workflows.IWorkflowTrigger, Workflows.WorkflowTrigger>();
+        services.AddScoped<
+            Application.Workflows.IWorkflowStarter, Workflows.WorkflowStarter>();
+
+        // Hangfire is hosted by the API; anything else starts a delayed run as the
+        // event lands, so the flow is exercised without a queue.
+        services.TryAddScoped<
+            Application.Workflows.IWorkflowStartQueue, Workflows.InlineWorkflowStartQueue>();
         services.AddScoped<Workflows.WorkflowSeeder>();
         services.AddScoped<Application.Projects.IProjectService, Projects.ProjectService>();
         services.AddScoped<
@@ -252,6 +264,9 @@ public static class DependencyInjection
             Application.Recruitment.ICandidateService, Recruitment.CandidateService>();
         services.AddScoped<
             Application.Recruitment.IInterviewService, Recruitment.InterviewService>();
+        services.AddScoped<
+            Application.Recruitment.IRecruitmentSettingsService,
+            Recruitment.RecruitmentSettingsService>();
         services.AddScoped<Application.Leave.ILeaveYearEndService, Leave.LeaveYearEndService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
 
@@ -263,6 +278,8 @@ public static class DependencyInjection
             Application.Approvals.IApprovalObserver, Sickness.SicknessApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Recruitment.VacancyApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Onboarding.OnboardingApprovalObserver>();
         services.AddScoped<Application.Platform.IPlatformService, Platform.PlatformService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
         services.AddScoped<IAssetService, AssetService>();

@@ -76,6 +76,23 @@ internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
         builder.Property(vacancy => vacancy.SalaryMin).HasPrecision(18, 4);
         builder.Property(vacancy => vacancy.SalaryMax).HasPrecision(18, 4);
 
+        // Carried from the workforce request that authorised the role, and
+        // shaped to match its columns exactly: the values are copied straight
+        // across, so a narrower type here would round an approved budget or
+        // truncate a cost centre on the way in.
+        builder.Property(vacancy => vacancy.BudgetEstimate).HasPrecision(18, 4);
+        builder.Property(vacancy => vacancy.Grade).HasMaxLength(60);
+        builder.Property(vacancy => vacancy.CostCentreCode).HasMaxLength(40);
+
+        // As text, like the request's own copy. EF stores an enum as an integer
+        // unless told otherwise, and the column is varchar — so without this the
+        // two disagree and every read of a vacancy fails, not only the ones
+        // that were converted.
+        builder
+            .Property(vacancy => vacancy.HiringReason)
+            .HasConversion<string>()
+            .HasMaxLength(20);
+
         RecruitmentJson.AsJsonb<Vacancy, Guid>(
             builder.Property(vacancy => vacancy.InterviewPanel));
 

@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Approvals;
+using Motee.Application.Workflows;
 using Motee.Domain.Approvals;
 using Motee.Domain.Recruitment;
+using Motee.Domain.Workflows;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Recruitment;
@@ -14,6 +16,7 @@ namespace Motee.Infrastructure.Recruitment;
 // advertise the role.
 internal sealed class VacancyApprovalObserver(
     MoteeDbContext dbContext,
+    IWorkflowTrigger workflows,
     TimeProvider timeProvider) : IApprovalObserver
 {
     // The same string VacancyService passes to StartAsync. A constant on both sides
@@ -58,6 +61,25 @@ internal sealed class VacancyApprovalObserver(
         vacancy.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Signed off, so the hiring work begins. The other two ways a vacancy reaches
+        // Approved — conversion from an authorised workforce request, and a company with
+        // no vacancy chain — are handled in VacancyService where they happen.
+        if (decided == VacancyStatus.Approved)
+        {
+            await workflows.FireAsync(
+                new FireWorkflowRequest
+                {
+                    On = WorkflowTriggerEvent.RecruitmentInitiated,
+                    SubjectKind = RunSubjectKind.Vacancy,
+                    SubjectId = vacancy.Id,
+                    SubjectName = vacancy.PositionTitle,
+                    DepartmentId = vacancy.DepartmentId,
+                    EmploymentType = vacancy.EmploymentType,
+                    Context = WorkflowFacts.For(vacancy.EmploymentType),
+                },
+                cancellationToken);
+        }
     }
 
     // Refused sends it back to Draft rather than to a state of its own. The point of a

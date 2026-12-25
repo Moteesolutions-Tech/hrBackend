@@ -34,6 +34,26 @@ public interface IEmployeeService
     // exposes it sits behind employee.medical, which only SuperAdmin and HrAdmin hold.
     Task<MedicalDto?> GetMedicalAsync(Guid employeeId, CancellationToken cancellationToken = default);
 
+    // Can this company still take somebody on without saying who they report to?
+    //
+    // It cannot, once anybody is in post: a manager is what every seeded approval chain
+    // starts from — leave, expenses, the joiner's own pack review — so an employee
+    // created without one needs the owner to stand in for all of it, and the owner
+    // standing in for two hundred people is not a reporting line, it is a company with
+    // no structure.
+    //
+    // In post, not merely on the books: a company whose other records are all future
+    // hires has nobody who could manage anybody yet. The first joiners are the allowed
+    // exception, and the owner stands in for them until somebody is recorded.
+    //
+    // Asked by the three routes a person is entered through — POST /employees, POST
+    // /employees/invite and POST /employees/import — rather than inside CreateAsync.
+    // It is a rule about what a form or a spreadsheet row may leave blank, and inside
+    // the service it would also refuse the paths that read the manager from somewhere
+    // else: a hired candidate takes theirs from the vacancy, and refusing the
+    // conversion at the last step helps nobody.
+    Task<bool> NeedsManagerAsync(CancellationToken cancellationToken = default);
+
     // How this person got here is the endpoint's fact, not the caller's. Accepting it
     // in the request let a client claim to be the invite route and corrupt the one
     // field that tells the three onboarding paths apart.
@@ -70,6 +90,15 @@ public enum EmployeeOutcome
     DuplicateEmployeeNumber,
     UnknownDepartment,
     UnknownManager,
+
+    // Created with nobody to report to, at a company that already has somebody who
+    // could. Every seeded approval chain starts from the line manager, so a record with
+    // none needs the owner to stand in for all of it — which is fine for the first few
+    // people and is not a reporting structure for two hundred.
+    //
+    // The first joiners are the allowed exception: until somebody is in post there is
+    // nobody who could manage anybody, and the owner covers them.
+    ManagerRequired,
 
     // Someone cannot report to themselves, nor to one of their own reports.
     ManagerCycle,
@@ -126,6 +155,12 @@ public sealed record EmployeeQuery : PagedQuery
     public DateOnly? StartedFrom { get; init; }
 
     public DateOnly? StartedTo { get; init; }
+
+    // Whether they can sign in. Narrowed in the database rather than by reading a page
+    // and discarding rows, because the question that makes this worth having —
+    // "which of the two hundred we imported has still never signed in?" — is asked of
+    // the whole company and answered with a list somebody then acts on.
+    public AccountStatus? AccountStatus { get; init; }
 }
 
 // The manual wizard: everything a person can say about themselves, plus the
@@ -254,11 +289,40 @@ public sealed record EmployeeListItemDto
 
     public string? ManagerName { get; init; }
 
+    // Nobody is recorded, so the account owner answers for them: every approval they
+    // submit resolves to the owner until a manager is set. True only while ManagerId is
+    // null, so it lapses on its own — a screen can prompt for a real one without
+    // anything having to come back and clear a flag.
+    //
+    // The owner is not written into ManagerId and cannot be: an owner is an account
+    // rather than a member of staff, and the database refuses the pairing. This is the
+    // honest way to say the same thing.
+    public bool ReportsToOwner => ManagerId is null;
+
     public required int DirectReportCount { get; init; }
 
     public DateOnly? StartDate { get; init; }
 
     public string? EmployeeNumber { get; init; }
+
+    // Derived from the three facts below after the rows are read, by
+    // AccountAccess.Status — whether a link has lapsed is a comparison against now, and
+    // the rule that decides it belongs in the domain rather than restated as SQL here.
+    // Not set by the projection, which is why this is not required.
+    public AccountStatus AccountStatus { get; init; }
+
+    // The most recent invitation, whatever became of it: used, withdrawn or still out.
+    // Null when none was ever sent.
+    public DateTimeOffset? InvitedAt { get; init; }
+
+    // The outstanding link's expiry — the latest invitation neither used nor withdrawn.
+    // Null when nothing is outstanding, which is both "never invited" and "already
+    // signed in". Carried so a row can say "expires Friday" without a second call.
+    public DateTimeOffset? InviteExpiresAt { get; init; }
+
+    // When an account was first attached to this record here. Null until one is, and
+    // the fact that decides Activated.
+    public DateTimeOffset? ActivatedAt { get; init; }
 }
 
 public sealed record EmployeeDto
@@ -330,6 +394,10 @@ public sealed record EmployeeDto
 
     public string? ManagerName { get; init; }
 
+    // The same fact as on the list row: nobody is recorded, so the owner answers for
+    // their approvals until somebody is. See the comment there.
+    public bool ReportsToOwner => ManagerId is null;
+
     public required int DirectReportCount { get; init; }
 
     public required EmployeeStatus Status { get; init; }
@@ -357,6 +425,18 @@ public sealed record EmployeeDto
     public IdentityDocumentsDto? IdentityDocuments { get; init; }
 
     public required OnboardingMethod OnboardingMethod { get; init; }
+
+    // The account side, the same four facts the list carries. On the profile too
+    // because "resend their invitation" is an action taken from the person's own page
+    // as often as from the directory, and the button cannot know whether to offer
+    // itself without this.
+    public AccountStatus AccountStatus { get; init; }
+
+    public DateTimeOffset? InvitedAt { get; init; }
+
+    public DateTimeOffset? InviteExpiresAt { get; init; }
+
+    public DateTimeOffset? ActivatedAt { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
 

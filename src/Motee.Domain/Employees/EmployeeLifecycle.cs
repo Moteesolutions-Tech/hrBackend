@@ -66,6 +66,45 @@ public static class EmployeeLifecycle
         return Allowed.TryGetValue(from, out EmployeeStatus[]? next) && next.Contains(to);
     }
 
+    // What the calendar says their status should be, or null if it has nothing to say.
+    //
+    // Nothing in the system moved a new hire to Active. Invitation created them Pending
+    // and accepting made them Onboarded, and there it stopped — so somebody who had been
+    // at their desk for a fortnight read as not employed, and every figure that counts
+    // people left them out. The date was on the record the whole time.
+    //
+    // Only the two before-they-start statuses are touched, and only forwards. Everything
+    // else is somebody's decision: coming off probation is a review, going on leave is a
+    // request, leaving is a process. A clock that moved those would be overruling people.
+    //
+    // Probation rather than Active where the company runs one for this kind of
+    // employment. Not an end date — see the probation-as-a-date proposal; this only
+    // decides which door they come in through, and either model works with it.
+    public static EmployeeStatus? Started(
+        EmployeeStatus status,
+        DateOnly? startDate,
+        DateOnly today,
+        int probationMonths)
+    {
+        if (status is not (EmployeeStatus.Pending or EmployeeStatus.Onboarded))
+        {
+            return null;
+        }
+
+        // Today or earlier. A hire added a fortnight after they started is employed the
+        // moment they are recorded rather than when the job next runs.
+        if (startDate is not DateOnly start || start > today)
+        {
+            return null;
+        }
+
+        EmployeeStatus became = probationMonths > 0
+            ? EmployeeStatus.Probation
+            : EmployeeStatus.Active;
+
+        return CanMove(status, became) ? became : null;
+    }
+
     public static IReadOnlyList<EmployeeStatus> NextFrom(EmployeeStatus from) =>
         from == EmployeeStatus.Deleted
             ? Allowed[from]

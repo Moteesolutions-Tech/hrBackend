@@ -39,11 +39,33 @@ public enum WorkflowScopeKind
     Department,
 }
 
-// Who does a task: anybody holding an access level, or one named person.
+// Who does a task: anybody holding an access level, one named person, or
+// somebody read off the person the run is about.
+//
+// The relative kinds exist because a run has exactly one subject, so "every
+// joiner fills in their own forms" is one task in one workflow rather than a
+// task per joiner that somebody has to remember to add. Without them a
+// workflow could not name the joiner at all: the Employee access level
+// resolved to an arbitrary existing employee, and never to the joiner, who is
+// Pending or Onboarded and so not in post.
 public enum AssigneeKind
 {
     AccessLevel,
     Employee,
+    Subject,
+    SubjectLineManager,
+    SubjectDepartmentHead,
+}
+
+// The same choices for whoever signs the work off, less Subject: nobody
+// reviews their own pack, and a joiner reviewing a joiner's task is the
+// rubber stamp the reviewer exists to prevent.
+public enum ReviewerKind
+{
+    AccessLevel,
+    Employee,
+    SubjectLineManager,
+    SubjectDepartmentHead,
 }
 
 public enum WorkflowTaskPriority
@@ -166,11 +188,14 @@ public class WorkflowTask : ITenantScoped
 
     public Guid? AssigneeEmployeeId { get; set; }
 
-    // Optional, and by access level only: a reviewer checks on behalf of a
-    // function rather than as an individual.
+    // Optional: somebody checks the work before it counts as done.
     public bool HasReviewer { get; set; }
 
+    public ReviewerKind ReviewerKind { get; set; } = ReviewerKind.AccessLevel;
+
     public Guid? ReviewerAccessLevelId { get; set; }
+
+    public Guid? ReviewerEmployeeId { get; set; }
 
     // Days from the run's anchor that this is due.
     public int? DueDayOffset { get; set; }
@@ -237,6 +262,11 @@ public enum WorkflowRefusal
     UnknownWorkflow,
     UnknownTask,
     NotYours,
+
+    // Two holders reached for the same queued task and this is the one who was
+    // second. A conflict rather than a refusal of the person: the work is real and
+    // somebody is doing it.
+    AlreadyClaimed,
 }
 
 public static class WorkflowRules
@@ -295,9 +325,17 @@ public static class WorkflowRules
             return WorkflowRefusal.TaskTitleRequired;
         }
 
-        bool hasAssignee = task.AssigneeKind == AssigneeKind.AccessLevel
-            ? task.AssigneeAccessLevelId is not null
-            : task.AssigneeEmployeeId is not null;
+        // The relative kinds name nobody here on purpose: who they are depends on
+        // the run, and the workflow is written once for every run there will ever
+        // be. A task that resolves to nobody when a run starts is unassigned with a
+        // reason on it, which is a problem with that person's record rather than
+        // with the workflow, and refusing to save the workflow would not fix it.
+        bool hasAssignee = task.AssigneeKind switch
+        {
+            AssigneeKind.AccessLevel => task.AssigneeAccessLevelId is not null,
+            AssigneeKind.Employee => task.AssigneeEmployeeId is not null,
+            _ => true,
+        };
 
         if (!hasAssignee)
         {
@@ -306,9 +344,14 @@ public static class WorkflowRules
 
         // The toggle on with nobody behind it leaves work that can be handed in
         // and never signed off.
-        return task.HasReviewer && task.ReviewerAccessLevelId is null
-            ? WorkflowRefusal.ReviewerRequired
-            : WorkflowRefusal.None;
+        bool hasReviewer = !task.HasReviewer || task.ReviewerKind switch
+        {
+            ReviewerKind.AccessLevel => task.ReviewerAccessLevelId is not null,
+            ReviewerKind.Employee => task.ReviewerEmployeeId is not null,
+            _ => true,
+        };
+
+        return hasReviewer ? WorkflowRefusal.None : WorkflowRefusal.ReviewerRequired;
     }
 
     // Dependencies arrive as positions in the submitted list, because the ids

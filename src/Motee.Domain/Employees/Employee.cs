@@ -122,6 +122,30 @@ public class Employee : ITenantScoped
 
     public string? Grade { get; set; }
 
+    // What they were hired on, from the offer they accepted.
+    //
+    // Two plain columns, not a pay record. Payroll is a later phase and will
+    // want effective dates, revisions and a history; this is the one figure
+    // that exists before any of that, and it exists whether or not payroll ever
+    // reads it. Without it the agreed salary lives only on a candidate offer
+    // nobody opens again, and HR retypes it into whatever comes next.
+    //
+    // Deliberately not maintained afterwards: this is the opening figure, not
+    // current pay. A raise does not belong here, and a column that sometimes
+    // means "starting" and sometimes "current" answers neither question.
+    public decimal? StartingSalary { get; set; }
+
+    public string? StartingSalaryCurrency { get; set; }
+
+    // The address the company issued them, where it issues one before day one.
+    //
+    // Never the address they sign in with. Email is the one they applied and
+    // were invited with, and it is the only one that has been proved to reach
+    // them — overwriting it with a mailbox that does not exist until their
+    // first morning would send the invitation nowhere. This is recorded so a
+    // directory and a handover can show it; nothing authenticates against it.
+    public string? WorkEmail { get; set; }
+
     // Exactly one per employee and always read with them, so columns rather than a
     // table. The form requires all three.
     public string? EmergencyContactName { get; set; }

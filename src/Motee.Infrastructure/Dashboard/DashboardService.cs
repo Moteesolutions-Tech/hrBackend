@@ -1268,6 +1268,12 @@ internal sealed class DashboardService(
                     step.InstanceId == instance.Id
                     && step.Status == ApprovalStepStatus.Pending
                     && step.ResolvedEmployeeId == null
+
+                    // The account, not just the employee record. A step the owner
+                    // stands in on has no employee behind it and is nobody's emergency:
+                    // without this, every first-joiner pack raises a Critical item
+                    // against a chain that is waiting on the person reading the panel.
+                    && step.ResolvedUserId == null
                     && step.ResolvedRoleId == null))
             .Select(instance => new Stuck(instance.Id, instance.DocumentType))
             .ToListAsync(cancellationToken);

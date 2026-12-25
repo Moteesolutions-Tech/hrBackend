@@ -10,6 +10,7 @@ using Motee.Application.Files;
 using Motee.Application.Notifications;
 using Motee.Domain.Auth;
 using Motee.Domain.Authorization;
+using Motee.Domain.Documents;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Identity;
@@ -78,12 +79,18 @@ internal sealed class EmployeeInvitationService(
                 MiddleName = request.MiddleName,
                 LastName = request.LastName,
                 Email = request.Email,
-                Phone = string.Empty,
+
+                // Empty only when nobody knows it. A hired candidate gave a
+                // number on their application and it used to be dropped here,
+                // so HR asked them for it again in week one.
+                Phone = request.Phone ?? string.Empty,
+
                 JobTitle = request.JobTitle,
                 DepartmentId = request.DepartmentId,
                 EmploymentType = request.EmploymentType,
                 ManagerId = request.ManagerId,
                 StartDate = request.StartDate,
+                WorkLocation = request.WorkLocation,
                 Status = EmployeeStatus.Pending,
             },
             OnboardingMethod.Invite,
@@ -95,6 +102,30 @@ internal sealed class EmployeeInvitationService(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
+
+        // The opening salary and the work address, where recruitment knew them.
+        //
+        // Written here rather than through EmployeeRequest because neither is a
+        // thing the employee form asks for: they come from an accepted offer,
+        // and adding them to the form's own request would offer HR a salary box
+        // on a screen that has nothing to do with pay.
+        if (request.StartingSalary is not null || request.WorkEmail is not null)
+        {
+            Employee? employee = await dbContext.Employees
+                .FirstOrDefaultAsync(
+                    found => found.Id == created.Employee!.Id, cancellationToken);
+
+            if (employee is not null)
+            {
+                employee.StartingSalary = request.StartingSalary;
+                employee.StartingSalaryCurrency = request.Currency;
+                employee.WorkEmail = request.WorkEmail ?? employee.WorkEmail;
+
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        await FileDocumentsAsync(created.Employee!.Id, request.Documents, now, cancellationToken);
 
         // The other use: an account at another company is no reason to refuse, and
         // only changes what the email asks for. They join with the password they have.
@@ -312,6 +343,100 @@ internal sealed class EmployeeInvitationService(
         dbContext.TenantMemberships.AnyAsync(
             membership => membership.UserId == userId && membership.TenantId == tenantId,
             cancellationToken);
+
+    // The CV, the cover letter and the signed offer, filed against the new
+    // employee by reference to files recruitment already holds.
+    //
+    // No bytes are copied. The upload is in stored_files once and both the
+    // candidate record and the employee's drawer point at it, so a company
+    // redacting or deleting it deals with one object rather than discovering a
+    // second copy later. That is also why this cannot simply call the document
+    // service's upload path, which exists to take new bytes.
+    //
+    // Failures here are deliberately not fatal. An employee with no CV attached
+    // is a smaller problem than a hire that did not happen because a file
+    // reference was stale, and the invitation is already written by this point.
+    private async Task FileDocumentsAsync(
+        Guid employeeId,
+        IReadOnlyList<InviteDocument>? documents,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (documents is null || documents.Count == 0)
+        {
+            return;
+        }
+
+        // Their personal drawer, made on first use. Shaped like the one the
+        // document service builds, because it is the same folder: a second
+        // root-level Personal folder for the same employee would become a
+        // second drawer and split their documents in two.
+        DocumentFolder? drawer = await dbContext.DocumentFolders
+            .FirstOrDefaultAsync(
+                folder => folder.OwnerEmployeeId == employeeId
+                    && folder.Type == FolderType.Personal
+                    && folder.ParentId == null,
+                cancellationToken);
+
+        if (drawer is null)
+        {
+            drawer = new DocumentFolder
+            {
+                Id = Guid.NewGuid(),
+                Name = "My documents",
+                Type = FolderType.Personal,
+                OwnerEmployeeId = employeeId,
+                CreatedAt = now,
+            };
+
+            dbContext.DocumentFolders.Add(drawer);
+        }
+
+        foreach (InviteDocument document in documents)
+        {
+            Guid id = Guid.NewGuid();
+
+            dbContext.HrDocuments.Add(new HrDocument
+            {
+                Id = id,
+                Name = document.Name,
+
+                // Not Contract, even for the offer letter. These are the papers
+                // behind the hire rather than the agreement itself, and filing
+                // them as contracts would put three documents in the tab that
+                // is meant to hold one.
+                Category = DocumentCategory.Other,
+
+                FolderId = drawer.Id,
+                Assignment = AssignmentScope.Specific,
+                CreatedAt = now,
+                UpdatedAt = now,
+            });
+
+            dbContext.DocumentVersions.Add(new DocumentVersion
+            {
+                Id = Guid.NewGuid(),
+                DocumentId = id,
+                Version = 1,
+                StoredFileId = document.FileId,
+                UploadedAt = now,
+            });
+
+            // Shared with them explicitly. The drawer is theirs, but these were
+            // put there by the company rather than uploaded by them, and the
+            // share is what the employee's own documents list reads.
+            dbContext.DocumentShares.Add(new DocumentShare
+            {
+                Id = Guid.NewGuid(),
+                DocumentId = id,
+                EmployeeId = employeeId,
+                Permission = DocumentPermission.ViewOnly,
+                SharedAt = now,
+            });
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
 
     private async Task<string> IssueTokenAsync(
         Guid employeeId,

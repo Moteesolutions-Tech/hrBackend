@@ -14,6 +14,7 @@ using Motee.Domain.Identity;
 using Motee.Domain.Employees;
 using Motee.Domain.Headcount;
 using Motee.Domain.Organisation;
+using Motee.Domain.Recruitment;
 using Motee.Domain.Workforce;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
@@ -42,6 +43,7 @@ public class WorkforceRequestTests(PostgresFixture fixture)
     private Guid _bolaId;
 
     private Guid _caraUserId;
+    private Guid _ownerUserId;
 
     private async Task<ServiceProvider> ArrangeAsync()
     {
@@ -60,6 +62,7 @@ public class WorkforceRequestTests(PostgresFixture fixture)
         Assert.True(registration.Succeeded, string.Join("; ", registration.Errors));
 
         _tenantId = registration.TenantId;
+        _ownerUserId = registration.UserId;
 
         ServiceProvider provider = fixture.BuildProvider(
             services => services.AddSingleton<TimeProvider>(_clock));
@@ -428,6 +431,81 @@ public class WorkforceRequestTests(PostgresFixture fixture)
             await Workforce(provider).DeleteAsync(draft.Id));
     }
 
+    // The chain's first step asks for the line manager, and plenty of people have
+    // none — anybody at the top of their own reporting line, and every employee of
+    // a company on its first week. The request used to start, strand on that step,
+    // and sit there undecidable by anyone including the person who raised it.
+    //
+    // The owner stands in now, so it goes to somebody who can actually clear it.
+    [SkippableFact]
+    public async Task ARequestFromSomebodyWithNoLineManagerGoesToTheOwner()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // Bola raises it, with nobody above them.
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee bola = await seed.Employees.FirstAsync(row => row.Id == _bolaId);
+            bola.ManagerId = null;
+            await seed.SaveChangesAsync();
+        }
+
+        WorkforceRequestDto draft = await DraftAsync(provider, Asking());
+        WorkforceRequestResult sent = await Workforce(provider).SubmitAsync(draft.Id);
+
+        Assert.True(sent.Succeeded, $"{sent.Outcome}: {sent.Reason}");
+
+        WorkforceRequestDto submitted = (await Workforce(provider).GetAsync(draft.Id))!;
+
+        Assert.Equal(WorkforceRequestStatus.PendingApproval, submitted.Status);
+        Assert.NotNull(submitted.ApprovalInstanceId);
+
+        ApprovalDto chain = (await Resolve<IApprovalService>(provider)
+            .GetAsync(submitted.ApprovalInstanceId!.Value, Viewer.Everything))!;
+
+        // Waiting on the owner's account, and not reading as stuck.
+        Assert.False(chain.IsBlocked);
+        Assert.Equal(_ownerUserId, chain.CurrentStep!.ResolvedUserId);
+    }
+
+    // The refusal that remains: no route at all. Somebody deactivated the chain, so
+    // there is nothing to route to and nothing to stand in on — refused at
+    // submission, with the draft left exactly as it was.
+    [SkippableFact]
+    public async Task ARequestWithNoApprovalRouteIsRefusedRatherThanStranded()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            List<ApprovalTemplate> routes = await seed.ApprovalTemplates
+                .Where(template =>
+                    template.DocumentType == ApprovalDocumentTypes.WorkforceRequest)
+                .ToListAsync();
+
+            foreach (ApprovalTemplate route in routes)
+            {
+                route.IsActive = false;
+            }
+
+            await seed.SaveChangesAsync();
+        }
+
+        WorkforceRequestDto draft = await DraftAsync(provider, Asking());
+        WorkforceRequestResult sent = await Workforce(provider).SubmitAsync(draft.Id);
+
+        Assert.Equal(WorkforceRequestOutcome.CouldNotStartApproval, sent.Outcome);
+
+        // Still a draft, with no reference burned and no chain behind it.
+        WorkforceRequestDto after = (await Workforce(provider).GetAsync(draft.Id))!;
+
+        Assert.Equal(WorkforceRequestStatus.Draft, after.Status);
+        Assert.Null(after.Reference);
+        Assert.Null(after.ApprovalInstanceId);
+    }
+
     // ── the chain decides the status ────────────────────────────────────────
 
     [SkippableFact]
@@ -624,6 +702,294 @@ public class WorkforceRequestTests(PostgresFixture fixture)
             row => row.DepartmentId == _engineeringId);
 
         Assert.Equal(RecruitmentPipelineStage.RequestRaised, after.RecruitmentStage);
+    }
+
+    // ── what the vacancy inherits ───────────────────────────────────────────
+    //
+    // The conversion used to carry the position, the department and the
+    // openings and drop everything else, so the vacancy could not answer what
+    // it had been authorised to spend or against which cost centre — the two
+    // things the chain had actually decided.
+
+    private async Task<VacancyDto> ApprovedVacancyAsync(
+        ServiceProvider provider,
+        WorkforceRequestRequest? asking = null,
+        Guid? hiringManagerId = null)
+    {
+        WorkforceRequestDto draft = await DraftAsync(provider, asking ?? Asking());
+
+        await Workforce(provider).SubmitAsync(draft.Id);
+        await ApproveChainAsync(provider, draft.Id);
+
+        WorkforceRequestResult converted =
+            await Workforce(provider).ConvertToVacancyAsync(draft.Id, hiringManagerId);
+
+        Assert.True(converted.Succeeded, converted.Outcome.ToString());
+
+        return (await Resolve<IVacancyService>(provider)
+            .GetAsync(converted.Request!.VacancyId!.Value))!;
+    }
+
+    [SkippableFact]
+    public async Task TheVacancyCarriesWhatTheChainSignedOff()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid unitId = (await Resolve<IBusinessUnitService>(provider)
+            .CreateAsync(new BusinessUnitRequest { Name = "Product", Code = "PRD" }))
+            .BusinessUnit!.Id;
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider, Asking() with
+        {
+            Grade = "L5",
+            BusinessUnitId = unitId,
+            HiringReason = HiringReason.Replacement,
+        });
+
+        Assert.Equal(120_000m, vacancy.BudgetEstimate);
+        Assert.Equal("NGN", vacancy.Currency);
+        Assert.Equal("ENG-01", vacancy.CostCentreCode);
+        Assert.Equal("L5", vacancy.Grade);
+        Assert.Equal(unitId, vacancy.BusinessUnitId);
+        Assert.Equal(HiringReason.Replacement, vacancy.HiringReason);
+    }
+
+    // The link back, so a vacancy can say which authorisation it came from
+    // rather than leaving the request as the only end that knows.
+    [SkippableFact]
+    public async Task TheVacancyNamesTheRequestItCameFrom()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        WorkforceRequestDto draft = await DraftAsync(provider, Asking());
+
+        await Workforce(provider).SubmitAsync(draft.Id);
+        await ApproveChainAsync(provider, draft.Id);
+
+        WorkforceRequestResult converted =
+            await Workforce(provider).ConvertToVacancyAsync(draft.Id);
+
+        VacancyDto vacancy = (await Resolve<IVacancyService>(provider)
+            .GetAsync(converted.Request!.VacancyId!.Value))!;
+
+        Assert.Equal(draft.Id, vacancy.WorkforceRequestId);
+    }
+
+    // The justification is the case for hiring somebody, not the advert. It
+    // was being published to candidates as the description of the job.
+    [SkippableFact]
+    public async Task TheCaseForHiringIsAnInternalNoteAndNotTheAdvert()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider);
+
+        Assert.Equal("Two leavers and a roadmap we have committed to.", vacancy.InternalNote);
+        Assert.Null(vacancy.JobDescription);
+    }
+
+    // ── authorised once ─────────────────────────────────────────────────────
+
+    // A chain for job vacancies, asking the line manager. Absent by default,
+    // which is why only the companies who had configured their approvals most
+    // carefully ever hit the double sign-off.
+    private static async Task VacancyChainAsync(ServiceProvider provider)
+    {
+        ApprovalTemplateResult created = await Resolve<IApprovalTemplateService>(provider)
+            .CreateAsync(new ApprovalTemplateRequest
+            {
+                DocumentType = ApprovalDocumentTypes.JobRequisition,
+                Name = "Role sign-off",
+                IsDefault = true,
+                Steps =
+                [
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "Line manager",
+                        Approver = ApproverResolver.LineManager,
+                        Required = true,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+    }
+
+    [SkippableFact]
+    public async Task AConvertedVacancyIsNotSentRoundTheSameApproversAgain()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await VacancyChainAsync(provider);
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider);
+
+        VacancyResult submitted = await Resolve<IVacancyService>(provider)
+            .SubmitAsync(vacancy.Id);
+
+        Assert.True(submitted.Succeeded, submitted.Outcome.ToString());
+        Assert.Equal(VacancyStatus.Approved, submitted.Vacancy!.Status);
+
+        // No second chain was started, so nothing is sitting in anybody's queue
+        // waiting to agree to a decision that has already been made.
+        Assert.Null(submitted.Vacancy.ApprovalInstanceId);
+    }
+
+    // Without the exemption this is refused as unapproved — at exactly the
+    // companies that have a chain configured.
+    [SkippableFact]
+    public async Task AConvertedVacancyIsAdvertisedWithoutASecondSignOff()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await VacancyChainAsync(provider);
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider);
+
+        // HR writes the advert the conversion deliberately left empty.
+        VacancyResult written = await Resolve<IVacancyService>(provider).UpdateAsync(
+            vacancy.Id,
+            Advertising(vacancy));
+
+        Assert.True(written.Succeeded, written.Outcome.ToString());
+        Assert.Equal(VacancyStatus.Draft, written.Vacancy!.Status);
+
+        VacancyResult published = await Resolve<IVacancyService>(provider)
+            .PublishAsync(vacancy.Id);
+
+        Assert.True(published.Succeeded, published.Outcome.ToString());
+        Assert.Equal(VacancyStatus.Open, published.Vacancy!.Status);
+    }
+
+    // Writing the advert must not quietly drop what Finance authorised: the
+    // edit screen does not show the budget, so it posts the fields it knows.
+    [SkippableFact]
+    public async Task WritingTheAdvertDoesNotDiscardTheAuthorisedBudget()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider);
+
+        await Resolve<IVacancyService>(provider).UpdateAsync(vacancy.Id, Advertising(vacancy));
+
+        VacancyDto after = (await Resolve<IVacancyService>(provider).GetAsync(vacancy.Id))!;
+
+        Assert.Equal(120_000m, after.BudgetEstimate);
+        Assert.Equal("ENG-01", after.CostCentreCode);
+        Assert.Equal(vacancy.WorkforceRequestId, after.WorkforceRequestId);
+    }
+
+    // And must not let the figures be edited away either. The chain decided
+    // them; an edit here would make the authorisation a formality.
+    [SkippableFact]
+    public async Task TheAuthorisedBudgetIsNotEditedOnTheVacancy()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider);
+
+        await Resolve<IVacancyService>(provider).UpdateAsync(
+            vacancy.Id,
+            Advertising(vacancy) with
+            {
+                BudgetEstimate = 900_000m,
+                CostCentreCode = "SOMEBODY-ELSES",
+            });
+
+        VacancyDto after = (await Resolve<IVacancyService>(provider).GetAsync(vacancy.Id))!;
+
+        Assert.Equal(120_000m, after.BudgetEstimate);
+        Assert.Equal("ENG-01", after.CostCentreCode);
+    }
+
+    // A vacancy nobody authorised has no such record to protect, so its own
+    // figures stay editable.
+    [SkippableFact]
+    public async Task AVacancyRaisedDirectlyKeepsItsFiguresEditable()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        VacancyRequest role = new()
+        {
+            PositionTitle = "Backend engineer",
+            DepartmentId = _engineeringId,
+            HiringManagerId = _bolaId,
+            EmploymentType = EmploymentType.FullTime,
+            Location = "Lagos",
+            JobDescription = "Build and run the platform.",
+            BudgetEstimate = 50_000m,
+            CostCentreCode = "ENG-01",
+        };
+
+        VacancyResult created = await Resolve<IVacancyService>(provider).CreateAsync(role);
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        await Resolve<IVacancyService>(provider).UpdateAsync(
+            created.Vacancy!.Id,
+            role with { BudgetEstimate = 75_000m, CostCentreCode = "ENG-02" });
+
+        VacancyDto after = (await Resolve<IVacancyService>(provider)
+            .GetAsync(created.Vacancy.Id))!;
+
+        Assert.Equal(75_000m, after.BudgetEstimate);
+        Assert.Equal("ENG-02", after.CostCentreCode);
+    }
+
+    // What the edit screen posts: the advert, and the fields it can see.
+    private static VacancyRequest Advertising(VacancyDto vacancy) => new()
+    {
+        PositionTitle = vacancy.PositionTitle,
+        DepartmentId = vacancy.DepartmentId,
+        HiringManagerId = vacancy.HiringManagerId,
+        EmploymentType = vacancy.EmploymentType,
+        Location = vacancy.Location,
+        Openings = vacancy.Openings,
+        TargetStartDate = vacancy.TargetStartDate,
+        JobDescription = "Build and run the platform.",
+    };
+
+    // ── who runs the hiring ─────────────────────────────────────────────────
+    //
+    // It was always whoever raised the request, which made an administrator
+    // raising headcount on another team's behalf the hiring manager for it.
+
+    [SkippableFact]
+    public async Task TheHiringManagerIsTheDepartmentsHeadWhenThereIsOne()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Resolve<IDepartmentService>(provider).UpdateAsync(
+            _engineeringId,
+            new DepartmentRequest { Name = "Engineering", Code = "ENG", HeadEmployeeId = _caraId });
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider);
+
+        Assert.Equal(_caraId, vacancy.HiringManagerId);
+    }
+
+    [SkippableFact]
+    public async Task TheHiringManagerIsNamedAtConversionWhenItIsSomebodyElse()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Resolve<IDepartmentService>(provider).UpdateAsync(
+            _engineeringId,
+            new DepartmentRequest { Name = "Engineering", Code = "ENG", HeadEmployeeId = _caraId });
+
+        VacancyDto vacancy = await ApprovedVacancyAsync(provider, hiringManagerId: _bolaId);
+
+        Assert.Equal(_bolaId, vacancy.HiringManagerId);
     }
 
     // ── the queue ───────────────────────────────────────────────────────────

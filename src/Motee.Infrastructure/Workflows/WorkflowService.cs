@@ -4,6 +4,8 @@ using Motee.Application.Tenancy;
 using Motee.Application.Workflows;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
+using Motee.Domain.Onboarding;
+using Motee.Domain.Organisation;
 using Motee.Domain.Workflows;
 using Motee.Infrastructure.Common;
 using Motee.Infrastructure.Persistence;
@@ -22,6 +24,10 @@ internal sealed class WorkflowService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
+
+    // Applying a workflow to the people already underway starts runs, and a run is
+    // started in exactly one place.
+    IWorkflowRunService runs,
     TimeProvider timeProvider) : IWorkflowService
 {
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
@@ -362,7 +368,144 @@ internal sealed class WorkflowService(
         return WorkflowResult.Done();
     }
 
+    public async Task<ApplyResult> ApplyToOpenAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Workflow? workflow = await dbContext.Workflows
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+
+        if (workflow is null)
+        {
+            return ApplyResult.Failed(WorkflowOutcome.NotFound);
+        }
+
+        DateOnly today = await _calendar.TodayAsync(cancellationToken);
+
+        if (!WorkflowRules.IsRunnable(workflow, today))
+        {
+            return ApplyResult.Failed(
+                WorkflowOutcome.Refused,
+                "Only a live workflow can be applied to the people already underway.");
+        }
+
+        // The people an event is about, for the two events that have records sitting
+        // open: joiners and leavers. The recruitment events are about vacancies and
+        // candidates, which move through screens of their own rather than waiting in a
+        // list for a checklist to arrive.
+        if (workflow.TriggerEvent is not (WorkflowTriggerEvent.OnboardingInitiated
+            or WorkflowTriggerEvent.PreboardingInitiated
+            or WorkflowTriggerEvent.OffboardingInitiated))
+        {
+            return ApplyResult.Failed(
+                WorkflowOutcome.Refused,
+                "This workflow is not started by an event with records waiting on it.");
+        }
+
+        List<Subject> subjects =
+            workflow.TriggerEvent == WorkflowTriggerEvent.OffboardingInitiated
+                ? await LeaversAsync(cancellationToken)
+                : await JoinersAsync(cancellationToken);
+
+        int started = 0;
+        int skipped = 0;
+
+        foreach (Subject subject in subjects)
+        {
+            // Does this workflow cover this person? The same question the trigger asks
+            // when somebody is hired — scope and employment type both — so applying it
+            // afterwards cannot reach people the event itself would have passed over.
+            Workflow? applies = WorkflowSelection.Best(
+                [workflow],
+                workflow.TriggerEvent.Value,
+                subject.DepartmentId,
+                await EmploymentTypeNames.ForAsync(
+                    dbContext, subject.EmploymentType, cancellationToken),
+                today);
+
+            if (applies is null)
+            {
+                continue;
+            }
+
+            if (await dbContext.WorkflowRuns.AnyAsync(
+                    run => run.WorkflowId == workflow.Id
+                        && run.SubjectKind == subject.Kind
+                        && run.SubjectId == subject.Id,
+                    cancellationToken))
+            {
+                skipped++;
+                continue;
+            }
+
+            RunResult run = await runs.StartAsync(
+                new StartRunRequest
+                {
+                    WorkflowId = workflow.Id,
+                    SubjectKind = subject.Kind,
+                    SubjectId = subject.Id,
+                    SubjectName = subject.Name,
+                    AnchorOn = subject.AnchorOn,
+                    Trigger = workflow.TriggerEvent,
+                },
+                cancellationToken);
+
+            if (run.Succeeded)
+            {
+                started++;
+            }
+        }
+
+        return ApplyResult.Ok(started, skipped);
+    }
+
     // ── shared ──────────────────────────────────────────────────────────────
+
+    private sealed record Subject(
+        RunSubjectKind Kind,
+        Guid Id,
+        string Name,
+        Guid? DepartmentId,
+        EmploymentType? EmploymentType,
+        DateOnly? AnchorOn);
+
+    // Onboarding records still open, with their joiner's department and kind of
+    // employment: the facts the scope rules are judged against.
+    private async Task<List<Subject>> JoinersAsync(CancellationToken cancellationToken) =>
+        await dbContext.OnboardingRecords
+            .AsNoTracking()
+            .Where(record => record.Stage != OnboardingStage.Completed
+                && record.CompletedAt == null)
+            .Join(
+                dbContext.Employees.AsNoTracking(),
+                record => record.EmployeeId,
+                employee => employee.Id,
+                (record, employee) => new Subject(
+                    RunSubjectKind.OnboardingRecord,
+                    record.Id,
+                    employee.FirstName + " " + employee.LastName,
+                    employee.DepartmentId,
+                    employee.EmploymentType,
+                    employee.StartDate))
+            .ToListAsync(cancellationToken);
+
+    private async Task<List<Subject>> LeaversAsync(CancellationToken cancellationToken) =>
+        await dbContext.OffboardingRecords
+            .AsNoTracking()
+            .Where(record => record.CompletedAt == null)
+            .Join(
+                dbContext.Employees.AsNoTracking(),
+                record => record.EmployeeId,
+                employee => employee.Id,
+                (record, employee) => new Subject(
+                    RunSubjectKind.OffboardingRecord,
+                    record.Id,
+                    employee.FirstName + " " + employee.LastName,
+                    employee.DepartmentId,
+                    employee.EmploymentType,
+                    record.LastWorkingDate))
+            .ToListAsync(cancellationToken);
 
     private Guid? UserId() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
@@ -425,8 +568,14 @@ internal sealed class WorkflowService(
                     ? task.AssigneeEmployeeId
                     : null,
                 HasReviewer = task.HasReviewer,
+                ReviewerKind = task.ReviewerKind,
                 ReviewerAccessLevelId = task.HasReviewer
+                    && task.ReviewerKind == ReviewerKind.AccessLevel
                     ? task.ReviewerAccessLevelId
+                    : null,
+                ReviewerEmployeeId = task.HasReviewer
+                    && task.ReviewerKind == ReviewerKind.Employee
+                    ? task.ReviewerEmployeeId
                     : null,
                 DueDayOffset = task.DueDayOffset,
                 ExpectedDurationDays = task.ExpectedDurationDays,
@@ -465,6 +614,11 @@ internal sealed class WorkflowService(
                 .Where(task => task.AssigneeKind == AssigneeKind.Employee
                     && task.AssigneeEmployeeId is not null)
                 .Select(task => task.AssigneeEmployeeId!.Value),
+            .. request.Tasks
+                .Where(task => task.HasReviewer
+                    && task.ReviewerKind == ReviewerKind.Employee
+                    && task.ReviewerEmployeeId is not null)
+                .Select(task => task.ReviewerEmployeeId!.Value),
             .. request.OwnerEmployeeId is Guid owner ? (Guid[])[owner] : [],
         ];
 
@@ -488,7 +642,9 @@ internal sealed class WorkflowService(
                     && task.AssigneeAccessLevelId is not null)
                 .Select(task => task.AssigneeAccessLevelId!.Value),
             .. request.Tasks
-                .Where(task => task.HasReviewer && task.ReviewerAccessLevelId is not null)
+                .Where(task => task.HasReviewer
+                    && task.ReviewerKind == ReviewerKind.AccessLevel
+                    && task.ReviewerAccessLevelId is not null)
                 .Select(task => task.ReviewerAccessLevelId!.Value),
         ];
 
@@ -647,8 +803,10 @@ internal sealed class WorkflowService(
         List<Guid> employeeIds =
         [
             .. tasks
-                .Where(task => task.AssigneeEmployeeId is not null)
-                .Select(task => task.AssigneeEmployeeId!.Value)
+                .SelectMany(task => (Guid?[])
+                    [task.AssigneeEmployeeId, task.ReviewerEmployeeId])
+                .Where(id => id is not null)
+                .Select(id => id!.Value)
                 .Distinct(),
         ];
 
@@ -733,9 +891,14 @@ internal sealed class WorkflowService(
                             ? [people.GetValueOrDefault(named) ?? "Unknown"]
                             : []),
                     HasReviewer = task.HasReviewer,
+                    ReviewerKind = task.ReviewerKind,
                     ReviewerAccessLevelId = task.ReviewerAccessLevelId,
                     ReviewerAccessLevelName = task.ReviewerAccessLevelId is Guid reviewerId
                         ? levels.GetValueOrDefault(reviewerId)
+                        : null,
+                    ReviewerEmployeeId = task.ReviewerEmployeeId,
+                    ReviewerEmployeeName = task.ReviewerEmployeeId is Guid reviewerPerson
+                        ? people.GetValueOrDefault(reviewerPerson)
                         : null,
                     DueDayOffset = task.DueDayOffset,
                     ExpectedDurationDays = task.ExpectedDurationDays,

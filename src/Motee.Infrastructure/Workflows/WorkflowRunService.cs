@@ -19,6 +19,10 @@ internal sealed class WorkflowRunService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
+
+    // The narrow interface, not IOnboardingService: onboarding starts runs through the
+    // trigger, so depending on the whole service here would be a circle.
+    Application.Onboarding.IOnboardingCompletion onboarding,
     TimeProvider timeProvider) : IWorkflowRunService
 {
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
@@ -159,7 +163,15 @@ internal sealed class WorkflowRunService(
 
         List<WorkItemDto> todo = [];
         List<WorkItemDto> review = [];
+        List<WorkItemDto> queue = [];
         List<WorkItemDto> others = [];
+
+        // Which department each run is scoped to, so a queue is offered to the holders
+        // it was meant for rather than to every holder in the company.
+        Dictionary<Guid, Guid?> scopes = await ScopesAsync(runs, cancellationToken);
+
+        // Asked once per access level and scope, not once per task.
+        Dictionary<(Guid Level, Guid? Scope), bool> holds = [];
 
         foreach (RunTask task in tasks)
         {
@@ -177,13 +189,25 @@ internal sealed class WorkflowRunService(
                 [.. tasks.Where(other => other.RunId == task.RunId)];
 
             WorkItemDto item = Item(run, task, siblings, today);
+            Guid? scope = scopes.GetValueOrDefault(run.Id);
 
             // Work handed in is the reviewer's, not the doer's. It leaves the
             // list of whoever did it rather than sitting there looking
             // outstanding, which is the whole point of having a reviewer.
             if (task.State == RunTaskState.AwaitingApproval)
             {
-                if (task.ReviewerEmployeeId == employeeId)
+                bool mineToSignOff = task.ReviewerEmployeeId == employeeId
+                    || (task.HasReviewer
+                        && task.ReviewerEmployeeId is null
+                        && task.ReviewerAccessLevelId is Guid reviewLevel
+
+                        // Not the person who did it: signing off your own work is the
+                        // one thing a reviewer exists to prevent.
+                        && task.AssigneeEmployeeId != employeeId
+                        && await HoldsAsync(
+                            holds, employeeId, reviewLevel, scope, cancellationToken));
+
+                if (mineToSignOff)
                 {
                     review.Add(item);
                 }
@@ -201,7 +225,18 @@ internal sealed class WorkflowRunService(
             {
                 todo.Add(item);
             }
-            else if (IsInvolved(siblings, employeeId))
+            else if (RunProgress.IsQueued(task)
+                && await HoldsAsync(
+                    holds, employeeId, task.AssigneeAccessLevelId!.Value, scope,
+                    cancellationToken))
+            {
+                // Nobody's yet, and theirs to take. Kept apart from Todo because it is
+                // not an instruction: somebody else may well pick it up first, and a
+                // queue of twenty in a to-do list reads as twenty things owed.
+                queue.Add(item);
+            }
+            else if (await IsInvolvedAsync(
+                holds, siblings, employeeId, scope, cancellationToken))
             {
                 // Somebody else's step on a run this person is also on, so a
                 // line manager can see what is holding their hire up.
@@ -214,6 +249,7 @@ internal sealed class WorkflowRunService(
             EmployeeId = employeeId,
             Todo = Ordered(todo),
             Review = Ordered(review),
+            Queue = Ordered(queue),
             Others = Ordered(others),
         };
     }
@@ -294,17 +330,20 @@ internal sealed class WorkflowRunService(
             SubjectName = await SubjectNameAsync(request, cancellationToken),
             AnchorOn = anchor,
             Context = [.. context],
-            StartedByUserId = UserId(),
+
+            // Nobody, when a lifecycle event started it. The trigger beside this
+            // records why the run exists, which is the useful fact; naming whoever
+            // happened to be making the request that hired somebody would attribute
+            // their onboarding checklist to them, and a run held by its own offset and
+            // started hours later by a job has no such person at all. Null for the
+            // system is the same answer the cancelled-by field gives.
+            StartedByUserId = request.Trigger is null ? UserId() : null,
             StartedAt = now,
             UpdatedAt = now,
         };
 
-        Guid? scopeDepartmentId = workflow.ScopeKind == WorkflowScopeKind.Department
-            ? workflow.ScopeDepartmentId
-            : null;
-
         List<RunTask> tasks = await MaterialiseAsync(
-            run, workflow, template, context, scopeDepartmentId, now, cancellationToken);
+            run, template, context, now, cancellationToken);
 
         dbContext.WorkflowRuns.Add(run);
         dbContext.RunTasks.AddRange(tasks);
@@ -347,6 +386,160 @@ internal sealed class WorkflowRunService(
         string? note,
         CancellationToken cancellationToken = default) =>
         MoveAsync(runId, taskId, RunTaskAction.Skip, note, cancellationToken);
+
+    // Taking a task out of its queue. The first holder to ask owns it.
+    //
+    // The claim is a conditional update rather than a read, a check and a write: two
+    // people pressing at the same moment is the normal case for a queue, not a rare
+    // one, and the loser has to be told rather than quietly overwriting the winner.
+    public async Task<RunResult> ClaimTaskAsync(
+        Guid runId,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        (WorkflowRun? run, RunTask? task) =
+            await FindAsync(runId, taskId, cancellationToken);
+
+        if (run is null || task is null)
+        {
+            return RunResult.Failed(WorkflowOutcome.NotFound);
+        }
+
+        if (run.CancelledAt is not null)
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotRunnable, "This run was cancelled.");
+        }
+
+        if (RunProgress.IsSettled(task.State))
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotRunnable, "This work is already finished.");
+        }
+
+        if (!RunProgress.IsQueued(task))
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.AlreadyClaimed,
+                task.AssigneeEmployeeId is null
+                    ? "This task is not in a queue anybody can claim."
+                    : $"{task.AssigneeName} is already doing this.");
+        }
+
+        return await TakeAsync(run, task, cancellationToken)
+            ?? RunResult.Ok(await DescribeAsync(run, cancellationToken));
+    }
+
+    // The claim itself, for a task already known to be in a queue. Null means it is
+    // theirs; anything else is why it is not.
+    private async Task<RunResult?> TakeAsync(
+        WorkflowRun run,
+        RunTask task,
+        CancellationToken cancellationToken)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return RunResult.Failed(WorkflowOutcome.EmployeeNotFound);
+        }
+
+        if (!await HoldsAsync(me, task.AssigneeAccessLevelId!.Value, run, cancellationToken))
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotYours,
+                $"This is {task.AssigneeName}'s to pick up.");
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        string name = (await NamesAsync([me], cancellationToken))
+            .GetValueOrDefault(me) ?? task.AssigneeName;
+
+        // Conditional on nobody having taken it in the meantime: the database decides
+        // the winner, and a second claim updates no rows.
+        int claimed = await dbContext.RunTasks
+            .Where(row => row.Id == task.Id && row.AssigneeEmployeeId == null)
+            .ExecuteUpdateAsync(
+                update => update
+                    .SetProperty(row => row.AssigneeEmployeeId, me)
+                    .SetProperty(row => row.AssigneeName, name)
+                    .SetProperty(row => row.ClaimedAt, now)
+                    .SetProperty(row => row.UpdatedAt, now),
+                cancellationToken);
+
+        if (claimed == 0)
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.AlreadyClaimed, "Somebody else has just taken this.");
+        }
+
+        // The tracked copy is behind the update above, which went straight to the row.
+        await dbContext.Entry(task).ReloadAsync(cancellationToken);
+
+        return null;
+    }
+
+    // Putting it back. Theirs alone to give up: anybody else moving it is a reassignment,
+    // which is HR's control and says who took it off them.
+    public async Task<RunResult> ReleaseTaskAsync(
+        Guid runId,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        (WorkflowRun? run, RunTask? task) =
+            await FindAsync(runId, taskId, cancellationToken);
+
+        if (run is null || task is null)
+        {
+            return RunResult.Failed(WorkflowOutcome.NotFound);
+        }
+
+        if (run.CancelledAt is not null)
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotRunnable, "This run was cancelled.");
+        }
+
+        if (task.AssigneeKind != AssigneeKind.AccessLevel
+            || task.AssigneeAccessLevelId is not Guid levelId)
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotYours,
+                "This task was given to somebody in particular, so there is no queue to "
+                    + "put it back into.");
+        }
+
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me
+            || task.AssigneeEmployeeId != me)
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotYours, "This is not yours to put back.");
+        }
+
+        if (RunProgress.IsSettled(task.State) || task.State == RunTaskState.AwaitingApproval)
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotRunnable,
+                "This has already been handed in.");
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        task.AssigneeEmployeeId = null;
+        task.AssigneeName = (await LevelNamesAsync([levelId], cancellationToken))
+            .GetValueOrDefault(levelId) ?? "Unassigned";
+        task.ClaimedAt = null;
+
+        // Back to the start, so the next holder does not inherit a half-started task
+        // that reads as though they began it.
+        task.State = RunTaskState.NotStarted;
+        task.StartedAt = null;
+        task.UpdatedAt = now;
+
+        run.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return RunResult.Ok(await DescribeAsync(run, cancellationToken));
+    }
 
     public async Task<RunResult> ReassignTaskAsync(
         Guid runId,
@@ -394,6 +587,11 @@ internal sealed class WorkflowRunService(
         task.AssigneeAccessLevelId = null;
         task.AssigneeEmployeeId = employeeId;
         task.AssigneeName = $"{employee.FirstName} {employee.LastName}";
+
+        // It is somebody's now, so it is out of any queue, and whatever stopped it
+        // resolving in the first place has been answered by hand.
+        task.ClaimedAt = null;
+        task.UnassignedReason = null;
         task.UpdatedAt = timeProvider.GetUtcNow();
 
         run.UpdatedAt = task.UpdatedAt;
@@ -480,6 +678,36 @@ internal sealed class WorkflowRunService(
             }
         }
 
+        // Picking work up out of a queue is implicit in starting or handing it in:
+        // making somebody press claim and then press start is a second button for one
+        // decision, and a task handed in by a holder who never claimed it would stay
+        // unowned and read as still anybody's.
+        //
+        // Tried rather than required. The refusal is swallowed because the people this
+        // turns away are the ones who were always allowed to settle a task: HR acting
+        // for a team, and the owner, who holds no employee record at all and so can
+        // never be a holder of anything. They settle it without taking it, which is the
+        // honest record — nobody in that team did the work. The claim endpoint is where
+        // holding the level is actually required.
+        if (action is RunTaskAction.Start or RunTaskAction.Submit
+            && RunProgress.IsQueued(task))
+        {
+            await TakeAsync(run, task, cancellationToken);
+        }
+
+        // Signing off work you did yourself is not a review, and a queue makes it
+        // possible for the first time: the doer may hold the reviewing level too.
+        if (action == RunTaskAction.Approve
+            && task.HasReviewer
+            && task.ReviewerEmployeeId is null
+            && task.AssigneeEmployeeId is Guid doer
+            && doer == await currentEmployee.IdAsync(cancellationToken))
+        {
+            return RunResult.Refused(
+                WorkflowRefusal.NotYours,
+                "Somebody else has to sign off work you did yourself.");
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         switch (action)
@@ -534,6 +762,20 @@ internal sealed class WorkflowRunService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // Settling a task can be the last thing a joiner's onboarding was waiting for.
+        // The acceptance criterion is exactly this: approving the final required task
+        // completes the onboarding without a further click.
+        //
+        // Attempted on any settling move, not just the last one — the completion service
+        // decides, because only it knows about the other two gates. Nothing here reads
+        // its answer: a run task succeeding must not depend on an onboarding record this
+        // run may not even be about.
+        if (run.SubjectKind == RunSubjectKind.OnboardingRecord
+            && RunProgress.IsSettled(task.State))
+        {
+            await onboarding.TryCompleteAsync(run.SubjectId, cancellationToken);
+        }
+
         return RunResult.Ok(await DescribeAsync(run, cancellationToken));
     }
 
@@ -561,10 +803,8 @@ internal sealed class WorkflowRunService(
     // doer is resolved to a person, and the day offset becomes a real date.
     private async Task<List<RunTask>> MaterialiseAsync(
         WorkflowRun run,
-        Workflow workflow,
         IReadOnlyList<WorkflowTask> template,
         IReadOnlyList<WorkflowCondition> context,
-        Guid? scopeDepartmentId,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -575,24 +815,35 @@ internal sealed class WorkflowRunService(
             runTaskIds[task.Id] = Guid.NewGuid();
         }
 
-        Dictionary<Guid, Resolved> byLevel = [];
+        // The access level's own name, which is what a queued task reads as. No holder
+        // is picked: the task belongs to the function until somebody takes it.
+        Dictionary<Guid, string> levelNames = await LevelNamesAsync(
+            [
+                .. template
+                    .SelectMany(task => (Guid?[])
+                        [task.AssigneeAccessLevelId, task.ReviewerAccessLevelId])
+                    .Where(id => id is not null)
+                    .Select(id => id!.Value)
+                    .Distinct(),
+            ],
+            cancellationToken);
 
-        foreach (Guid accessLevelId in template
-            .SelectMany(task => (Guid?[])
-                [task.AssigneeAccessLevelId, task.ReviewerAccessLevelId])
-            .Where(id => id is not null)
-            .Select(id => id!.Value)
-            .Distinct())
-        {
-            byLevel[accessLevelId] = await ResolveAsync(
-                accessLevelId, scopeDepartmentId, cancellationToken);
-        }
+        // Who the run is about, and the two people read off them. Asked once for the
+        // whole run, and only when some task actually says it wants them.
+        Relatives relatives = template.Any(task =>
+                RelativeAssignee.IsRelative(task.AssigneeKind)
+                || (task.HasReviewer && RelativeAssignee.IsRelative(task.ReviewerKind)))
+            ? await RelativesAsync(run, cancellationToken)
+            : new Relatives(null, null, null);
 
         Dictionary<Guid, string> named = await NamesAsync(
             [
                 .. template
-                    .Where(task => task.AssigneeEmployeeId is not null)
-                    .Select(task => task.AssigneeEmployeeId!.Value)
+                    .SelectMany(task => (Guid?[])
+                        [task.AssigneeEmployeeId, task.ReviewerEmployeeId])
+                    .Where(id => id is not null)
+                    .Select(id => id!.Value)
+                    .Concat(relatives.Everybody)
                     .Distinct(),
             ],
             cancellationToken);
@@ -601,20 +852,24 @@ internal sealed class WorkflowRunService(
 
         foreach (WorkflowTask task in template)
         {
-            Resolved assignee = task.AssigneeKind == AssigneeKind.Employee
-                ? new Resolved(
-                    task.AssigneeEmployeeId,
-                    task.AssigneeEmployeeId is Guid id
-                        ? named.GetValueOrDefault(id) ?? "Unassigned"
-                        : "Unassigned")
-                : byLevel.GetValueOrDefault(
-                    task.AssigneeAccessLevelId ?? Guid.Empty,
-                    new Resolved(null, "Unassigned"));
+            Resolved assignee = Resolve(
+                task.AssigneeKind,
+                task.AssigneeAccessLevelId,
+                task.AssigneeEmployeeId,
+                relatives,
+                levelNames,
+                named,
+                "Unassigned");
 
             Resolved? reviewer = task.HasReviewer
-                && task.ReviewerAccessLevelId is Guid reviewerLevelId
-                ? byLevel.GetValueOrDefault(
-                    reviewerLevelId, new Resolved(null, "Reviewer"))
+                ? Resolve(
+                    RelativeAssignee.AsAssignee(task.ReviewerKind),
+                    task.ReviewerAccessLevelId,
+                    task.ReviewerEmployeeId,
+                    relatives,
+                    levelNames,
+                    named,
+                    "Reviewer")
                 : null;
 
             tasks.Add(new RunTask
@@ -638,6 +893,7 @@ internal sealed class WorkflowRunService(
                 AssigneeAccessLevelId = task.AssigneeAccessLevelId,
                 AssigneeEmployeeId = assignee.EmployeeId,
                 AssigneeName = assignee.Name,
+                UnassignedReason = assignee.Reason,
                 HasReviewer = task.HasReviewer,
                 ReviewerAccessLevelId = task.ReviewerAccessLevelId,
                 ReviewerEmployeeId = reviewer?.EmployeeId,
@@ -664,32 +920,183 @@ internal sealed class WorkflowRunService(
         return tasks;
     }
 
-    // The first holder in scope. Where nobody holds it, the access level's own
-    // name, so the task still says whose job it is rather than going nowhere
-    // silently.
-    private async Task<Resolved> ResolveAsync(
+    // One task's doer, from the kind the workflow asked for.
+    //
+    // An access level resolves to nobody on purpose. It used to resolve to holders[0] —
+    // the first row the database happened to return, from a query with no ordering — so
+    // "IT sets up their laptop" went to one arbitrary person in IT, who may have been on
+    // leave, and no other holder could even see it. Now the level's name stands in until
+    // a holder takes it.
+    private static Resolved Resolve(
+        AssigneeKind kind,
+        Guid? accessLevelId,
+        Guid? employeeId,
+        Relatives relatives,
+        IReadOnlyDictionary<Guid, string> levelNames,
+        IReadOnlyDictionary<Guid, string> names,
+        string fallback)
+    {
+        if (RelativeAssignee.IsRelative(kind))
+        {
+            (Guid? who, string? reason) = RelativeAssignee.Resolve(
+                kind, relatives.SubjectEmployeeId, relatives.ManagerId, relatives.HeadId);
+
+            return who is Guid person
+                ? new Resolved(person, names.GetValueOrDefault(person) ?? fallback)
+                : new Resolved(null, "Unassigned", reason);
+        }
+
+        if (kind == AssigneeKind.Employee)
+        {
+            return employeeId is Guid id
+                ? new Resolved(id, names.GetValueOrDefault(id) ?? fallback)
+                : new Resolved(null, fallback);
+        }
+
+        return accessLevelId is Guid level
+            ? new Resolved(null, levelNames.GetValueOrDefault(level) ?? fallback)
+            : new Resolved(null, fallback);
+    }
+
+    // Run id to the department its workflow was scoped to, or null where it covers the
+    // whole company. A department-scoped run's queue belongs to the holders in that
+    // department: offering it to the rest would undo the scope the workflow was given.
+    private async Task<Dictionary<Guid, Guid?>> ScopesAsync(
+        IReadOnlyList<WorkflowRun> runs,
+        CancellationToken cancellationToken)
+    {
+        List<Guid> workflowIds = [.. runs.Select(run => run.WorkflowId).Distinct()];
+
+        if (workflowIds.Count == 0)
+        {
+            return [];
+        }
+
+        Dictionary<Guid, Guid?> byWorkflow = await dbContext.Workflows
+            .AsNoTracking()
+            .Where(workflow => workflowIds.Contains(workflow.Id))
+            .Select(workflow => new
+            {
+                workflow.Id,
+                Scope = workflow.ScopeKind == WorkflowScopeKind.Department
+                    ? workflow.ScopeDepartmentId
+                    : null,
+            })
+            .ToDictionaryAsync(row => row.Id, row => row.Scope, cancellationToken);
+
+        Dictionary<Guid, Guid?> byRun = [];
+
+        foreach (WorkflowRun run in runs)
+        {
+            byRun[run.Id] = byWorkflow.GetValueOrDefault(run.WorkflowId);
+        }
+
+        return byRun;
+    }
+
+    // Does this employee hold the level, within the run's scope? Answered by the same
+    // query the engine has always used to find holders, so a queue is offered to exactly
+    // the people a resolved assignment would have been drawn from.
+    private async Task<bool> HoldsAsync(
+        Dictionary<(Guid Level, Guid? Scope), bool> cache,
+        Guid employeeId,
         Guid accessLevelId,
         Guid? scopeDepartmentId,
         CancellationToken cancellationToken)
     {
+        if (cache.TryGetValue((accessLevelId, scopeDepartmentId), out bool known))
+        {
+            return known;
+        }
+
         IReadOnlyList<Guid> holders = await AccessLevelHolders.EmployeeIdsAsync(
             dbContext, accessLevelId, scopeDepartmentId, cancellationToken);
 
-        if (holders.Count > 0)
-        {
-            Dictionary<Guid, string> names = await NamesAsync(holders, cancellationToken);
+        bool holds = holders.Contains(employeeId);
 
-            return new Resolved(
-                holders[0], names.GetValueOrDefault(holders[0]) ?? "Unassigned");
+        cache[(accessLevelId, scopeDepartmentId)] = holds;
+
+        return holds;
+    }
+
+    private async Task<bool> HoldsAsync(
+        Guid employeeId,
+        Guid accessLevelId,
+        WorkflowRun run,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<Guid, Guid?> scopes = await ScopesAsync([run], cancellationToken);
+
+        return await HoldsAsync(
+            [], employeeId, accessLevelId, scopes.GetValueOrDefault(run.Id),
+            cancellationToken);
+    }
+
+    private async Task<Dictionary<Guid, string>> LevelNamesAsync(
+        IReadOnlyList<Guid> accessLevelIds,
+        CancellationToken cancellationToken) =>
+        accessLevelIds.Count == 0
+            ? []
+            : await dbContext.AccessLevels
+                .AsNoTracking()
+                .Where(level => accessLevelIds.Contains(level.Id))
+                .Select(level => new { level.Id, level.Name })
+                .ToDictionaryAsync(row => row.Id, row => row.Name, cancellationToken);
+
+    // The person a run is about, their manager and their department's head.
+    //
+    // The subject is read through whatever the run is about: an onboarding or
+    // offboarding record points at an employee, a candidate points at the employee they
+    // became, and a vacancy points at nobody at all.
+    private async Task<Relatives> RelativesAsync(
+        WorkflowRun run,
+        CancellationToken cancellationToken)
+    {
+        Guid? subjectId = run.SubjectKind switch
+        {
+            RunSubjectKind.Employee => run.SubjectId,
+
+            RunSubjectKind.OnboardingRecord => await dbContext.OnboardingRecords
+                .AsNoTracking()
+                .Where(record => record.Id == run.SubjectId)
+                .Select(record => (Guid?)record.EmployeeId)
+                .FirstOrDefaultAsync(cancellationToken),
+
+            RunSubjectKind.OffboardingRecord => await dbContext.OffboardingRecords
+                .AsNoTracking()
+                .Where(record => record.Id == run.SubjectId)
+                .Select(record => (Guid?)record.EmployeeId)
+                .FirstOrDefaultAsync(cancellationToken),
+
+            RunSubjectKind.Candidate => await dbContext.Candidates
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == run.SubjectId)
+                .Select(candidate => candidate.CreatedEmployeeId)
+                .FirstOrDefaultAsync(cancellationToken),
+
+            _ => null,
+        };
+
+        if (subjectId is not Guid subject)
+        {
+            return new Relatives(null, null, null);
         }
 
-        string? level = await dbContext.AccessLevels
+        var facts = await dbContext.Employees
             .AsNoTracking()
-            .Where(row => row.Id == accessLevelId)
-            .Select(row => row.Name)
+            .Where(employee => employee.Id == subject)
+            .Select(employee => new { employee.ManagerId, employee.DepartmentId })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return new Resolved(null, level ?? "Unassigned");
+        Guid? headId = facts is null || facts.DepartmentId is not Guid departmentId
+            ? null
+            : await dbContext.Departments
+                .AsNoTracking()
+                .Where(department => department.Id == departmentId)
+                .Select(department => department.HeadEmployeeId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+        return new Relatives(subject, facts?.ManagerId, headId);
     }
 
     private async Task<string> SubjectNameAsync(
@@ -713,6 +1120,7 @@ internal sealed class WorkflowRunService(
         {
             RunSubjectKind.Vacancy => "Vacancy",
             RunSubjectKind.Candidate => "Candidate",
+            RunSubjectKind.OffboardingRecord => "Leaver",
             _ => "New starter",
         };
     }
@@ -738,9 +1146,46 @@ internal sealed class WorkflowRunService(
     // On the run at all — doing a step or reviewing one. Reviewing counts:
     // somebody who signs off the contract has a stake in whether payroll was
     // set up, and a check on assignment alone leaves them unable to see it.
-    private static bool IsInvolved(IReadOnlyList<RunTask> tasks, Guid employeeId) =>
-        tasks.Any(task =>
-            task.AssigneeEmployeeId == employeeId || task.ReviewerEmployeeId == employeeId);
+    //
+    // A step in a queue counts as well, for the same reason: with work handed to a
+    // function rather than to a person, naming the holders is the only way to say who is
+    // on the run. Reading assignment alone would have hidden the whole run from the team
+    // whose queue it is sitting in.
+    private async Task<bool> IsInvolvedAsync(
+        Dictionary<(Guid Level, Guid? Scope), bool> cache,
+        IReadOnlyList<RunTask> tasks,
+        Guid employeeId,
+        Guid? scopeDepartmentId,
+        CancellationToken cancellationToken)
+    {
+        foreach (RunTask task in tasks)
+        {
+            if (task.AssigneeEmployeeId == employeeId || task.ReviewerEmployeeId == employeeId)
+            {
+                return true;
+            }
+
+            Guid?[] queues =
+            [
+                RunProgress.IsQueued(task) ? task.AssigneeAccessLevelId : null,
+                task.HasReviewer && task.ReviewerEmployeeId is null
+                    ? task.ReviewerAccessLevelId
+                    : null,
+            ];
+
+            foreach (Guid? queue in queues)
+            {
+                if (queue is Guid level
+                    && await HoldsAsync(
+                        cache, employeeId, level, scopeDepartmentId, cancellationToken))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     private static WorkItemDto Item(
         WorkflowRun run,
@@ -861,7 +1306,13 @@ internal sealed class WorkflowRunService(
                         AssigneeAccessLevelId = task.AssigneeAccessLevelId,
                         AssigneeEmployeeId = task.AssigneeEmployeeId,
                         AssigneeName = task.AssigneeName,
+                        QueueAccessLevelId = RunProgress.IsQueued(task)
+                            ? task.AssigneeAccessLevelId
+                            : null,
+                        ClaimedAt = task.ClaimedAt,
+                        UnassignedReason = task.UnassignedReason,
                         HasReviewer = task.HasReviewer,
+                        ReviewerAccessLevelId = task.ReviewerAccessLevelId,
                         ReviewerEmployeeId = task.ReviewerEmployeeId,
                         ReviewerName = task.ReviewerName,
                         DueOn = task.DueOn,
@@ -902,5 +1353,14 @@ internal sealed class WorkflowRunService(
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal);
 
-    private sealed record Resolved(Guid? EmployeeId, string Name);
+    private sealed record Resolved(Guid? EmployeeId, string Name, string? Reason = null);
+
+    // The people a relative task can name, for one run.
+    private sealed record Relatives(Guid? SubjectEmployeeId, Guid? ManagerId, Guid? HeadId)
+    {
+        public IEnumerable<Guid> Everybody =>
+            ((Guid?[])[SubjectEmployeeId, ManagerId, HeadId])
+                .Where(id => id is not null)
+                .Select(id => id!.Value);
+    }
 }

@@ -82,8 +82,8 @@ public class InterviewsController(IInterviewService interviews) : ApiControllerB
     {
         InterviewOutcome.NotFound or InterviewOutcome.CandidateNotFound =>
             MoteeStatusCodes.NotFound,
-        InterviewOutcome.NotScheduled or InterviewOutcome.CandidateRejected =>
-            MoteeStatusCodes.Conflict,
+        InterviewOutcome.NotScheduled or InterviewOutcome.CandidateRejected
+            or InterviewOutcome.StageRefused => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -97,6 +97,8 @@ public class InterviewsController(IInterviewService interviews) : ApiControllerB
             "This candidate has been rejected. Restore them first.",
         InterviewOutcome.NotScheduled =>
             "This interview has already been completed or cancelled.",
+        InterviewOutcome.StageRefused =>
+            "The interview stage is not enabled for this vacancy.",
         _ => "Could not save the interview.",
     };
 }

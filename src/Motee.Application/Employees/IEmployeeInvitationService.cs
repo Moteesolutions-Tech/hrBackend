@@ -104,6 +104,49 @@ public sealed record InviteRequest
     // hears about it while they are looking at the form — not in two weeks, silently,
     // when somebody else finishes a wizard.
     public Guid? AccessLevelId { get; init; }
+
+    // ── what recruitment already knows about them ───────────────────────────
+    //
+    // All optional, because an employee invited by hand has none of it. These
+    // are filled when the invitation comes from a hired candidate: every one
+    // was already stored against the candidate, the offer or the vacancy, and
+    // every one was dropped at the handover — so HR retyped a phone number the
+    // product had, and attached a CV it was already holding.
+
+    public string? Phone { get; init; }
+
+    public string? WorkLocation { get; init; }
+
+    // The accepted offer's figure. A plain number and a currency, not a pay
+    // record: payroll is a later phase, and this is the opening salary it will
+    // read when it arrives. Storing it now means the figure survives the gap
+    // rather than living only on an offer nobody opens again.
+    public decimal? StartingSalary { get; init; }
+
+    public string? Currency { get; init; }
+
+    // The CV, the cover letter and the signed offer, by reference.
+    //
+    // The same stored file, not a copy: the bytes are already in the bucket and
+    // duplicating them would give the company two copies to keep, redact and
+    // delete, which is two chances to miss one.
+    public IReadOnlyList<InviteDocument>? Documents { get; init; }
+
+    // For companies that issue a work address before day one. Distinct from
+    // Email, which is where the invitation goes and is the address they applied
+    // with — overwriting it would send the invitation to a mailbox that does
+    // not exist yet.
+    public string? WorkEmail { get; init; }
+}
+
+// A document recruitment already holds, to be filed against the new employee.
+public sealed record InviteDocument
+{
+    public required Guid FileId { get; init; }
+
+    // "CV", "Cover letter", "Offer letter". What somebody looking at the
+    // employee's documents needs to see, which a file id does not tell them.
+    public required string Name { get; init; }
 }
 
 public sealed record InviteResult

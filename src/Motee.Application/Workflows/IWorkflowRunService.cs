@@ -59,6 +59,22 @@ public interface IWorkflowRunService
         string? note,
         CancellationToken cancellationToken = default);
 
+    // Taking a task out of the queue it is sitting in. The first holder to ask owns it;
+    // the second is told somebody has already taken it. Starting or handing in a queued
+    // task claims it too, so a holder who just gets on with the work does not have to
+    // press this first.
+    Task<RunResult> ClaimTaskAsync(
+        Guid runId,
+        Guid taskId,
+        CancellationToken cancellationToken = default);
+
+    // Putting it back for somebody else. Theirs alone to give up — anybody else moving
+    // it is a reassignment, which says who took it off them.
+    Task<RunResult> ReleaseTaskAsync(
+        Guid runId,
+        Guid taskId,
+        CancellationToken cancellationToken = default);
+
     // The first control anybody reaches for when work lands on the wrong desk.
     Task<RunResult> ReassignTaskAsync(
         Guid runId,
@@ -195,7 +211,21 @@ public sealed record RunTaskDto
 
     public required string AssigneeName { get; init; }
 
+    // The queue this is sitting in, where it is sitting in one: an access-level task
+    // nobody has taken yet. Null once somebody owns it, so a screen can tell "anybody in
+    // IT can do this" from "Chidi is doing this" without comparing two other fields.
+    public Guid? QueueAccessLevelId { get; init; }
+
+    public DateTimeOffset? ClaimedAt { get; init; }
+
+    // Why nobody holds it, where nobody could be found — no manager recorded, no
+    // department head, the person is their own manager. The fix is to that person's
+    // record, so the reason is shown rather than an empty assignee column.
+    public string? UnassignedReason { get; init; }
+
     public required bool HasReviewer { get; init; }
+
+    public Guid? ReviewerAccessLevelId { get; init; }
 
     public Guid? ReviewerEmployeeId { get; init; }
 
@@ -240,6 +270,11 @@ public sealed record MyWorkDto
 
     // Mine to sign off.
     public required IReadOnlyList<WorkItemDto> Review { get; init; }
+
+    // Nobody's yet, and mine to take: work handed to a function I am part of. Apart
+    // from Todo because it is not an instruction — somebody else may pick it up first,
+    // and a queue of twenty in a to-do list reads as twenty things owed.
+    public IReadOnlyList<WorkItemDto> Queue { get; init; } = [];
 
     // Work the run is waiting on from somebody else, so a line manager can see
     // what is holding their hire up.

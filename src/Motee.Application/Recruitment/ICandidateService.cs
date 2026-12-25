@@ -84,8 +84,14 @@ public interface ICandidateService
     //
     // Idempotent on the employee it created, so inviting the same hire from the
     // stage table and from the drawer produces one person rather than two.
+    //
+    // workEmail is for companies that issue an address before day one. It is
+    // recorded on the employee and never replaces the address the invitation
+    // goes to, which is the one they applied with and the only one proved to
+    // reach them.
     Task<CandidateResult> SendToOnboardingAsync(
         Guid id,
+        string? workEmail = null,
         CancellationToken cancellationToken = default);
 }
 
@@ -129,6 +135,22 @@ public sealed record CandidateDto
     public string? OwnerName { get; init; }
 
     public Guid? CreatedEmployeeId { get; init; }
+
+    // ── what the accept did, beyond hiring them ─────────────────────────────
+    //
+    // Set only on the respond-to-offer response, and only where the company
+    // has asked for onboarding to follow an acceptance. Null everywhere else,
+    // which is why these are nullable: "false" means it was tried and did not
+    // happen, and that is a different fact from "nobody asked for it".
+    //
+    // On the candidate rather than on the result envelope so the client reads
+    // them where it already reads the new stage, in one response.
+    public bool? OnboardingStarted { get; init; }
+
+    // Why it did not start. The hire still stands — the screen says "Hired,
+    // onboarding not started: the vacancy has no department" rather than
+    // reporting a failure for a thing that succeeded.
+    public string? OnboardingRefusal { get; init; }
 
     public string? RejectionReason { get; init; }
 

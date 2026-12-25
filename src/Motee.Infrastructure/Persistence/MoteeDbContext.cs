@@ -147,6 +147,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<PresenceCheckSettings> PresenceCheckSettings => Set<PresenceCheckSettings>();
 
+    public DbSet<RecruitmentSettings> RecruitmentSettings => Set<RecruitmentSettings>();
+
     public DbSet<PresencePrompt> PresencePrompts => Set<PresencePrompt>();
 
     public DbSet<Skill> Skills => Set<Skill>();

@@ -61,6 +61,17 @@ public sealed record InterviewDto
 
     public required InterviewStatus Status { get; init; }
 
+    // Where booking this left the candidate, so the board can redraw without a
+    // second fetch. Scheduling is one of the four actions that carry the stage
+    // themselves, and a client that had to go and ask would be back to two
+    // round trips for one thing.
+    //
+    // Null on the list endpoints, which describe interviews rather than report
+    // a move: a stage read there would be the candidate's stage now, not the
+    // one this interview put them at, and the difference is a lie after they
+    // have moved on.
+    public CandidateStage? CandidateStage { get; init; }
+
     // Panel members already booked elsewhere at this time. Reported, not
     // refused — the diary is the user's to resolve.
     public required IReadOnlyList<string> Clashes { get; init; }
@@ -100,6 +111,11 @@ public enum InterviewOutcome
 
     // Completing or cancelling one that is already completed or cancelled.
     NotScheduled,
+
+    // Booking the interview would carry the candidate to a stage the role does
+    // not run. Reported rather than quietly booking an interview the board can
+    // never show, and refused as a whole so nothing is half-recorded.
+    StageRefused,
 }
 
 public sealed record InterviewResult

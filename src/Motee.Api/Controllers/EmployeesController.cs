@@ -132,6 +132,7 @@ public class EmployeesController(
         WorkMode = filters.WorkMode,
         StartedFrom = filters.StartedFrom,
         StartedTo = filters.StartedTo,
+        AccountStatus = filters.AccountStatus,
     };
 
     [HttpGet("{id:guid}")]
@@ -177,6 +178,16 @@ public class EmployeesController(
         if (request.Medical is not null && !await CanWriteMedicalAsync(cancellationToken))
         {
             return Failure<EmployeeDto>(MoteeStatusCodes.Forbidden, MedicalDenied);
+        }
+
+        // Nobody is typed in without saying who they report to, once there is anybody to
+        // report to — see IEmployeeService.NeedsManagerAsync. The company's first
+        // employees are the exception, and the owner stands in for them.
+        if (request.ManagerId is null && await employees.NeedsManagerAsync(cancellationToken))
+        {
+            return Failure<EmployeeDto>(
+                StatusFor(EmployeeOutcome.ManagerRequired),
+                MessageFor(EmployeeOutcome.ManagerRequired));
         }
 
         // Manual, because this is the manual endpoint. The caller does not get a say.
@@ -412,6 +423,15 @@ public class EmployeesController(
                 string.Join(" ", validation.Errors.Select(error => error.ErrorMessage)));
         }
 
+        // The same rule as the manual form: an invitation is somebody being taken on,
+        // and the invite screen asks for a manager for exactly this reason.
+        if (request.ManagerId is null && await employees.NeedsManagerAsync(cancellationToken))
+        {
+            return Failure<object>(
+                StatusFor(EmployeeOutcome.ManagerRequired),
+                MessageFor(EmployeeOutcome.ManagerRequired));
+        }
+
         InviteResult result = await invitations.InviteAsync(request, cancellationToken);
 
         if (!result.Succeeded)
@@ -525,7 +545,7 @@ public class EmployeesController(
         }
 
         EmployeeImportResult result = await import.ImportAsync(
-            request.Rows, request.SendInvitations, cancellationToken);
+            request.Rows, request.SendInvitations, request.Kind, cancellationToken);
 
         // Always 200: a partial import is a result to read, not a failed request.
         return Ok(
@@ -613,6 +633,7 @@ public class EmployeesController(
         EmployeeOutcome.DuplicateEmail or EmployeeOutcome.DuplicateEmployeeNumber =>
             MoteeStatusCodes.Conflict,
         EmployeeOutcome.UnknownDepartment or EmployeeOutcome.UnknownManager
+            or EmployeeOutcome.ManagerRequired
             or EmployeeOutcome.ManagerCycle
             or EmployeeOutcome.UnknownDottedLineManager
             or EmployeeOutcome.SecondaryReportingNotAllowed
@@ -628,6 +649,12 @@ public class EmployeesController(
         EmployeeOutcome.DuplicateEmployeeNumber => "That employee ID is already in use.",
         EmployeeOutcome.UnknownDepartment => "That department does not exist.",
         EmployeeOutcome.UnknownManager => "That manager does not exist.",
+
+        // Says why it is being asked for now when it was not asked for the first
+        // employee: every approval this person submits starts with their manager.
+        EmployeeOutcome.ManagerRequired =>
+            "Line manager is required. Approvals start with somebody's manager, so only "
+            + "a company's first employees can be added without one.",
         EmployeeOutcome.ManagerCycle =>
             "That would make someone their own manager, directly or through their reports.",
         EmployeeOutcome.InvalidStatusChange =>

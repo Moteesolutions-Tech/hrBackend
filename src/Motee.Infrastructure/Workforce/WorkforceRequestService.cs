@@ -228,8 +228,11 @@ internal sealed class WorkforceRequestService(
 
         if (!started.Succeeded || started.Approval is null)
         {
+            // The engine's own sentence when it has one. Unstartable means the chain
+            // exists but its first step resolves to nobody, and telling somebody to
+            // go and configure a route they already have sends them the wrong way.
             return WorkforceRequestResult.Failed(
-                WorkforceRequestOutcome.CouldNotStartApproval);
+                WorkforceRequestOutcome.CouldNotStartApproval, started.Reason);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -291,8 +294,24 @@ internal sealed class WorkforceRequestService(
         return WorkforceRequestResult.Ok((await DescribeAsync([row], cancellationToken))[0]);
     }
 
+    // The department's head, when it has one. Null rather than an exception for
+    // a request with no department: conversion already copes with that, and a
+    // missing head is the ordinary case for a company that has not filled them
+    // in.
+    private async Task<Guid?> DepartmentHeadAsync(
+        Guid? departmentId,
+        CancellationToken cancellationToken) =>
+        departmentId is not Guid id
+            ? null
+            : await dbContext.Departments
+                .AsNoTracking()
+                .Where(department => department.Id == id)
+                .Select(department => department.HeadEmployeeId)
+                .FirstOrDefaultAsync(cancellationToken);
+
     public async Task<WorkforceRequestResult> ConvertToVacancyAsync(
         Guid id,
+        Guid? hiringManagerId = null,
         CancellationToken cancellationToken = default)
     {
         WorkforceRequest? row = await FindAsync(id, cancellationToken);
@@ -319,12 +338,38 @@ internal sealed class WorkforceRequestService(
             {
                 PositionTitle = row.Position,
                 DepartmentId = row.DepartmentId,
-                HiringManagerId = row.RequestedByEmployeeId,
+
+                // The caller's choice, then the department's head, then whoever
+                // raised it. The requester was the only answer before, which
+                // made an HR administrator raising headcount on somebody else's
+                // behalf the hiring manager for a role in a team they do not
+                // run — and the hiring manager is who the pipeline routes to.
+                HiringManagerId = hiringManagerId
+                    ?? await DepartmentHeadAsync(row.DepartmentId, cancellationToken)
+                    ?? row.RequestedByEmployeeId,
+
                 EmploymentType = Rules.EmploymentTypeOf(row.VacancyType),
                 HiringPriority = PriorityOf(row.Urgency),
                 Openings = row.NumberOfHires,
-                JobDescription = row.Justification,
+
+                // Deliberately empty. The justification is the case for hiring
+                // somebody — "we are behind on orders" — and it was being
+                // published to candidates as the description of the job. It
+                // goes to the internal note instead and HR writes the advert.
+                JobDescription = null,
+                InternalNote = row.Justification,
+
                 TargetStartDate = row.ExpectedStartDate,
+
+                // What was signed off, travelling with the vacancy so it can be
+                // reconciled against the request that authorised it.
+                WorkforceRequestId = row.Id,
+                BudgetEstimate = row.BudgetEstimate,
+                Currency = row.Currency,
+                Grade = row.Grade,
+                CostCentreCode = row.CostCentreCode,
+                BusinessUnitId = row.BusinessUnitId,
+                HiringReason = row.HiringReason,
             },
             cancellationToken);
 

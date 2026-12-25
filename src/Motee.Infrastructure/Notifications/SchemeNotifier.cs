@@ -304,6 +304,14 @@ internal sealed class SchemeNotifier(
             {
                 namedEmployees.Add(employeeId);
             }
+            else if (step.ResolvedUserId is Guid userId)
+            {
+                // An approver with no employee record: the owner, standing in for a
+                // position nobody fills. Going by the employee record alone told them
+                // nothing, so the one person who could clear it never heard it was
+                // theirs.
+                approvers.Add(userId);
+            }
 
             // A step waiting on a queue rather than a person. Everybody who can
             // clear it hears, which is what the queue means.

@@ -50,6 +50,13 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
     private static IEmployeeInvitationService Invites(ServiceProvider provider) =>
         provider.CreateScope().ServiceProvider.GetRequiredService<IEmployeeInvitationService>();
 
+    // Far enough ahead to stay ahead. A fixed date was fine until the calendar started
+    // moving people into post on their first day: once 1 September 2026 was behind us,
+    // inviting somebody with that start date made them Active on the spot, and every
+    // test here about Pending and Onboarded was testing a hire who had already started.
+    private static readonly DateOnly Starts =
+        DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30);
+
     private static InviteRequest Request(Guid departmentId, string email = "ada@acme.com") => new()
     {
         FirstName = "Ada",
@@ -58,7 +65,7 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
         JobTitle = "Engineer",
         DepartmentId = departmentId,
         EmploymentType = EmploymentType.FullTime,
-        StartDate = new DateOnly(2026, 9, 1),
+        StartDate = Starts,
     };
 
     private static AcceptInviteRequest Accept(string password = "correct-horse") => new()
@@ -85,6 +92,31 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
         Assert.True(result.Succeeded, result.Outcome.ToString());
         Assert.Equal(EmployeeStatus.Pending, result.Employee!.Status);
         Assert.Equal(OnboardingMethod.Invite, result.Employee.OnboardingMethod);
+        Assert.NotNull(result.Token);
+    }
+
+    // Somebody invited after they already started is employed from the moment they are
+    // recorded, link or no link. Pending is a state about the calendar, not about
+    // whether they have signed in — holding somebody who has been at their desk a
+    // fortnight outside the headcount until they open an email is the wrong answer.
+    [SkippableFact]
+    public async Task InvitingSomebodyWhoHasAlreadyStartedRecordsThemAsEmployed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        InviteResult result = await Invites(owned).InviteAsync(Request(departmentId) with
+        {
+            StartDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-14),
+        });
+
+        Assert.True(result.Succeeded, result.Outcome.ToString());
+
+        // Active rather than Probation: this harness seeds a bare tenant, so no
+        // employment type here carries a probation period. A company's seeded full-time
+        // type does, and OnboardingDayTests covers that door.
+        Assert.Equal(EmployeeStatus.Active, result.Employee!.Status);
         Assert.NotNull(result.Token);
     }
 
@@ -472,7 +504,7 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
         Assert.Equal("Engineering", preview.Department);
         Assert.Equal(departmentId, preview.DepartmentId);
         Assert.Equal(EmploymentType.FullTime, preview.EmploymentType);
-        Assert.Equal(new DateOnly(2026, 9, 1), preview.StartDate);
+        Assert.Equal(Starts, preview.StartDate);
         Assert.Equal("Acme Corporation", preview.CompanyName);
     }
 
@@ -562,7 +594,7 @@ public class EmployeeInvitationTests(PostgresFixture fixture)
         Assert.NotEqual(otherDepartment, employee.DepartmentId);
         Assert.Equal("Engineer", employee.JobTitle);
         Assert.Equal(EmploymentType.FullTime, employee.EmploymentType);
-        Assert.Equal(new DateOnly(2026, 9, 1), employee.StartDate);
+        Assert.Equal(Starts, employee.StartDate);
     }
 
     // The wizard is several steps long; a photo that only lands on submit is lost if

@@ -452,6 +452,48 @@ public class EmployeeImportTests(PostgresFixture fixture)
         Assert.Contains("More than one", result.Errors.Single().Message, StringComparison.Ordinal);
     }
 
+    // The migration case. Nobody is on the books, so there is no chart to hang these
+    // people off yet and the file goes in without managers.
+    [SkippableFact]
+    public async Task AFileForAnEmptyCompanyNeedsNoManagers()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeImportResult result = await Import(owned).ImportAsync(
+        [
+            Row("ada@acme.com"),
+            Row("bola@acme.com", "Bola"),
+        ]);
+
+        Assert.Equal(2, result.Imported);
+        Assert.Empty(result.Errors);
+    }
+
+    // Once somebody works here there is a chart, and a row that names nobody is a hole
+    // in it: no line manager means no approver and nobody to assign their tasks to.
+    [SkippableFact]
+    public async Task AFileForACompanyWithStaffRefusesRowsWithNoManager()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        await Employees(owned).CreateAsync(
+            Existing(departmentId, "boss@acme.com") with { Status = EmployeeStatus.Active });
+
+        EmployeeImportResult result = await Import(owned).ImportAsync(
+        [
+            Row("report@acme.com", "Report") with { Manager = "boss@acme.com" },
+            Row("orphan@acme.com", "Orphan"),
+        ]);
+
+        Assert.Equal(1, result.Imported);
+        Assert.Equal("Line manager is required.", result.Errors.Single().Message);
+        Assert.Equal(2, result.Errors.Single().Row);
+    }
+
     // Employment type decides pay, notice and benefits. A blank column recording a
     // room full of contractors as full-time is a real harm, so it is refused rather
     // than defaulted.

@@ -163,9 +163,11 @@ public class CandidatesController(ICandidateService candidates) : ApiControllerB
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> SendToOnboarding(
         Guid id,
+        SendToOnboardingRequest? request,
         CancellationToken cancellationToken) =>
         Respond(
-            await candidates.SendToOnboardingAsync(id, cancellationToken),
+            await candidates.SendToOnboardingAsync(
+                id, request?.WorkEmail, cancellationToken),
             "Invited to onboarding.");
 
     private IActionResult Respond(CandidateResult result, string message) =>
@@ -263,4 +265,14 @@ public sealed record RejectCandidateRequest
 public sealed record AssignOwnerRequest
 {
     public Guid? OwnerEmployeeId { get; init; }
+}
+
+// Optional in full: sending no body keeps the old behaviour, which is what
+// every client calling this today does.
+public sealed record SendToOnboardingRequest
+{
+    // The address the company is issuing them, for companies that issue one
+    // before day one. Recorded on the employee; never where the invitation is
+    // sent, which stays the address they applied with.
+    public string? WorkEmail { get; init; }
 }

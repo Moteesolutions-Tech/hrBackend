@@ -67,7 +67,19 @@ internal sealed class RecurringJobRegistrar(
                     job => job.RunAsync(CancellationToken.None),
                     "0 6 * * *");
 
-                // Every minute, unlike the two above, because it is not a daily
+                // Hourly rather than daily, because "daily" is a different moment in
+                // each company's time zone and this job is entirely about which day it
+                // is there. An hourly sweep means every company's midnight is picked up
+                // within the hour of it happening, wherever they are; a single nightly
+                // run in UTC would have joiners west of it starting half a day late.
+                // Each pass is a narrow query per tenant, so the cost is in the loop
+                // rather than the work.
+                recurringJobs.AddOrUpdate<OnboardingDayJob>(
+                    OnboardingDayJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "20 * * * *");
+
+                // Every minute, unlike the others above, because it is not a daily
                 // report: it asks people who are clocked in right now whether they
                 // are still there. The shortest interval a company may configure is
                 // a minute, and a slower sweep would quietly round that up. Most

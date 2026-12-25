@@ -341,6 +341,39 @@ public class ApprovalEngineTests(PostgresFixture fixture)
         Assert.Contains("no head", blocked.SkippedReason!, StringComparison.OrdinalIgnoreCase);
     }
 
+    // The step above stalls at the SECOND step, which is the designed answer: the
+    // chain moved, somebody approved, and the org chart can be fixed while it waits.
+    //
+    // Stalling on the FIRST step is a different thing entirely. Nobody can decide it,
+    // so the run cannot move at all — and the module that submitted it was told it
+    // succeeded, so the request sits in a queue nobody can clear and nobody owns.
+    //
+    // Unstartable existed for exactly this and did not catch it: it asked whether ANY
+    // pending step had an approver, and a later step having one made the answer yes.
+    // A workforce request raised by somebody with no line manager recorded — which
+    // every owner is, because completing tenant setup creates no employee record for
+    // them — started a chain whose first step resolved to nobody, and then could never
+    // be approved, cancelled or explained.
+    [SkippableFact]
+    public async Task AChainWhoseFirstStepHasNobodyToAskDoesNotStart()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        // No line manager, but a department head — so a later step does resolve, and
+        // the chain looks startable to anything that only asks whether somebody,
+        // somewhere in it, could act.
+        await using ServiceProvider provider = await ArrangeAsync(withManager: false);
+        await TemplateAsync(provider, headRequired: true);
+
+        ApprovalResult started = await StartAsync(provider);
+
+        Assert.Equal(ApprovalOutcome.Unstartable, started.Outcome);
+
+        // And it says which gap to close, at the one moment somebody is still there to
+        // close it.
+        Assert.Contains("manager", started.Reason!, StringComparison.OrdinalIgnoreCase);
+    }
+
     [SkippableFact]
     public async Task TheQueueShowsWhatIsWaitingOnMe()
     {

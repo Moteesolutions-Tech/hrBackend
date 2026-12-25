@@ -57,23 +57,35 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
             .Department!.Id;
 
         _managerId = await HireAsync(provider, "Cara", "cara@acme.com");
-        _recruiterId = await HireAsync(provider, "Bola", "bola@acme.com");
+        _recruiterId = await HireAsync(provider, "Bola", "bola@acme.com", _managerId);
 
         return provider;
     }
 
-    private async Task<Guid> HireAsync(ServiceProvider provider, string first, string email) =>
-        (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
-        {
-            FirstName = first,
-            LastName = "Okafor",
-            Email = email,
-            Phone = "08012345678",
-            JobTitle = "Engineer",
-            DepartmentId = _departmentId,
-            EmploymentType = EmploymentType.FullTime,
-            Status = EmployeeStatus.Active,
-        })).Employee!.Id;
+    private async Task<Guid> HireAsync(
+        ServiceProvider provider,
+        string first,
+        string email,
+        Guid? managerId = null)
+    {
+        EmployeeResult hired = await Resolve<IEmployeeService>(provider)
+            .CreateAsync(new EmployeeRequest
+            {
+                FirstName = first,
+                LastName = "Okafor",
+                Email = email,
+                Phone = "08012345678",
+                JobTitle = "Engineer",
+                DepartmentId = _departmentId,
+                EmploymentType = EmploymentType.FullTime,
+                Status = EmployeeStatus.Active,
+                ManagerId = managerId,
+            });
+
+        Assert.True(hired.Succeeded, hired.Outcome.ToString());
+
+        return hired.Employee!.Id;
+    }
 
     private static T Resolve<T>(ServiceProvider provider) where T : notnull =>
         provider.CreateScope().ServiceProvider.GetRequiredService<T>();
@@ -721,18 +733,171 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        ICandidateService candidates = Resolve<ICandidateService>(provider);
         Guid id = await OpenAsync(provider);
 
         Guid chidi = await ApplyAsync(provider, id);
         Guid dupe = await ApplyAsync(provider, id, "Dupe");
 
         await HireThemAsync(provider, chidi);
-        await HireThemAsync(provider, dupe, expectHired: false);
 
-        CandidateResult refused = await candidates.MoveAsync(dupe, CandidateStage.Hired);
+        // The seat is gone, so the acceptance itself is refused. It used to
+        // succeed and leave the refusal to a move the recruiter still had to
+        // remember to make — which is how a vacancy funded for one came to
+        // show two people holding accepted offers.
+        await ScoreAsync(provider, dupe);
+
+        CandidateResult refused = await AcceptAsync(provider, dupe, expectAccepted: false);
 
         Assert.Equal(MoveRefusal.NoOpeningsLeft, refused.Refusal);
+
+        // And nothing was half-written: the offer is still outstanding rather
+        // than recorded as accepted by somebody who was never hired.
+        CandidateDto? still = await Resolve<ICandidateService>(provider).GetAsync(dupe);
+
+        Assert.Equal(OfferStatus.Sent, still!.Offers[^1].Status);
+        Assert.NotEqual(CandidateStage.Hired, still.Stage);
+    }
+
+    // ── the action carries the stage ────────────────────────────────────────
+    //
+    // Every one of these used to need a second call. The recruiter did the
+    // thing, then dragged the card to say they had done it, and the board was
+    // wrong in between — or they dragged first and were refused for a rule
+    // they could not see. Worse, the client sent the pair at the same time, so
+    // the move's can-move check could reach the server before the action it
+    // was checking for and refuse a move that was about to become legal.
+    //
+    // One call each now, and the gates are the same ones a drag goes through.
+
+    [SkippableFact]
+    public async Task BookingAnInterviewPutsTheCandidateAtTheInterviewStage()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        Assert.True((await Resolve<IInterviewService>(provider).ScheduleAsync(
+            new InterviewRequest
+            {
+                CandidateId = chidi,
+                Round = "First round",
+                ScheduledAt = new DateTimeOffset(
+                    Today.AddDays(2).ToDateTime(new TimeOnly(10, 0)), TimeSpan.FromHours(1)),
+            })).Succeeded);
+
+        Assert.Equal(
+            CandidateStage.Interview,
+            (await Resolve<ICandidateService>(provider).GetAsync(chidi))!.Stage);
+    }
+
+    [SkippableFact]
+    public async Task ScoringAnInterviewPutsTheCandidateAtInterviewed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await candidates.MoveAsync(chidi, CandidateStage.Interview);
+
+        Assert.True((await ScoreAsync(provider, chidi)).Succeeded);
+        Assert.Equal(CandidateStage.Interviewed, (await candidates.GetAsync(chidi))!.Stage);
+    }
+
+    // A second panel member writing theirs up is a second opinion, not a
+    // second move. Without this the stage would walk on every scorecard.
+    [SkippableFact]
+    public async Task ASecondScorecardDoesNotMoveThemAgain()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await ScoreAsync(provider, chidi);
+        await ScoreAsync(provider, chidi);
+
+        Assert.Equal(CandidateStage.Interviewed, (await candidates.GetAsync(chidi))!.Stage);
+    }
+
+    [SkippableFact]
+    public async Task SendingAnOfferPutsThemAtOfferAndAcceptingHiresThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await ScoreAsync(provider, chidi);
+
+        CandidateResult sent = await candidates.SendOfferAsync(
+            chidi, new OfferRequest { Salary = 7_000_000m });
+
+        Assert.True(sent.Succeeded, sent.Outcome.ToString());
+        Assert.Equal(CandidateStage.Offer, sent.Candidate!.Stage);
+
+        Assert.True((await candidates.RespondToOfferAsync(
+            chidi,
+            sent.Candidate.Offers[^1].Id,
+            new OfferResponseRequest { Status = OfferStatus.Accepted })).Succeeded);
+
+        Assert.Equal(CandidateStage.Hired, (await candidates.GetAsync(chidi))!.Stage);
+    }
+
+    // Left where they are, so a better offer can follow without first
+    // resurrecting somebody from a rejection they were never given.
+    [SkippableFact]
+    public async Task DecliningAnOfferLeavesThemAtOffer()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await ScoreAsync(provider, chidi);
+
+        CandidateResult sent = await candidates.SendOfferAsync(
+            chidi, new OfferRequest { Salary = 7_000_000m });
+
+        Assert.True((await candidates.RespondToOfferAsync(
+            chidi,
+            sent.Candidate!.Offers[^1].Id,
+            new OfferResponseRequest { Status = OfferStatus.Rejected })).Succeeded);
+
+        Assert.Equal(CandidateStage.Offer, (await candidates.GetAsync(chidi))!.Stage);
+    }
+
+    // The scorecard is still worth keeping — it is why they were turned down.
+    // Moving them is not, and the action does not fail over it.
+    [SkippableFact]
+    public async Task AnActionRecordsAgainstARejectedCandidateWithoutMovingThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await candidates.MoveAsync(chidi, CandidateStage.Interview);
+        await candidates.RejectAsync(chidi, "Withdrew");
+
+        Assert.True((await ScoreAsync(provider, chidi)).Succeeded);
+
+        CandidateDto? rejected = await candidates.GetAsync(chidi);
+
+        Assert.Equal(CandidateStage.Interview, rejected!.Stage);
+        Assert.Equal(CandidateStatus.Rejected, rejected.Status);
     }
 
     // ── the handoff to onboarding ───────────────────────────────────────────
@@ -1011,7 +1176,12 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
             Recommendation = ScorecardRecommendation.Yes,
         });
 
-    private static async Task AcceptAsync(ServiceProvider provider, Guid candidateId)
+    // Returned rather than only asserted, because accepting can now be refused
+    // in its own right: the acceptance is what hires somebody, so a vacancy
+    // with no seat left turns the acceptance away rather than letting it
+    // succeed and leaving a move to carry the bad news.
+    private static async Task<CandidateResult> AcceptAsync(
+        ServiceProvider provider, Guid candidateId, bool expectAccepted = true)
     {
         ICandidateService candidates = Resolve<ICandidateService>(provider);
 
@@ -1025,28 +1195,26 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
             sent.Candidate!.Offers[^1].Id,
             new OfferResponseRequest { Status = OfferStatus.Accepted });
 
-        Assert.True(answered.Succeeded, answered.Outcome.ToString());
+        if (expectAccepted)
+        {
+            Assert.True(answered.Succeeded, answered.Outcome.ToString());
+        }
+
+        return answered;
     }
 
     // Walks somebody the whole way, which is the only way to reach Hired.
-    private static async Task HireThemAsync(
-        ServiceProvider provider, Guid candidateId, bool expectHired = true)
+    //
+    // Two calls, not six. Scoring carries them to Interviewed and accepting
+    // carries them to Hired, so the drags that used to sit between the actions
+    // are gone — and their absence here is the test that they are not needed.
+    private static async Task HireThemAsync(ServiceProvider provider, Guid candidateId)
     {
-        ICandidateService candidates = Resolve<ICandidateService>(provider);
-
-        await candidates.MoveAsync(candidateId, CandidateStage.Interview);
         await ScoreAsync(provider, candidateId);
-        await candidates.MoveAsync(candidateId, CandidateStage.Interviewed);
-        await candidates.MoveAsync(candidateId, CandidateStage.Offer);
         await AcceptAsync(provider, candidateId);
 
-        if (!expectHired)
-        {
-            return;
-        }
+        CandidateDto? hired = await Resolve<ICandidateService>(provider).GetAsync(candidateId);
 
-        CandidateResult hired = await candidates.MoveAsync(candidateId, CandidateStage.Hired);
-
-        Assert.True(hired.Succeeded, hired.Refusal.ToString());
+        Assert.Equal(CandidateStage.Hired, hired!.Stage);
     }
 }

@@ -237,6 +237,119 @@ public class RecruitmentPipelineTests
             ],
             RecruitmentPipeline.StagesFor(
                 [CandidateStage.Interviewed, CandidateStage.Hired, CandidateStage.Interview]));
+
+    // ── moves an action drives, rather than a drag ───────────────────────────
+    //
+    // Scheduling an interview, scoring one, sending an offer and accepting it
+    // each carry the candidate to the stage that action belongs to. The rules
+    // are the ones above with one exception, and the exception is the point:
+    // a drag is refused for skipping a stage, because the skipped stage is the
+    // evidence the next one reads. An action is that evidence. Sending an offer
+    // to somebody still sitting under Applicants is unusual, not incoherent.
+
+    private static bool Advances(
+        Candidate candidate,
+        CandidateStage to,
+        IReadOnlyList<CandidateStage>? stages = null) =>
+        RecruitmentPipeline.Advances(stages ?? EveryStage, candidate, to);
+
+    private static MoveRefusal ByAction(
+        Candidate candidate,
+        CandidateStage to,
+        IReadOnlyList<CandidateStage>? stages = null,
+        IReadOnlyCollection<Scorecard>? scorecards = null,
+        IReadOnlyCollection<CandidateOffer>? offers = null,
+        int openings = 1,
+        int hired = 0) =>
+        RecruitmentPipeline.ActionRefusal(
+            candidate, to, stages ?? EveryStage, scorecards ?? [], offers ?? [], openings, hired);
+
+    [Fact]
+    public void AnActionCarriesACandidateForwardToItsOwnStage() =>
+        Assert.True(Advances(At(CandidateStage.Applicants), CandidateStage.Interview));
+
+    // The whole reason this is separate from Refusal. An offer is evidence in
+    // its own right; refusing to record where it puts them would leave the
+    // board saying Applicants for somebody holding an offer.
+    [Fact]
+    public void AnActionMayCarryACandidatePastAStage()
+    {
+        Assert.True(Advances(At(CandidateStage.Applicants), CandidateStage.Offer));
+        Assert.Equal(
+            MoveRefusal.None, ByAction(At(CandidateStage.Applicants), CandidateStage.Offer));
+    }
+
+    // Where a drag is refused, so the difference is deliberate and visible.
+    [Fact]
+    public void ADragIsStillRefusedForSkippingAStage() =>
+        Assert.Equal(
+            MoveRefusal.SkipsAStage, Move(At(CandidateStage.Applicants), CandidateStage.Offer));
+
+    [Fact]
+    public void AnActionNeverMovesAnybodyBackwards() =>
+        Assert.False(Advances(At(CandidateStage.Offer), CandidateStage.Interview));
+
+    // A second scorecard on somebody already at Interviewed is a second
+    // opinion, not a second move.
+    [Fact]
+    public void AnActionDoesNotMoveSomebodyAlreadyAtItsStage() =>
+        Assert.False(Advances(At(CandidateStage.Interviewed), CandidateStage.Interviewed));
+
+    // Not a refusal of the action. Scoring the interview of somebody since
+    // turned down is a record worth keeping; moving them is not.
+    [Fact]
+    public void ARejectedCandidateIsNeverMovedByAnAction() =>
+        Assert.False(
+            Advances(
+                At(CandidateStage.Interview, CandidateStatus.Rejected),
+                CandidateStage.Interviewed));
+
+    // Left to ActionRefusal to name, rather than quietly treated as "no move
+    // needed". An offer on a role with no offer stage is a real disagreement.
+    [Fact]
+    public void AStageTheRoleDoesNotRunIsLeftForTheRefusalToName()
+    {
+        IReadOnlyList<CandidateStage> stages =
+            RecruitmentPipeline.StagesFor([CandidateStage.Interview]);
+
+        Assert.True(Advances(At(CandidateStage.Applicants), CandidateStage.Offer, stages));
+        Assert.Equal(
+            MoveRefusal.StageNotEnabled,
+            ByAction(At(CandidateStage.Applicants), CandidateStage.Offer, stages));
+    }
+
+    // Every other gate still holds. These are what make the action fail as a
+    // whole rather than half-save.
+    [Fact]
+    public void AnActionStillCannotHireWithoutAnAcceptedOffer() =>
+        Assert.Equal(
+            MoveRefusal.NoOffer, ByAction(At(CandidateStage.Offer), CandidateStage.Hired));
+
+    [Fact]
+    public void AnActionStillCannotHirePastTheLastOpening() =>
+        Assert.Equal(
+            MoveRefusal.NoOpeningsLeft,
+            ByAction(
+                At(CandidateStage.Offer),
+                CandidateStage.Hired,
+                offers: [Offer(OfferStatus.Accepted)],
+                openings: 1,
+                hired: 1));
+
+    [Fact]
+    public void AnActionStillCannotReachInterviewedUnscored() =>
+        Assert.Equal(
+            MoveRefusal.NotScored,
+            ByAction(At(CandidateStage.Interview), CandidateStage.Interviewed));
+
+    [Fact]
+    public void AScoredCandidateReachesInterviewedByAction() =>
+        Assert.Equal(
+            MoveRefusal.None,
+            ByAction(
+                At(CandidateStage.Interview),
+                CandidateStage.Interviewed,
+                scorecards: [Scored()]));
 }
 
 // What the vacancy's badge says, and where that comes from.
