@@ -585,6 +585,188 @@ public class LeaveRequestTests(PostgresFixture fixture)
         Assert.Equal(LeaveRequestOutcome.InsufficientNotice, amended.Outcome);
     }
 
+    // ── an employee fixing their own request ────────────────────────────────
+    //
+    // SelfServicePolicy grants leave View and Create to every employee, not Edit. So
+    // booking works for anybody and amending did not, which made the new PUT reachable
+    // only by people who hold a leave access level — not the person whose leave it is.
+    //
+    // The fix follows the pattern the expenses comment in SelfServicePolicy names:
+    // a route of its own that checks the request is theirs, rather than widening the
+    // policy to Edit and handing every employee the whole module.
+
+    [SkippableFact]
+    public async Task AnEmployeeAmendsTheirOwnPendingRequest()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ActAsAsync(provider, _employeeId);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        LeaveRequestResult amended = await Resolve<ILeaveRequestService>(provider)
+            .AmendMineAsync(booked.Request!.Id, new LeaveRequestAmendment
+            {
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(2),
+                Reason = "Shorter trip",
+            });
+
+        Assert.True(amended.Succeeded, $"{amended.Outcome} {amended.Reason}");
+        Assert.Equal(3m, amended.Request!.TotalDays);
+    }
+
+    // Somebody else's. Not found rather than forbidden: saying "that is not yours"
+    // confirms whose it is.
+    [SkippableFact]
+    public async Task AnEmployeeCannotAmendSomebodyElsesRequest()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        Guid colleagueId = await ColleagueAsync();
+        await ActAsAsync(provider, colleagueId);
+
+        Assert.Equal(
+            LeaveRequestOutcome.NotFound,
+            (await Resolve<ILeaveRequestService>(provider).AmendMineAsync(
+                booked.Request!.Id,
+                new LeaveRequestAmendment
+                {
+                    LeaveTypeId = _annualTypeId,
+                    StartDate = monday,
+                    EndDate = monday.AddDays(1),
+                })).Outcome);
+    }
+
+    // Cancelling had the same gap, and has had it all along: an employee could book
+    // leave and then not withdraw it.
+    [SkippableFact]
+    public async Task AnEmployeeCancelsTheirOwnRequest()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ActAsAsync(provider, _employeeId);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        LeaveRequestResult cancelled = await Resolve<ILeaveRequestService>(provider)
+            .CancelMineAsync(booked.Request!.Id, "Plans changed");
+
+        Assert.True(cancelled.Succeeded, $"{cancelled.Outcome} {cancelled.Reason}");
+        Assert.Equal(LeaveRequestStatus.Cancelled, cancelled.Request!.Status);
+    }
+
+    [SkippableFact]
+    public async Task AnEmployeeCannotCancelSomebodyElsesRequest()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        Guid colleagueId = await ColleagueAsync();
+        await ActAsAsync(provider, colleagueId);
+
+        Assert.Equal(
+            LeaveRequestOutcome.NotFound,
+            (await Resolve<ILeaveRequestService>(provider)
+                .CancelMineAsync(booked.Request!.Id)).Outcome);
+    }
+
+    // An account with no employee record — the owner is permanently in this state — has
+    // no leave of its own to fix.
+    [SkippableFact]
+    public async Task AnAccountWithNoEmployeeRecordHasNoLeaveToAmend()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        await ActAsAsync(provider, employeeId: null);
+
+        Assert.Equal(
+            LeaveRequestOutcome.NoEmployeeRecord,
+            (await Resolve<ILeaveRequestService>(provider)
+                .CancelMineAsync(booked.Request!.Id)).Outcome);
+    }
+
+    private async Task<Guid> ColleagueAsync()
+    {
+        Guid colleagueId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Employees.Add(new Employee
+        {
+            Id = colleagueId,
+            TenantId = _tenantId,
+            FirstName = "Dayo",
+            LastName = "Bello",
+            Email = "dayo@acme.com",
+            Status = EmployeeStatus.Active,
+            StartDate = new DateOnly(2021, 1, 1),
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return colleagueId;
+    }
+
+    // Signs the provider in as the account behind an employee. null is the owner's
+    // shape: an account on the company that is nobody on the payroll.
+    private async Task ActAsAsync(ServiceProvider provider, Guid? employeeId)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+            {
+                Id = userId,
+                FirstName = "Signed",
+                LastName = "In",
+                Email = $"user-{userId:N}@acme.com",
+                NormalizedEmail = $"USER-{userId:N}@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+    }
+
     // steps: how many approvals the chain asks for, all landing on the same manager. Two
     // is how a test reaches a request that has one approval and is still waiting.
     private async Task<Guid> ChainAsync(ServiceProvider provider, int steps = 1)

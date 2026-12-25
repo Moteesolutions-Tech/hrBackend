@@ -44,6 +44,27 @@ public interface ILeaveRequestService
         LeaveRequestAmendment request,
         CancellationToken cancellationToken = default);
 
+    // The same two, for the person whose leave it is.
+    //
+    // SelfServicePolicy grants leave View and Create to every employee, not Edit — so
+    // booking works for anybody and the two routes above reach only people holding a
+    // leave access level, which is not the same set as "people who book leave". Widening
+    // the policy to Edit would hand every employee the whole module, including other
+    // people's requests.
+    //
+    // So these check the request is theirs instead, which is the pattern the expenses
+    // note in SelfServicePolicy already describes. Somebody else's request reads as not
+    // found: saying "that is not yours" confirms whose it is.
+    Task<LeaveRequestResult> AmendMineAsync(
+        Guid id,
+        LeaveRequestAmendment request,
+        CancellationToken cancellationToken = default);
+
+    Task<LeaveRequestResult> CancelMineAsync(
+        Guid id,
+        string? reason = null,
+        CancellationToken cancellationToken = default);
+
     // Withdrawing. Allowed after approval as well as before — plans change, and the
     // alternative is somebody's balance permanently down for a holiday they never took.
     Task<LeaveRequestResult> CancelAsync(
@@ -93,6 +114,10 @@ public enum LeaveRequestOutcome
     // blackout's own reason is returned with it, because "refused" without "the warehouse
     // is closed to leave over Christmas" sends the person to HR to ask.
     Blackout,
+
+    // The signed-in account has no employee record, so it has no leave of its own. The
+    // owner is permanently in this state.
+    NoEmployeeRecord,
 
     // Already decided, or already withdrawn.
     NotCancellable,

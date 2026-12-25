@@ -302,6 +302,80 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
             Assert.Single(await Service(provider).ForEmployeeAsync(_adaId)).Status);
     }
 
+    // Additions are not one-at-a-time. Two new skills are two different things to ask
+    // for, and the duplicate guard exists to stop two decisions landing on one *row* —
+    // an addition has no row yet, so there is nothing for a second one to collide with.
+    [SkippableFact]
+    public async Task SeveralAdditionsCanBePendingAtOnce()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Assert.True((await Service(provider).RaiseRecordAsync(new RaiseRecordChangeRequest
+        {
+            Kind = ProfileRecordKind.Qualification,
+            Action = ProfileRecordAction.Add,
+            Record = new ProfileRecordPayload { Title = "BSc Computer Science" },
+            Reason = "First degree.",
+        })).Succeeded);
+
+        ChangeRequestResult second = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Add,
+                Record = new ProfileRecordPayload { Title = "MSc Machine Learning" },
+                Reason = "Second degree.",
+            });
+
+        Assert.True(second.Succeeded, $"{second.Outcome} {second.Reason}");
+
+        Assert.Equal(2, (await Service(provider).ForEmployeeAsync(_adaId)).Count);
+    }
+
+    // An approved change puts the qualification back to unverified.
+    //
+    // The verification attested to the claim as it was. Somebody who gets "BSc, 2:2"
+    // verified and then has the grade changed to a 2:1 has a verified 2:1 that nobody
+    // checked — which is the one thing a verification is for.
+    [SkippableFact]
+    public async Task ApprovingAChangeSendsAVerifiedQualificationBackForChecking()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid qualificationId = await SeedQualificationAsync(
+            _adaId, "BSc Computer Science", "2:2", QualificationVerification.Verified);
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Qualification,
+                Action = ProfileRecordAction.Change,
+                RecordId = qualificationId,
+                Record = new ProfileRecordPayload
+                {
+                    Title = "BSc Computer Science",
+                    Grade = "2:1",
+                },
+                Reason = "The transcript says 2:1.",
+            });
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything)).Succeeded);
+
+        EmployeeQualification changed = Assert.Single(await QualificationsAsync(_adaId));
+
+        Assert.Equal("2:1", changed.Grade);
+        Assert.Equal(QualificationVerification.SelfDeclared, changed.Verification);
+    }
+
     // Two open requests on one row would leave the queue with the same decision twice,
     // and the second approval would overwrite the first or apply to a row it removed.
     [SkippableFact]
@@ -409,7 +483,11 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
             .ToListAsync();
     }
 
-    private async Task<Guid> SeedQualificationAsync(Guid employeeId, string title, string? grade)
+    private async Task<Guid> SeedQualificationAsync(
+        Guid employeeId,
+        string title,
+        string? grade,
+        QualificationVerification verification = QualificationVerification.SelfDeclared)
     {
         Guid id = Guid.NewGuid();
 
@@ -422,6 +500,7 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
             EmployeeId = employeeId,
             Title = title,
             Grade = grade,
+            Verification = verification,
             CreatedAt = _clock.GetUtcNow(),
             UpdatedAt = _clock.GetUtcNow(),
         });

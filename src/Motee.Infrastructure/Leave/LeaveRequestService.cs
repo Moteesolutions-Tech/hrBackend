@@ -17,6 +17,7 @@ internal sealed class LeaveRequestService(
     HolidayLookup holidays,
     LeaveNotices notices,
     IRequestContext requestContext,
+    ICurrentEmployee currentEmployee,
     Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ILeaveRequestService
 {
@@ -176,6 +177,54 @@ internal sealed class LeaveRequestService(
         // got an empty success.
         return LeaveRequestResult.Ok(
             (await GetAsync(booking.Id, Viewer.Everything, cancellationToken))!);
+    }
+
+    public async Task<LeaveRequestResult> AmendMineAsync(
+        Guid id,
+        LeaveRequestAmendment request,
+        CancellationToken cancellationToken = default)
+    {
+        if (await MineAsync(id, cancellationToken) is LeaveRequestOutcome refusal)
+        {
+            return LeaveRequestResult.Failed(refusal);
+        }
+
+        return await AmendAsync(id, request, cancellationToken);
+    }
+
+    public async Task<LeaveRequestResult> CancelMineAsync(
+        Guid id,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (await MineAsync(id, cancellationToken) is LeaveRequestOutcome refusal)
+        {
+            return LeaveRequestResult.Failed(refusal);
+        }
+
+        return await CancelAsync(id, reason, cancellationToken);
+    }
+
+    // Null when the request is the caller's own, otherwise the refusal to return.
+    //
+    // Somebody else's reads as not found, like every other narrowed read here: saying
+    // "that is not yours" confirms whose it is.
+    private async Task<LeaveRequestOutcome?> MineAsync(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return LeaveRequestOutcome.NoEmployeeRecord;
+        }
+
+        bool mine = await dbContext.LeaveRequests
+            .AsNoTracking()
+            .AnyAsync(
+                request => request.Id == id && request.EmployeeId == me,
+                cancellationToken);
+
+        return mine ? null : LeaveRequestOutcome.NotFound;
     }
 
     public async Task<LeaveRequestResult> AmendAsync(

@@ -81,6 +81,31 @@ public class LeaveController(
         CancellationToken cancellationToken) =>
         Respond(await requests.SubmitAsync(request, cancellationToken), created: true);
 
+    // The employee's own request, corrected or withdrawn.
+    //
+    // No permission attribute, like GET mine: SelfServicePolicy grants leave View and
+    // Create to every employee and not Edit, so the two routes below this reach only
+    // people holding a leave access level — which is not the same set as the people who
+    // book leave. The service checks the request is theirs instead of the policy being
+    // widened, which would hand every employee everybody else's absence.
+    [HttpPut("mine/{id:guid}")]
+    [RequiresEmployee]
+    [ProducesResponseType<LeaveRequestDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> AmendMine(
+        Guid id,
+        LeaveRequestAmendment request,
+        CancellationToken cancellationToken) =>
+        Respond(await requests.AmendMineAsync(id, request, cancellationToken));
+
+    [HttpPost("mine/{id:guid}/cancel")]
+    [RequiresEmployee]
+    [ProducesResponseType<LeaveRequestDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> CancelMine(
+        Guid id,
+        [FromBody] CancelLeaveRequest? request,
+        CancellationToken cancellationToken) =>
+        Respond(await requests.CancelMineAsync(id, request?.Reason, cancellationToken));
+
     // Changing a request nobody has decided yet. Refused once anybody in the chain has
     // ruled on it — see ILeaveRequestService.AmendAsync.
     [HttpPut("{id:guid}")]
@@ -119,6 +144,7 @@ public class LeaveController(
     private static string StatusFor(LeaveRequestOutcome outcome) => outcome switch
     {
         LeaveRequestOutcome.NotFound => MoteeStatusCodes.NotFound,
+        LeaveRequestOutcome.NoEmployeeRecord => MoteeStatusCodes.Forbidden,
 
         // Everything else is the caller asking for something the rules do not allow, not
         // a server problem — so they are all 4xx and the message carries the detail.
@@ -133,6 +159,8 @@ public class LeaveController(
     private static string MessageFor(LeaveRequestOutcome outcome) => outcome switch
     {
         LeaveRequestOutcome.NotFound => "Leave request not found.",
+        LeaveRequestOutcome.NoEmployeeRecord =>
+            "This account has no employee record, so it has no leave of its own.",
         LeaveRequestOutcome.UnknownLeaveType => "That kind of leave is not available.",
         LeaveRequestOutcome.NoPolicy => "No policy is configured for that kind of leave.",
         LeaveRequestOutcome.InvalidDates => "Those dates are not a valid range.",
