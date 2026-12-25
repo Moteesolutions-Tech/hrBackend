@@ -131,19 +131,27 @@ internal sealed class ChangeRequestService(
             return ChangeRequestResult.Failed(ChangeRequestOutcome.PayloadTooLarge);
         }
 
-        // One open request per row, and one open addition per list. Two would leave the
-        // queue with the same decision to make twice, and the second approval would
-        // either overwrite the first or apply to a row the first had removed.
-        bool already = await dbContext.EmployeeChangeRequests.AnyAsync(
-            row => row.EmployeeId == me
-                && row.RecordKind == request.Kind
-                && row.RecordId == request.RecordId
-                && row.Status == ChangeRequestStatus.Pending,
-            cancellationToken);
-
-        if (already)
+        // One open request per row. Two would leave the queue with the same decision to
+        // make twice, and the second approval would either overwrite the first or apply
+        // to a row the first had removed.
+        //
+        // Additions are exempt, and deliberately: an addition has no row yet, so there
+        // is nothing for a second one to collide with. Two new skills are two different
+        // things to ask for, and making somebody wait for the first to be decided before
+        // asking for the second is a queue rule pretending to be a correctness rule.
+        if (request.RecordId is Guid existing)
         {
-            return ChangeRequestResult.Failed(ChangeRequestOutcome.AlreadyPending);
+            bool already = await dbContext.EmployeeChangeRequests.AnyAsync(
+                row => row.EmployeeId == me
+                    && row.RecordKind == request.Kind
+                    && row.RecordId == existing
+                    && row.Status == ChangeRequestStatus.Pending,
+                cancellationToken);
+
+            if (already)
+            {
+                return ChangeRequestResult.Failed(ChangeRequestOutcome.AlreadyPending);
+            }
         }
 
         if (request.FileId is Guid fileId && !await IsEvidenceAsync(fileId, cancellationToken))
@@ -529,9 +537,19 @@ internal sealed class ChangeRequestService(
                 record.Notes = Trimmed(payload.Notes);
                 record.UpdatedAt = now;
 
-                // Verification is deliberately untouched. It is HR's judgement of the
-                // evidence, and a change to the claim does not re-verify it — if
-                // anything, an edited qualification needs checking again.
+                // Back to self-declared on a change, and never set to Verified by this
+                // path.
+                //
+                // The verification attested to the claim as it was. Somebody who gets
+                // "BSc, 2:2" verified and then has the grade changed to a 2:1 would
+                // otherwise hold a verified 2:1 nobody checked — the one thing a
+                // verification exists to prevent. A Rejected one goes back too: a
+                // finding about the old claim is not a finding about the corrected one.
+                //
+                // An addition is self-declared already, so this only bites where it
+                // should.
+                record.Verification = QualificationVerification.SelfDeclared;
+
                 return ChangeRequestOutcome.Succeeded;
             }
 
