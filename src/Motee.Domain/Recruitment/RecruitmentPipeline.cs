@@ -86,6 +86,53 @@ public static class RecruitmentPipeline
         return -1;
     }
 
+    // Whether an action belonging to `to` has anybody to move.
+    //
+    // False is the ordinary answer for a second scorecard, for a candidate
+    // already past the stage, and for one since rejected — none of which is a
+    // fault in the action. Where the answer is true the move still has to pass
+    // ActionRefusal; a target the role does not run is reported true here on
+    // purpose, so that disagreement is named rather than silently ignored.
+    public static bool Advances(
+        IReadOnlyList<CandidateStage> stages,
+        Candidate candidate,
+        CandidateStage to)
+    {
+        // Scoring the interview of somebody since turned down is a record worth
+        // keeping. Moving them is not, and it is not why the action fails.
+        if (candidate.Status == CandidateStatus.Rejected)
+        {
+            return false;
+        }
+
+        int target = IndexOf(stages, to);
+
+        if (target < 0)
+        {
+            return true;
+        }
+
+        // A candidate sitting at a stage the role has since switched off comes
+        // back -1, which is behind everything, and is pulled forward.
+        return IndexOf(stages, candidate.Stage) < target;
+    }
+
+    // The refusal for a move an action is driving rather than a hand dragging.
+    //
+    // Every gate from Refusal except SkipsAStage. A drag two stages along is
+    // refused because the stage it stepped over is the evidence the next one
+    // reads; an action is that evidence, so an offer sent to somebody still
+    // under Applicants lands them at Offer rather than being turned away.
+    public static MoveRefusal ActionRefusal(
+        Candidate candidate,
+        CandidateStage to,
+        IReadOnlyList<CandidateStage> stages,
+        IReadOnlyCollection<Scorecard> scorecards,
+        IReadOnlyCollection<CandidateOffer> offers,
+        int openings,
+        int hired) =>
+        Refusal(candidate, to, stages, scorecards, offers, openings, hired, oneStepOnly: false);
+
     public static MoveRefusal Refusal(
         Candidate candidate,
         CandidateStage to,
@@ -93,7 +140,18 @@ public static class RecruitmentPipeline
         IReadOnlyCollection<Scorecard> scorecards,
         IReadOnlyCollection<CandidateOffer> offers,
         int openings,
-        int hired)
+        int hired) =>
+        Refusal(candidate, to, stages, scorecards, offers, openings, hired, oneStepOnly: true);
+
+    private static MoveRefusal Refusal(
+        Candidate candidate,
+        CandidateStage to,
+        IReadOnlyList<CandidateStage> stages,
+        IReadOnlyCollection<Scorecard> scorecards,
+        IReadOnlyCollection<CandidateOffer> offers,
+        int openings,
+        int hired,
+        bool oneStepOnly)
     {
         if (candidate.Stage == to)
         {
@@ -119,7 +177,7 @@ public static class RecruitmentPipeline
         //
         // Moving backwards is allowed. A candidate sent back a stage is a
         // correction, and refusing it would leave the only fix as a rejection.
-        if (from >= 0 && target > from + 1)
+        if (oneStepOnly && from >= 0 && target > from + 1)
         {
             return MoveRefusal.SkipsAStage;
         }

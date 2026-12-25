@@ -67,9 +67,14 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
         Assert.Equal(Today.AddDays(1), run.Tasks[0].DueOn);
         Assert.Equal(Today.AddDays(5), run.Tasks[1].DueOn);
 
-        // And the function becomes a person.
-        Assert.Equal("Ada Okafor", run.Tasks[0].AssigneeName);
-        Assert.Equal(_adaId, run.Tasks[0].AssigneeEmployeeId);
+        // And the function stays a function: the task is the whole team's until one of
+        // them takes it. It used to resolve here to holders[0] — the first row of a
+        // query with no ordering — so work landed on one arbitrary holder, who might
+        // have been on leave, and no other holder could see it at all.
+        Assert.Equal("HR Admin", run.Tasks[0].AssigneeName);
+        Assert.Null(run.Tasks[0].AssigneeEmployeeId);
+        Assert.Equal(_hrAdminLevelId, run.Tasks[0].QueueAccessLevelId);
+        Assert.Null(run.Tasks[0].ClaimedAt);
 
         // The level the task was handed to, as well as the person it resolved
         // to. The row already stored it and the DTO dropped it, so a client
@@ -148,7 +153,12 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
 
         await using MoteeDbContext read = fixture.CreateContext(_tenantId);
 
-        Assert.Single(await read.WorkflowRuns.ToListAsync());
+        // This workflow's runs, not the tenant's. Hiring the two people this test
+        // arranges now starts their onboarding runs by itself — which is the point of
+        // the lifecycle triggers, and nothing to do with what is being proved here.
+        Assert.Single(await read.WorkflowRuns
+            .Where(run => run.WorkflowId == workflowId)
+            .ToListAsync());
     }
 
     [SkippableFact]
@@ -377,7 +387,11 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
         Assert.Equal(RunTaskState.AwaitingApproval, task.State);
         Assert.NotNull(task.SubmittedAt);
         Assert.Null(task.CompletedAt);
-        Assert.Equal("Bola Okafor", task.ReviewerName);
+
+        // With the reviewing team rather than with one of them: any holder in scope can
+        // sign it off, bar whoever did the work.
+        Assert.Equal("Payroll & Finance", task.ReviewerName);
+        Assert.Null(task.ReviewerEmployeeId);
     }
 
     // The client guards only against approving something already completed, so
@@ -469,8 +483,8 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
         Assert.Equal("Bola Okafor", task.AssigneeName);
 
         // Visible as a change rather than looking like the template always said
-        // so.
-        Assert.Equal("Ada Okafor", task.ReassignedFrom);
+        // so. Taken off the team, because nobody had claimed it.
+        Assert.Equal("HR Admin", task.ReassignedFrom);
         Assert.Equal(AssigneeKind.Employee, task.AssigneeKind);
 
         // And the level is gone, so the two cannot both claim the task. Only
@@ -571,21 +585,26 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
 
         MyWorkDto mine = await Runs(provider).MyWorkAsync();
 
-        // Ada holds HR Admin, so both steps are hers.
+        // Ada holds HR Admin, so both steps are hers to pick up — in the queue rather
+        // than on her to-do list, because nobody has given them to her and another
+        // holder may well take one first.
         Assert.Equal(_adaId, mine.EmployeeId);
         Assert.Equal(
             ["Collect the signed contract", "Set up payroll"],
-            mine.Todo.Select(item => item.Title));
+            mine.Queue.Select(item => item.Title));
 
+        Assert.Empty(mine.Todo);
         Assert.Empty(mine.Review);
 
+        // Handing it in takes it out of the queue in the same move: pressing claim and
+        // then submit is two buttons for one decision.
         await Runs(provider).SubmitTaskAsync(run.Run.Id, run.Tasks[0].Id, null);
 
         // Handed in, so it leaves her list and lands on the reviewer's. She can
         // still see it waiting, which is not the same as being told to do it.
         MyWorkDto after = await Runs(provider).MyWorkAsync();
 
-        Assert.Equal(["Set up payroll"], after.Todo.Select(item => item.Title));
+        Assert.Equal(["Set up payroll"], after.Queue.Select(item => item.Title));
         Assert.Equal(
             ["Collect the signed contract"], after.Others.Select(item => item.Title));
 
@@ -617,10 +636,13 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
         MyWorkDto mine = await Runs(provider).MyWorkAsync();
 
         // Overdue first, then the most urgent: the top of the list should
-        // always be the thing to do next.
+        // always be the thing to do next. Her team's queue, since these are the team's
+        // tasks and she has taken none of them yet — the ordering is the same list.
         Assert.Equal(
             ["Late and critical", "Late and low", "Not due yet"],
-            mine.Todo.Select(item => item.Title));
+            mine.Queue.Select(item => item.Title));
+
+        Assert.Empty(mine.Todo);
     }
 
     [SkippableFact]
@@ -663,14 +685,19 @@ public class WorkflowRunServiceTests(PostgresFixture fixture)
         await Runs(provider).SubmitTaskAsync(finished.Run.Id, finished.Tasks[0].Id, null);
         await Runs(provider).SubmitTaskAsync(finished.Run.Id, finished.Tasks[1].Id, null);
 
+        // Narrowed to this workflow. The two hires this test arranges now start their
+        // own onboarding runs — active ones — which would otherwise come back here as
+        // well and say nothing about the state filter.
         Assert.Equal(
             [running.Run.Id],
-            (await Runs(provider).ListAsync(new RunQuery { State = RunState.Active }))
+            (await Runs(provider).ListAsync(
+                new RunQuery { WorkflowId = workflowId, State = RunState.Active }))
                 .Items.Select(row => row.Id));
 
         Assert.Equal(
             [finished.Run.Id],
-            (await Runs(provider).ListAsync(new RunQuery { State = RunState.Completed }))
+            (await Runs(provider).ListAsync(
+                new RunQuery { WorkflowId = workflowId, State = RunState.Completed }))
                 .Items.Select(row => row.Id));
     }
 

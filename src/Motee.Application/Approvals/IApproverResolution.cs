@@ -63,6 +63,16 @@ public sealed record ResolvedApprover
         Name = name,
     };
 
+    // An account with no employee record behind it — the company owner, standing in
+    // for a position nobody fills. Deciding a step reads the account, so this is
+    // enough to act on; it is the employee half that does not exist.
+    public static ResolvedApprover ToUser(Guid userId, string name) => new()
+    {
+        Found = true,
+        UserId = userId,
+        Name = name,
+    };
+
     // A queue rather than a person. Name is the access level's, so a screen can say
     // "with HR Admin" the same way it says "with Ada Okafor".
     public static ResolvedApprover ToRole(Guid roleId, string name) => new()

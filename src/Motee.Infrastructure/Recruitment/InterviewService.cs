@@ -56,8 +56,9 @@ internal sealed class InterviewService(
             return InterviewResult.Failed(problem);
         }
 
+        // Tracked, because booking the interview is what puts the candidate at
+        // the Interview stage and that is saved with the interview below.
         Candidate? candidate = await dbContext.Candidates
-            .AsNoTracking()
             .FirstOrDefaultAsync(found => found.Id == request.CandidateId, cancellationToken);
 
         if (candidate is null)
@@ -102,9 +103,30 @@ internal sealed class InterviewService(
         };
 
         dbContext.Interviews.Add(interview);
+
+        // A booked interview is what Interview means. Doing it here rather than
+        // leaving the recruiter to drag the card afterwards is the whole point:
+        // the two used to be separate calls, and a board left unmoved between
+        // them is how a candidate goes missing.
+        //
+        // Rescheduling, completing and cancelling deliberately do not move
+        // anybody. The stage records that an interview was arranged, which
+        // stays true after it is moved or called off.
+        if (await StageAdvance.ToAsync(
+                dbContext, candidate, CandidateStage.Interview, cancellationToken)
+            is var refusal
+            && refusal != MoveRefusal.None)
+        {
+            return InterviewResult.Failed(InterviewOutcome.StageRefused);
+        }
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return InterviewResult.Ok((await DescribeAsync([interview], cancellationToken))[0]);
+        return InterviewResult.Ok(
+            (await DescribeAsync([interview], cancellationToken))[0] with
+            {
+                CandidateStage = candidate.Stage,
+            });
     }
 
     public async Task<InterviewResult> RescheduleAsync(

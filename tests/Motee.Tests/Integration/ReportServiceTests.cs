@@ -875,10 +875,11 @@ public class ReportServiceTests(PostgresFixture fixture)
 
         DateOnly today = Pinned;
 
-        await HireAsync(
+        Guid ada = await HireAsync(
             provider, "Ada", _engineeringId, startDate: today.AddMonths(-3), grade: "G7");
 
-        await HireAsync(provider, "Ben", _salesId, startDate: today.AddYears(-4));
+        await HireAsync(provider, "Ben", _salesId, startDate: today.AddYears(-4),
+            managerId: ada);
 
         ReportRunResult run = await RunAsync(provider, "onboarding");
 

@@ -100,9 +100,16 @@ internal sealed class WorkflowTaskConfiguration : IEntityTypeConfiguration<Workf
         builder.Property(task => task.Description).HasMaxLength(2000);
         builder.Property(task => task.ParallelGroup).HasMaxLength(60);
 
+        // Thirty rather than twenty: SubjectDepartmentHead is twenty-one characters, and
+        // the kinds are stored as their names so a row can be read without the enum.
         builder.Property(task => task.AssigneeKind)
             .HasConversion<string>()
-            .HasMaxLength(20)
+            .HasMaxLength(30)
+            .IsRequired();
+
+        builder.Property(task => task.ReviewerKind)
+            .HasConversion<string>()
+            .HasMaxLength(30)
             .IsRequired();
 
         builder.Property(task => task.Priority)
@@ -185,8 +192,10 @@ internal sealed class RunTaskConfiguration : IEntityTypeConfiguration<RunTask>
 
         builder.Property(task => task.AssigneeKind)
             .HasConversion<string>()
-            .HasMaxLength(20)
+            .HasMaxLength(30)
             .IsRequired();
+
+        builder.Property(task => task.UnassignedReason).HasMaxLength(200);
 
         builder.Property(task => task.Priority)
             .HasConversion<string>()

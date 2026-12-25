@@ -9,6 +9,11 @@ public enum RunSubjectKind
     Candidate,
     OnboardingRecord,
 
+    // The record, not the person, so somebody rehired and later leaving again gets a
+    // second run — the one-run-per-subject index is what would otherwise hand back the
+    // first exit's checklist.
+    OffboardingRecord,
+
     // Somebody started it by hand, against a person.
     Employee,
 }
@@ -134,13 +139,23 @@ public class RunTask : ITenantScoped
 
     public Guid? AssigneeAccessLevelId { get; set; }
 
-    // The resolved doer. Null when nobody in scope holds the access level, in
-    // which case the name below says whose job it is instead.
+    // The resolved doer. Null for a task handed to an access level, which is a queue
+    // every holder in scope can see until one of them takes it, and null for a relative
+    // task whose person could not be found — the reason below says which.
     public Guid? AssigneeEmployeeId { get; set; }
 
-    // A person's name, or the access level's when nobody holds it — so the task
-    // still says something useful rather than going nowhere silently.
+    // A person's name, or the access level's while the task is still in its queue — so
+    // the task says whose job it is rather than going nowhere silently.
     public required string AssigneeName { get; set; }
+
+    // When a holder took it out of the queue. Null while it is still anybody's.
+    public DateTimeOffset? ClaimedAt { get; set; }
+
+    // Why nobody holds this task, where nobody could be found: no manager recorded, no
+    // department head, the person is their own manager. Said plainly on the task because
+    // the fix is to that person's record, and a task sitting unassigned with no
+    // explanation is how a run stalls without anybody knowing why.
+    public string? UnassignedReason { get; set; }
 
     public bool HasReviewer { get; set; }
 
@@ -309,6 +324,31 @@ public static class RunProgress
 
     public static bool IsSettled(RunTaskState state) =>
         state is RunTaskState.Completed or RunTaskState.Skipped;
+
+    // Work that has to be done before the thing the run is about can be called finished.
+    //
+    // Taken from the priority because that is the only thing a task carries that could
+    // say it, and because the builder and the joiner's own screen already read it this
+    // way — the client derives "required" from critical and high today. A separate
+    // IsRequired flag would be the better model, and it is the one to add the day the
+    // builder grows a toggle for it; added now it would be a column nothing can set,
+    // defaulted by a guess, and every onboarding would gate on that guess.
+    //
+    // Normal and Low are the rest of the first-week list: a welcome lunch and a team
+    // introduction are worth tracking and are not worth holding somebody's onboarding
+    // open for.
+    public static bool IsRequired(WorkflowTaskPriority priority) =>
+        priority is WorkflowTaskPriority.High or WorkflowTaskPriority.Critical;
+
+    // Still anybody's. A task handed to an access level belongs to the function rather
+    // than to a person, so it sits in the queue of every holder in scope until one of
+    // them takes it — which is the difference between "somebody in IT will do this" and
+    // the old behaviour of giving it to whichever holder the database happened to
+    // return first, who may well have been on leave.
+    public static bool IsQueued(RunTask task) =>
+        task.AssigneeKind == AssigneeKind.AccessLevel
+            && task.AssigneeAccessLevelId is not null
+            && task.AssigneeEmployeeId is null;
 }
 
 // What a task will accept next.

@@ -17,6 +17,7 @@ internal sealed class EmployeeImportService(
     public async Task<EmployeeImportResult> ImportAsync(
         IReadOnlyList<EmployeeImportRow> rows,
         bool sendInvitations = true,
+        EmployeeImportKind kind = EmployeeImportKind.Existing,
         CancellationToken cancellationToken = default)
     {
         List<EmployeeImportError> errors = [];
@@ -26,6 +27,17 @@ internal sealed class EmployeeImportService(
         // Departments are read once rather than per row: a file of 200 people rarely
         // spans more than a handful, and 200 lookups for the same five names is waste.
         Dictionary<string, Guid> departments = await DepartmentsByNameAsync(cancellationToken);
+
+        // Asked once, before the first row, and not again as the file goes in. A company
+        // with nobody on the books is migrating its existing staff, and a roster has
+        // people at the top of it who report to no one — so the whole file is let
+        // through without managers. A company that already employs somebody is adding
+        // to a chart that exists, and every row has to say where it hangs off it.
+        //
+        // Per row would mean row 1 creates somebody, and rows 2 onwards are refused for
+        // a company that was empty when HR pressed upload. This is also the rule the
+        // upload screen checks before sending — see checkBulkManagers in the frontend.
+        bool managerRequired = await employees.NeedsManagerAsync(cancellationToken);
 
         // Row by row rather than one transaction. A file of 200 with three typos is
         // the normal case, and rejecting all of it means fixing one cell and
@@ -65,8 +77,20 @@ internal sealed class EmployeeImportService(
                 continue;
             }
 
+            // A blank Manager column used to be let through. It is a row error once the
+            // company has anybody in post — see IEmployeeService.NeedsManagerAsync.
+            if (managerId is null && managerRequired)
+            {
+                errors.Add(Error(
+                    rowNumber, row, MessageFor(EmployeeOutcome.ManagerRequired)));
+
+                continue;
+            }
+
             EmployeeResult result = await employees.CreateAsync(
-                ToRequest(row, departmentId, managerId), OnboardingMethod.Bulk, cancellationToken);
+                ToRequest(row, departmentId, managerId, kind),
+                OnboardingMethod.Bulk,
+                cancellationToken);
 
             if (result.Succeeded)
             {
@@ -166,7 +190,8 @@ internal sealed class EmployeeImportService(
     private static EmployeeRequest ToRequest(
         EmployeeImportRow row,
         Guid departmentId,
-        Guid? managerId) => new()
+        Guid? managerId,
+        EmployeeImportKind kind) => new()
     {
         EmployeeNumber = row.EmployeeNumber,
         FirstName = row.FirstName,
@@ -186,7 +211,15 @@ internal sealed class EmployeeImportService(
         // An import is a record of people who already work here, so they are Active
         // unless the file says otherwise. Pending would put the whole company into an
         // onboarding pipeline they finished years ago.
-        Status = row.Status ?? EmployeeStatus.Active,
+        //
+        // Unless the upload says it is a file of new hires, which is the other real
+        // case: a company that recruits in intakes has twenty people starting in March
+        // and wants each of them onboarded. The row still wins where it states a
+        // status — the switch only decides what silence means.
+        Status = row.Status
+            ?? (kind == EmployeeImportKind.NewHire
+                ? EmployeeStatus.Pending
+                : EmployeeStatus.Active),
         Assets = AssetsFor(row),
     };
 
@@ -215,6 +248,7 @@ internal sealed class EmployeeImportService(
         EmployeeOutcome.DuplicateEmployeeNumber => "That employee ID is already in use.",
         EmployeeOutcome.UnknownDepartment => "That department does not exist.",
         EmployeeOutcome.UnknownManager => "That manager does not exist.",
+        EmployeeOutcome.ManagerRequired => "Line manager is required.",
         EmployeeOutcome.ManagerCycle => "That manager would create a reporting loop.",
         EmployeeOutcome.DuplicateAssetTag => "That asset tag is already in use.",
         _ => "Could not import this row.",

@@ -4,8 +4,11 @@ using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Recruitment;
 using Motee.Application.Tenancy;
+using Motee.Application.Workflows;
+using Motee.Domain.Organisation;
 using Motee.Domain.Recruitment;
 using Motee.Domain.Tenants;
+using Motee.Domain.Workflows;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Recruitment;
@@ -22,6 +25,7 @@ internal sealed class CandidateService(
     IEmployeeInvitationService invitations,
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
+    IWorkflowTrigger workflows,
     TimeProvider timeProvider) : ICandidateService
 {
     private const int MinScore = 1;
@@ -380,7 +384,7 @@ internal sealed class CandidateService(
             return CandidateResult.Failed(CandidateOutcome.ScoreOutOfRange);
         }
 
-        dbContext.Scorecards.Add(new Scorecard
+        Scorecard scorecard = new()
         {
             Id = Guid.NewGuid(),
             CandidateId = candidate.Id,
@@ -395,7 +399,23 @@ internal sealed class CandidateService(
             Recommendation = request.Recommendation,
             Comment = request.Comment?.Trim(),
             CreatedAt = timeProvider.GetUtcNow(),
-        });
+        };
+
+        dbContext.Scorecards.Add(scorecard);
+
+        // Rating the interview is what Interviewed means, so the recruiter does
+        // not then have to drag the card to say so. Passed in as pending
+        // because the gate asks whether anybody has scored them, and the answer
+        // is the row above, which is not saved yet.
+        if (await AdvanceAsync(
+                candidate,
+                CandidateStage.Interviewed,
+                cancellationToken,
+                pendingScorecards: [scorecard]) is var refusal
+            && refusal != MoveRefusal.None)
+        {
+            return CandidateResult.Refused(refusal);
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -426,7 +446,7 @@ internal sealed class CandidateService(
             return CandidateResult.Failed(CandidateOutcome.OfferOutstanding);
         }
 
-        dbContext.CandidateOffers.Add(new CandidateOffer
+        CandidateOffer offer = new()
         {
             Id = Guid.NewGuid(),
             CandidateId = candidate.Id,
@@ -437,7 +457,22 @@ internal sealed class CandidateService(
             Notes = request.Notes?.Trim(),
             AttachmentFileId = request.AttachmentFileId,
             SentAt = timeProvider.GetUtcNow(),
-        });
+        };
+
+        dbContext.CandidateOffers.Add(offer);
+
+        // Somebody holding an offer is at Offer, whatever the board said a
+        // moment ago — including a candidate still under Applicants, which is
+        // unusual rather than incoherent and is why actions may cross a stage.
+        if (await AdvanceAsync(
+                candidate,
+                CandidateStage.Offer,
+                cancellationToken,
+                pendingOffers: [offer]) is var refusal
+            && refusal != MoveRefusal.None)
+        {
+            return CandidateResult.Refused(refusal);
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -484,15 +519,121 @@ internal sealed class CandidateService(
         offer.RespondedAt = timeProvider.GetUtcNow();
         offer.RespondedByUserId = UserId();
 
+        // Saying yes is the hire. Declining moves nobody: they stay at Offer so
+        // a fresh offer can be sent without first resurrecting them from a
+        // rejection.
+        //
+        // The answered offer goes in as pending because it is tracked and
+        // modified here, while the gate's own query reads untracked rows and
+        // would still see it as merely Sent.
+        if (request.Status == OfferStatus.Accepted
+            && await AdvanceAsync(
+                candidate,
+                CandidateStage.Hired,
+                cancellationToken,
+                pendingOffers: [offer]) is var refusal
+            && refusal != MoveRefusal.None)
+        {
+            return CandidateResult.Refused(refusal);
+        }
+
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Saying yes is the hire, and the hire is what starts pre-employment: contract
+        // out, references taken, equipment ordered. Fired here rather than at
+        // send-to-onboarding so it happens whether or not the company has asked for
+        // onboarding to follow automatically — acceptance always precedes the handover,
+        // and the run service is idempotent per subject, so the later step finds the run
+        // already there rather than starting a second.
+        if (candidate.Stage == CandidateStage.Hired && request.Status == OfferStatus.Accepted)
+        {
+            await StartPreboardingAsync(candidate, cancellationToken);
+        }
+
+        // Onboarding, for companies that asked for it to follow automatically.
+        //
+        // After the save, and never undoing it. The acceptance and the hire are
+        // the candidate's decision and are now facts; onboarding is an
+        // administrative consequence that can fail for reasons that have
+        // nothing to do with either — a vacancy with no department being the
+        // common one. Rolling the hire back because the department box was
+        // empty would be the product second-guessing a decision a person made.
+        //
+        // The refusal rides on the response instead, so the screen can say
+        // "Hired, onboarding not started: the vacancy has no department" and
+        // the recruiter fixes the one thing that is wrong.
+        if (candidate.Stage == CandidateStage.Hired
+            && request.Status == OfferStatus.Accepted
+            && await AutoOnboardsAsync(cancellationToken))
+        {
+            CandidateResult started = await SendToOnboardingAsync(
+                candidateId, workEmail: null, cancellationToken);
+
+            // Re-read, because the handover sets CreatedEmployeeId and the
+            // client wants the new employee's id in the same response.
+            return CandidateResult.Ok(
+                (await DescribeAsync([candidate], cancellationToken))[0] with
+                {
+                    OnboardingStarted = started.Succeeded,
+                    OnboardingRefusal = started.Succeeded
+                        ? null
+                        : started.Outcome.ToString(),
+                });
+        }
 
         return CandidateResult.Ok((await DescribeAsync([candidate], cancellationToken))[0]);
     }
+
+    // The pre-employment work a signed acceptance implies.
+    //
+    // The candidate is the subject, not the employee: there is no employee yet, and
+    // whether there ever is depends on a setting. Anchored to the vacancy's target start
+    // date, because preboarding offsets are written relative to day one — "references by
+    // day minus 10" is ten days before they start, not ten days before today.
+    private async Task StartPreboardingAsync(
+        Candidate candidate,
+        CancellationToken cancellationToken)
+    {
+        Posting? posting = await dbContext.Vacancies
+            .AsNoTracking()
+            .Where(vacancy => vacancy.Id == candidate.VacancyId)
+            .Select(vacancy => new Posting(
+                vacancy.DepartmentId, vacancy.EmploymentType, vacancy.TargetStartDate))
+            .FirstOrDefaultAsync(cancellationToken);
+
+        await workflows.FireAsync(
+            new FireWorkflowRequest
+            {
+                On = WorkflowTriggerEvent.PreboardingInitiated,
+                SubjectKind = RunSubjectKind.Candidate,
+                SubjectId = candidate.Id,
+                SubjectName = candidate.FullName.Trim(),
+                AnchorOn = posting?.TargetStartDate,
+                DepartmentId = posting?.DepartmentId,
+                EmploymentType = posting?.EmploymentType,
+                Context = WorkflowFacts.For(posting?.EmploymentType),
+            },
+            cancellationToken);
+    }
+
+    private sealed record Posting(
+        Guid? DepartmentId,
+        EmploymentType EmploymentType,
+        DateOnly? TargetStartDate);
+
+    // Off unless the company has asked for it, and off when nobody has ever
+    // opened the setting — which is every company until they do.
+    private async Task<bool> AutoOnboardsAsync(CancellationToken cancellationToken) =>
+        await dbContext.RecruitmentSettings
+            .AsNoTracking()
+            .Select(settings => settings.AutoOnboardOnAccept)
+            .FirstOrDefaultAsync(cancellationToken);
 
     // ── the handoff ─────────────────────────────────────────────────────────
 
     public async Task<CandidateResult> SendToOnboardingAsync(
         Guid id,
+        string? workEmail = null,
         CancellationToken cancellationToken = default)
     {
         Candidate? candidate = await FindAsync(id, cancellationToken);
@@ -533,16 +674,40 @@ internal sealed class CandidateService(
             return CandidateResult.Failed(CandidateOutcome.DepartmentRequired);
         }
 
-        // The accepted offer's date is what the candidate agreed to. The
-        // vacancy's target date is only ever what HR hoped for, so it is the
-        // fallback rather than the answer.
-        DateOnly? startDate = await dbContext.CandidateOffers
+        // The whole offer, not only its date. The salary and the signed letter
+        // were already stored on it and were dropped at this handover, so HR
+        // retyped a figure the product had and attached a letter it was holding.
+        CandidateOffer? accepted = await dbContext.CandidateOffers
             .AsNoTracking()
             .Where(offer => offer.CandidateId == candidate.Id
                 && offer.Status == OfferStatus.Accepted)
             .OrderByDescending(offer => offer.SentAt)
-            .Select(offer => offer.StartDate)
-            .FirstOrDefaultAsync(cancellationToken) ?? vacancy.TargetStartDate;
+            .FirstOrDefaultAsync(cancellationToken);
+
+        // The accepted offer's date is what the candidate agreed to. The
+        // vacancy's target date is only ever what HR hoped for, so it is the
+        // fallback rather than the answer.
+        DateOnly? startDate = accepted?.StartDate ?? vacancy.TargetStartDate;
+
+        // Named for whoever opens the employee's documents, because a file id
+        // tells them nothing. Only the ones that exist: a candidate who applied
+        // without a cover letter should not get an empty entry for one.
+        List<InviteDocument> documents = [];
+
+        if (candidate.CvFileId is Guid cv)
+        {
+            documents.Add(new InviteDocument { FileId = cv, Name = "CV" });
+        }
+
+        if (candidate.CoverLetterFileId is Guid letter)
+        {
+            documents.Add(new InviteDocument { FileId = letter, Name = "Cover letter" });
+        }
+
+        if (accepted?.AttachmentFileId is Guid signed)
+        {
+            documents.Add(new InviteDocument { FileId = signed, Name = "Offer letter" });
+        }
 
         // Creates the employee, issues the join token and ensures the
         // onboarding record, in that order and in one call. Nothing here
@@ -559,6 +724,16 @@ internal sealed class CandidateService(
                 EmploymentType = vacancy.EmploymentType,
                 StartDate = startDate,
                 ManagerId = vacancy.HiringManagerId,
+
+                // Everything recruitment already knew, so none of it is asked
+                // for twice. All optional: a candidate with none of these
+                // onboards exactly as before.
+                Phone = candidate.Phone,
+                WorkLocation = vacancy.Location,
+                StartingSalary = accepted?.Salary,
+                Currency = accepted?.Currency,
+                Documents = documents,
+                WorkEmail = workEmail,
             },
             cancellationToken);
 
@@ -580,6 +755,18 @@ internal sealed class CandidateService(
     private Task<Candidate?> FindAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.Candidates.FirstOrDefaultAsync(
             candidate => candidate.Id == id, cancellationToken);
+
+    // Carry the candidate to the stage this action belongs to, as part of the
+    // caller's own SaveChanges. Shared with InterviewService, which drives the
+    // fourth of these moves.
+    private Task<MoveRefusal> AdvanceAsync(
+        Candidate candidate,
+        CandidateStage to,
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<Scorecard>? pendingScorecards = null,
+        IReadOnlyCollection<CandidateOffer>? pendingOffers = null) =>
+        StageAdvance.ToAsync(
+            dbContext, candidate, to, cancellationToken, pendingScorecards, pendingOffers);
 
     private async Task<MoveRefusal> RefusalAsync(
         Candidate candidate,

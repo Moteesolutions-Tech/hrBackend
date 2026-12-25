@@ -127,6 +127,30 @@ public class WorkflowRunsController(IWorkflowRunService runs) : ApiControllerBas
             await runs.SkipTaskAsync(id, taskId, request?.Note, cancellationToken),
             "Task marked as not applying.");
 
+    // Taking work out of a queue. Signed in is enough: it is nobody's until somebody
+    // takes it, and the holder check is the permission — only a holder of the level, in
+    // scope, can claim.
+    [HttpPost("{id:guid}/tasks/{taskId:guid}/claim")]
+    [Authorize]
+    [ProducesResponseType<RunDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ClaimTask(
+        Guid id,
+        Guid taskId,
+        CancellationToken cancellationToken) =>
+        Respond(await runs.ClaimTaskAsync(id, taskId, cancellationToken), "Task claimed.");
+
+    // And putting it back, which is theirs alone to do.
+    [HttpPost("{id:guid}/tasks/{taskId:guid}/release")]
+    [Authorize]
+    [ProducesResponseType<RunDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ReleaseTask(
+        Guid id,
+        Guid taskId,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await runs.ReleaseTaskAsync(id, taskId, cancellationToken),
+            "Task put back in the queue.");
+
     // Moving work to a different desk is the first control anybody reaches for,
     // and it changes whose queue it sits in — so it needs the module rather
     // than just being signed in.

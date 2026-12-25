@@ -172,6 +172,10 @@ public class HireTrackerTests(PostgresFixture fixture)
                 EmploymentType = EmploymentType.FullTime,
                 Status = EmployeeStatus.Pending,
                 StartDate = Today.AddDays(14),
+
+                // Cara is already in post, so a joiner with nobody to report to is
+                // refused. Who they report to is nothing to do with this tracker.
+                ManagerId = _caraId,
             })).Employee!.Id;
 
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);

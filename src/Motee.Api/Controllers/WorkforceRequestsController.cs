@@ -94,9 +94,13 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
     [HttpPost("{id:guid}/convert")]
     [ProducesResponseType<WorkforceRequestDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
-    public async Task<IActionResult> Convert(Guid id, CancellationToken cancellationToken) =>
+    public async Task<IActionResult> Convert(
+        Guid id,
+        ConvertWorkforceRequest? request,
+        CancellationToken cancellationToken) =>
         Respond(
-            await requests.ConvertToVacancyAsync(id, cancellationToken),
+            await requests.ConvertToVacancyAsync(
+                id, request?.HiringManagerId, cancellationToken),
             "Vacancy created from the request.");
 
     [HttpDelete("{id:guid}")]
@@ -151,9 +155,14 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
         WorkforceRequestOutcome.DepartmentNotFound => "That department does not exist.",
         WorkforceRequestOutcome.ReasonRequired => "Say why it is being withdrawn.",
 
+        // The engine's sentence when it gave one — "No line manager is recorded for
+        // this employee" names the gap to close. The fallback is for the other way
+        // a chain fails to start, which is having no route at all.
         WorkforceRequestOutcome.CouldNotStartApproval =>
-            "No approval route is set up for headcount requests. "
-            + "Add one under approval workflows first.",
+            string.IsNullOrWhiteSpace(result.Reason)
+                ? "No approval route is set up for headcount requests. "
+                  + "Add one under approval workflows first."
+                : result.Reason,
 
         WorkforceRequestOutcome.CouldNotCreateVacancy =>
             "Could not raise the vacancy from this request.",
@@ -190,4 +199,13 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
 public sealed record WorkforceCancelRequest
 {
     public required string Reason { get; init; }
+}
+
+// Optional in full: converting without a body keeps the old behaviour, which
+// is what every client calling this today sends.
+public sealed record ConvertWorkforceRequest
+{
+    // Who will run the hiring. Left out, the department's head takes it, and
+    // failing that whoever raised the request.
+    public Guid? HiringManagerId { get; init; }
 }

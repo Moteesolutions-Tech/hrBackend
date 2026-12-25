@@ -44,10 +44,17 @@ public interface IWorkforceRequestService
         CancellationToken cancellationToken = default);
 
     // Turns an approved request into a vacancy, carrying the position, the
-    // department, the contract shape, the openings and the start date across
-    // so the two cannot disagree about what is being recruited.
+    // department, the contract shape, the openings, the start date and what
+    // Finance signed off across, so the two cannot disagree about what is
+    // being recruited or what it costs.
+    //
+    // hiringManagerId names who will run the hiring. Left out, it falls to the
+    // department's head and then to whoever raised the request — which was the
+    // only answer before, and made an administrator raising headcount for
+    // another team the hiring manager for it.
     Task<WorkforceRequestResult> ConvertToVacancyAsync(
         Guid id,
+        Guid? hiringManagerId = null,
         CancellationToken cancellationToken = default);
 
     Task<WorkforceRequestOutcome> DeleteAsync(
@@ -188,10 +195,17 @@ public sealed record WorkforceRequestResult
 
     public WorkforceRefusal Refusal { get; init; }
 
+    // Why, when the approval engine knows something the outcome cannot say — "No
+    // line manager is recorded for this employee" rather than the canned advice to
+    // go and configure an approval route that already exists.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == WorkforceRequestOutcome.Succeeded;
 
-    public static WorkforceRequestResult Failed(WorkforceRequestOutcome outcome) =>
-        new() { Outcome = outcome };
+    public static WorkforceRequestResult Failed(
+        WorkforceRequestOutcome outcome,
+        string? reason = null) =>
+        new() { Outcome = outcome, Reason = reason };
 
     public static WorkforceRequestResult Refused(WorkforceRefusal refusal) =>
         new() { Outcome = WorkforceRequestOutcome.Refused, Refusal = refusal };

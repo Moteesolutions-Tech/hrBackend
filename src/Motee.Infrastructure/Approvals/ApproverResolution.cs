@@ -29,7 +29,13 @@ internal sealed class ApproverResolution(
         // anchor, and guessing one would put the approval in front of somebody arbitrary.
         if (subjectEmployeeId is not Guid employeeId)
         {
-            return ResolvedApprover.Nobody("This approval has no employee to resolve against.");
+            // Named in terms somebody can act on. This is what an owner hits on their
+            // first request: completing tenant setup creates no employee record for
+            // them, so "their line manager" has nothing to point at — and the old
+            // wording described the engine's problem rather than theirs.
+            return ResolvedApprover.Nobody(
+                "Whoever raised this has no employee record, so a step asking for "
+                + "their line manager or department head has nobody to point at.");
         }
 
         return resolver switch
@@ -156,7 +162,20 @@ internal sealed class ApproverResolution(
 
         if (managerId is not Guid manager)
         {
-            return ResolvedApprover.Nobody("No line manager is recorded for this employee.");
+            // The owner stands in, exactly as they do for an access level nobody holds.
+            // A company's first joiner has no manager by definition, and before this
+            // their pack review could not start — which did not block them, because a
+            // record with no chain counted as approved, so the review silently did not
+            // happen. Waiting on a named person is the whole point of asking for one.
+            //
+            // Asked at resolution time, so the next chain goes to a real manager the
+            // moment one is recorded. A step already sitting with the owner stays with
+            // them: re-resolution deliberately leaves resolved steps alone rather than
+            // moving work away from somebody looking at it.
+            //
+            // The "own manager" case below still resolves to nobody: an owner standing
+            // in for somebody is a second pair of eyes, and approving your own is not.
+            return await OwnerStandInAsync(employeeId, cancellationToken);
         }
 
         // Approving your own request is not an approval. It happens whenever a manager's
@@ -168,6 +187,51 @@ internal sealed class ApproverResolution(
         }
 
         return await DescribeAsync(manager, cancellationToken);
+    }
+
+    // The owner, as the approver of last resort for a positional step with nobody in it.
+    //
+    // They hold no employee record by design, so this resolves to their account alone —
+    // which is enough, because a step is decided by whoever it resolved to and that
+    // check reads the user, not the employee.
+    //
+    // Refused when the owner is the subject's own account: it would be them approving
+    // their own pack, and the review exists precisely to be somebody else.
+    private async Task<ResolvedApprover> OwnerStandInAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        Guid? ownerUserId = await Owners().FirstOrDefaultAsync(cancellationToken) is Guid found
+            && found != Guid.Empty
+                ? found
+                : null;
+
+        if (ownerUserId is not Guid owner)
+        {
+            return ResolvedApprover.Nobody("No line manager is recorded for this employee.");
+        }
+
+        Guid? theirUserId = await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.EmployeeId == employeeId
+                && membership.TenantId == currentTenant.TenantId)
+            .Select(membership => (Guid?)membership.UserId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (theirUserId == owner)
+        {
+            return ResolvedApprover.Nobody(
+                "No line manager is recorded for this employee, and they own the account.");
+        }
+
+        string name = await dbContext.Users
+            .AsNoTracking()
+            .Where(user => user.Id == owner)
+            .Select(user => ((user.FirstName ?? string.Empty) + " " + (user.LastName ?? string.Empty))
+                .Trim())
+            .FirstOrDefaultAsync(cancellationToken) ?? "Account owner";
+
+        return ResolvedApprover.ToUser(owner, string.IsNullOrWhiteSpace(name) ? "Account owner" : name);
     }
 
     private async Task<ResolvedApprover> DepartmentHeadAsync(

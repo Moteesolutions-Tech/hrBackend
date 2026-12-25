@@ -8,6 +8,7 @@ public interface IEmployeeImportService
     Task<EmployeeImportResult> ImportAsync(
         IReadOnlyList<EmployeeImportRow> rows,
         bool sendInvitations = true,
+        EmployeeImportKind kind = EmployeeImportKind.Existing,
         CancellationToken cancellationToken = default);
 }
 
@@ -19,6 +20,24 @@ public sealed record EmployeeImportRequest
     // is not followed by 200 clicks. Set false when migrating historical records that
     // nobody should be emailed about yet.
     public bool SendInvitations { get; init; } = true;
+
+    // Who is in the file: people who already work here, or people about to start.
+    //
+    // Existing staff by default, because that is what an import is for and what the
+    // Company Setup migration does — and because getting it wrong the other way puts
+    // the whole company into a pipeline they finished years ago. A row that names its
+    // own status still wins; this only decides what an unstated one means.
+    public EmployeeImportKind Kind { get; init; } = EmployeeImportKind.Existing;
+}
+
+public enum EmployeeImportKind
+{
+    // On the books already. Active unless the row says otherwise, and no onboarding.
+    Existing,
+
+    // Starting soon. Pending unless the row says otherwise, so each of them gets a
+    // pack and the company's onboarding checklist.
+    NewHire,
 }
 
 // A row as it appears in the spreadsheet: flat, and naming departments and managers

@@ -26,6 +26,9 @@ public sealed record EmployeeFilters
     public DateOnly? StartedFrom { get; init; }
 
     public DateOnly? StartedTo { get; init; }
+
+    // Whether they can sign in: notInvited, invited, inviteExpired or activated.
+    public AccountStatus? AccountStatus { get; init; }
 }
 
 // A body rather than query strings: the column list is an array, and a filter set

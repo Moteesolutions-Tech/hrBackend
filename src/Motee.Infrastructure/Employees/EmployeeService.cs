@@ -5,6 +5,7 @@ using Motee.Application.Employees;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
+using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
 using Motee.Domain.Tenants;
 using Motee.Infrastructure.Identity;
@@ -18,6 +19,7 @@ internal sealed class EmployeeService(
     IAssetService assets,
     AvatarLinker avatars,
     Application.Onboarding.IOnboardingService onboarding,
+    Application.Onboarding.IOnboardingDay day,
     Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IEmployeeService
 {
@@ -35,6 +37,7 @@ internal sealed class EmployeeService(
             .ToListAsync(cancellationToken);
 
         items = await WithAvatarsAsync(items, cancellationToken);
+        items = WithAccountStatus(items);
 
         return new PagedResult<EmployeeListItemDto>
         {
@@ -48,7 +51,7 @@ internal sealed class EmployeeService(
     public async Task<IReadOnlyList<EmployeeListItemDto>> ExportAsync(
         EmployeeQuery query,
         CancellationToken cancellationToken = default) =>
-        await ProjectList(Filter(query)).ToListAsync(cancellationToken);
+        WithAccountStatus(await ProjectList(Filter(query)).ToListAsync(cancellationToken));
 
     public async Task<EmployeeStatsDto> StatsAsync(
         EmployeeQuery query,
@@ -84,14 +87,78 @@ internal sealed class EmployeeService(
     {
         IQueryable<Employee> employees = Matching(query);
 
-        if (query.Status is EmployeeStatus status)
-        {
-            return employees.Where(employee => employee.Status == status);
-        }
+        employees = query.Status is EmployeeStatus status
+            ? employees.Where(employee => employee.Status == status)
 
-        // Deleted rows live behind their own tab, so they stay out of the default
-        // list and out of headcount.
-        return employees.Where(employee => employee.Status != EmployeeStatus.Deleted);
+            // Deleted rows live behind their own tab, so they stay out of the default
+            // list and out of headcount.
+            : employees.Where(employee => employee.Status != EmployeeStatus.Deleted);
+
+        return query.AccountStatus is AccountStatus account
+            ? OfAccountStatus(employees, account)
+            : employees;
+    }
+
+    // The account side, narrowed in the database.
+    //
+    // The same two facts AccountAccess.Status reads — an account attached here, and an
+    // outstanding invitation — but asked as SQL, because the whole point of the filter is
+    // that "imported and never signed in" comes back as a page of results rather than as
+    // every employee in the company read and then thrown away. The restatement is the
+    // cost of that, so the four cases are kept in the enum's order and pinned by tests
+    // that assert the filter agrees with the status on the rows.
+    private IQueryable<Employee> OfAccountStatus(
+        IQueryable<Employee> employees,
+        AccountStatus status)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        return status switch
+        {
+            AccountStatus.NotInvited => employees.Where(employee =>
+                !dbContext.TenantMemberships.Any(membership =>
+                    membership.EmployeeId == employee.Id
+                    && membership.TenantId == employee.TenantId)
+                && !dbContext.EmployeeInvitations.Any(invitation =>
+                    invitation.EmployeeId == employee.Id
+                    && invitation.ConsumedAt == null
+                    && invitation.RevokedAt == null)),
+
+            AccountStatus.Invited => employees.Where(employee =>
+                !dbContext.TenantMemberships.Any(membership =>
+                    membership.EmployeeId == employee.Id
+                    && membership.TenantId == employee.TenantId)
+                && dbContext.EmployeeInvitations.Any(invitation =>
+                    invitation.EmployeeId == employee.Id
+                    && invitation.ConsumedAt == null
+                    && invitation.RevokedAt == null
+                    && invitation.ExpiresAt > now)),
+
+            // An outstanding link, none of them still live. Written as two conditions
+            // rather than one because the rule is about the furthest-out link: somebody
+            // holding a lapsed invitation and a fresh one is waiting on themselves.
+            AccountStatus.InviteExpired => employees.Where(employee =>
+                !dbContext.TenantMemberships.Any(membership =>
+                    membership.EmployeeId == employee.Id
+                    && membership.TenantId == employee.TenantId)
+                && dbContext.EmployeeInvitations.Any(invitation =>
+                    invitation.EmployeeId == employee.Id
+                    && invitation.ConsumedAt == null
+                    && invitation.RevokedAt == null)
+                && !dbContext.EmployeeInvitations.Any(invitation =>
+                    invitation.EmployeeId == employee.Id
+                    && invitation.ConsumedAt == null
+                    && invitation.RevokedAt == null
+                    && invitation.ExpiresAt > now)),
+
+            // Activated, and the default: an account attached here, whatever else is
+            // outstanding. A live link beside a working account is an unused second
+            // link, which is the same precedence AccountAccess.Status applies.
+            _ => employees.Where(employee =>
+                dbContext.TenantMemberships.Any(membership =>
+                    membership.EmployeeId == employee.Id
+                    && membership.TenantId == employee.TenantId)),
+        };
     }
 
     // Everything except the status: the list defaults it, the stats count it.
@@ -195,6 +262,34 @@ internal sealed class EmployeeService(
                 DirectReportCount = dbContext.Employees.Count(report => report.ManagerId == employee.Id),
                 StartDate = employee.StartDate,
                 EmployeeNumber = employee.EmployeeNumber,
+
+                // The account side. Three subqueries rather than a join because each is
+                // a different question about a different table and only one row of each
+                // matters. AccountStatus itself is derived once the rows are in memory.
+                //
+                // Memberships are deliberately outside the tenant query filter — see the
+                // comment on TenantMembership — so this says "here" by matching the
+                // employee's own tenant. Matching the employee alone would in fact be
+                // enough, since an employee record exists at one company only, but an
+                // unqualified read of that table is the mistake its comment warns about,
+                // and the next person should not have to work out why this one is safe.
+                ActivatedAt = dbContext.TenantMemberships
+                    .Where(membership => membership.EmployeeId == employee.Id
+                        && membership.TenantId == employee.TenantId)
+                    .Min(membership => (DateTimeOffset?)membership.CreatedAt),
+                InvitedAt = dbContext.EmployeeInvitations
+                    .Where(invitation => invitation.EmployeeId == employee.Id)
+                    .Max(invitation => (DateTimeOffset?)invitation.CreatedAt),
+
+                // The outstanding link. A resend revokes whatever came before it, so
+                // there is at most one — but Max is what the rule means either way: the
+                // furthest-out live link decides whether they are still waiting on
+                // themselves or waiting on HR to send another.
+                InviteExpiresAt = dbContext.EmployeeInvitations
+                    .Where(invitation => invitation.EmployeeId == employee.Id
+                        && invitation.ConsumedAt == null
+                        && invitation.RevokedAt == null)
+                    .Max(invitation => (DateTimeOffset?)invitation.ExpiresAt),
             });
 
     public async Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
@@ -202,6 +297,17 @@ internal sealed class EmployeeService(
         EmployeeDto? employee = await Project(
                 dbContext.Employees.AsNoTracking().Where(candidate => candidate.Id == id))
             .FirstOrDefaultAsync(cancellationToken);
+
+        if (employee is not null)
+        {
+            employee = employee with
+            {
+                AccountStatus = AccountAccess.Status(
+                    employee.ActivatedAt is not null,
+                    employee.InviteExpiresAt,
+                    timeProvider.GetUtcNow()),
+            };
+        }
 
         if (employee?.AvatarFileId is not Guid fileId)
         {
@@ -212,6 +318,26 @@ internal sealed class EmployeeService(
             await avatars.UrlsForAsync([fileId], cancellationToken);
 
         return urls.TryGetValue(fileId, out string? url) ? employee with { AvatarUrl = url } : employee;
+    }
+
+    // Whether each person can sign in, worked out from the facts the projection read.
+    //
+    // Applied here rather than in the query because "the link lapsed" is a comparison
+    // against now, and because the rule belongs in the domain where the filter below and
+    // any later caller can be held to the same answer. One reading of the clock for the
+    // whole page, so a list cannot show two people on either side of the same second.
+    private List<EmployeeListItemDto> WithAccountStatus(List<EmployeeListItemDto> items)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        return
+        [
+            .. items.Select(item => item with
+            {
+                AccountStatus = AccountAccess.Status(
+                    item.ActivatedAt is not null, item.InviteExpiresAt, now),
+            }),
+        ];
     }
 
     private async Task<List<EmployeeListItemDto>> WithAvatarsAsync(
@@ -233,6 +359,12 @@ internal sealed class EmployeeService(
                 : item),
         ];
     }
+
+    // Asked by the routes somebody is entered through, rather than enforced in here —
+    // see IEmployeeService.NeedsManagerAsync for why.
+    public Task<bool> NeedsManagerAsync(CancellationToken cancellationToken = default) =>
+        dbContext.Employees.AnyAsync(
+            other => EmployeeLifecycle.InPost.Contains(other.Status), cancellationToken);
 
     public async Task<EmployeeResult> CreateAsync(
         EmployeeRequest request,
@@ -279,13 +411,50 @@ internal sealed class EmployeeService(
                 : EmployeeOutcome.NotFound);
         }
 
-        // Every new hire starts onboarding, whichever route they came in by. Staged into
-        // the same transaction for the same reason as the rest: an employee saved without
-        // one would be invisible to the pipeline, and nothing would ever go back and
-        // notice.
-        await onboarding.EnsureAsync(employee.Id, cancellationToken);
+        // A new hire starts onboarding, whichever route they came in by. Somebody
+        // recorded as already employed does not: a company migrating two hundred
+        // long-serving staff was getting two hundred packs at PreBoarding, and a
+        // checklist each once lifecycle events started runs.
+        //
+        // Staged into the same transaction for the same reason as the rest: an employee
+        // saved without one would be invisible to the pipeline, and nothing would ever
+        // go back and notice.
+        bool onboards = OnboardingLifecycle.Starts(employee.Status);
+
+        if (onboards)
+        {
+            await onboarding.EnsureAsync(employee.Id, cancellationToken);
+        }
+
+        // Somebody added after they already started is employed now, not tomorrow when
+        // the daily job next runs. "I added them this morning and Motee says they do not
+        // work here" is the report that follows otherwise.
+        //
+        // After the onboarding decision above, deliberately. A hire whose start date has
+        // passed still gets their pack — they are onboarding and employed at the same
+        // time, which is the normal state of a first week. Reading the status after this
+        // moved it would instead decide they were never joining.
+        if (await day.StatusForAsync(
+                employee.Status,
+                employee.StartDate,
+                employee.EmploymentType,
+                cancellationToken)
+            is EmployeeStatus started)
+        {
+            employee.Status = started;
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // And the work that onboarding them means, from the company's onboarding
+        // workflow. After the save, because a run cannot be started against a record
+        // that is not committed — and because the hire stands whatever the checklist
+        // does: a company that has archived its onboarding workflow still gets to hire
+        // people, and the record carries the reason there are no tasks.
+        if (onboards)
+        {
+            await onboarding.StartTasksAsync(employee.Id, cancellationToken);
+        }
 
         await LinkExistingUserAsync(employee, cancellationToken);
 
@@ -372,6 +541,19 @@ internal sealed class EmployeeService(
 
         Apply(employee, request);
         employee.UpdatedAt = now;
+
+        // The same rule as on create: a start date corrected to a date already past
+        // means they have started, and should not have to wait for the overnight job.
+        // Read after Apply, so it sees the date being saved rather than the old one.
+        if (await day.StatusForAsync(
+                employee.Status,
+                employee.StartDate,
+                employee.EmploymentType,
+                cancellationToken)
+            is EmployeeStatus started)
+        {
+            employee.Status = started;
+        }
 
         await ApplyBlocksAsync(employee, request, now, cancellationToken);
 
@@ -798,6 +980,21 @@ internal sealed class EmployeeService(
                 })
                 .FirstOrDefault(),
             OnboardingMethod = employee.OnboardingMethod,
+
+            // The same three facts the list carries, asked the same way. See the
+            // comments there.
+            ActivatedAt = dbContext.TenantMemberships
+                .Where(membership => membership.EmployeeId == employee.Id
+                    && membership.TenantId == employee.TenantId)
+                .Min(membership => (DateTimeOffset?)membership.CreatedAt),
+            InvitedAt = dbContext.EmployeeInvitations
+                .Where(invitation => invitation.EmployeeId == employee.Id)
+                .Max(invitation => (DateTimeOffset?)invitation.CreatedAt),
+            InviteExpiresAt = dbContext.EmployeeInvitations
+                .Where(invitation => invitation.EmployeeId == employee.Id
+                    && invitation.ConsumedAt == null
+                    && invitation.RevokedAt == null)
+                .Max(invitation => (DateTimeOffset?)invitation.ExpiresAt),
             CreatedAt = employee.CreatedAt,
             UpdatedAt = employee.UpdatedAt,
         });

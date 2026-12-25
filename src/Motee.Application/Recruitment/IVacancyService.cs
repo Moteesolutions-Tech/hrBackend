@@ -129,6 +129,29 @@ public sealed record VacancyDto
     // Months, for a post that ends. Null on a permanent one.
     public int? DurationMonths { get; init; }
 
+    // ── where this vacancy came from, when it was authorised headcount ──────
+    //
+    // All null on a vacancy raised directly. Present together or not at all:
+    // they are one fact — what was approved, and against which budget — and
+    // the link lets a vacancy name the request behind it, which it could not
+    // do before.
+    public Guid? WorkforceRequestId { get; init; }
+
+    public decimal? BudgetEstimate { get; init; }
+
+    public string? Grade { get; init; }
+
+    public string? CostCentreCode { get; init; }
+
+    public Guid? BusinessUnitId { get; init; }
+
+    public Domain.Workforce.HiringReason? HiringReason { get; init; }
+
+    // The requester's case for the hire. Internal: it is the argument for
+    // hiring somebody, not a description of the job, and it used to be
+    // published to candidates as the latter.
+    public string? InternalNote { get; init; }
+
     // The chain deciding whether the role may be advertised, when one is running.
     public Guid? ApprovalInstanceId { get; init; }
 
@@ -238,6 +261,27 @@ public sealed record VacancyRequest
 
     // Months, and only for an employment type that ends.
     public int? DurationMonths { get; init; }
+
+    // ── carried from an approved workforce request ──────────────────────────
+    //
+    // Not on the form. These are set by the conversion, which is the only
+    // caller that knows them, and they travel together because they are one
+    // fact: what Finance signed off and against which budget.
+    public Guid? WorkforceRequestId { get; init; }
+
+    public decimal? BudgetEstimate { get; init; }
+
+    public string? Grade { get; init; }
+
+    public string? CostCentreCode { get; init; }
+
+    public Guid? BusinessUnitId { get; init; }
+
+    public Domain.Workforce.HiringReason? HiringReason { get; init; }
+
+    // The requester's case, for HR to read while writing the advert — never
+    // the advert itself.
+    public string? InternalNote { get; init; }
 
     public string? Qualifications { get; init; }
 

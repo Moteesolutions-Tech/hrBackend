@@ -1,13 +1,18 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Approvals;
 using Motee.Application.Auth;
 using Motee.Application.Common;
+using Motee.Application.Dashboard;
 using Motee.Application.Employees;
 using Motee.Application.Onboarding;
 using Motee.Application.Organisation;
 using Motee.Application.Tenancy;
+using Motee.Domain.Approvals;
+using Motee.Domain.Audit;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
+using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Identity;
 using Motee.Infrastructure.Persistence;
@@ -220,23 +225,22 @@ public class OnboardingGapsTests(PostgresFixture fixture)
     }
 
     // Day one, the whole way through: the owner invites the first person, that person
-    // hands in their pack, and somebody has to review it. There is nobody — the joiner
-    // has no manager, their department has no head, and the owner is no longer an
-    // employee who could stand in. What happens here is what every new customer meets.
+    // hands in their pack, and somebody has to review it. The joiner has no manager and
+    // their department has no head, which is what every new customer meets.
     //
-    // Nobody is blocked by it. The joiner finishes signing up, because invitation
-    // acceptance discards this outcome on purpose, and HR can still complete the
-    // record, because one with no chain counts as approved. The cost is that the
-    // review silently does not happen, and the result looks identical to a record HR
-    // typed in themselves — which needs no review.
+    // This used to end with no review at all — the chain could not start, and a record
+    // with no chain counted as approved, so the result was indistinguishable from one
+    // HR typed in themselves and nobody ever looked at the pack. The test asserted that
+    // on purpose and said it was not the behaviour we wanted.
     //
-    // Asserts the current behaviour on purpose, so the gap is visible and so this turns
-    // red when somebody changes it. It is not the behaviour we want.
+    // It now ends with the owner holding it. The owner already stands in for an access
+    // level nobody holds; standing in as the line manager nobody has is the same
+    // promise, and a company's first joiner is exactly when it is needed.
     [SkippableFact]
-    public async Task TheFirstInvitedJoinersPackIsNeverReviewed()
+    public async Task TheFirstInvitedJoinersPackWaitsOnTheOwner()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
-        (_, _, ServiceProvider provider) = await RegisterAsync();
+        (_, Guid ownerUserId, ServiceProvider provider) = await RegisterAsync();
         await using ServiceProvider owned = provider;
 
         Guid departmentId = await DepartmentAsync(owned);
@@ -253,31 +257,172 @@ public class OnboardingGapsTests(PostgresFixture fixture)
 
         OnboardingResult submitted = await onboarding.SubmitAsync(hired.Employee!.Id);
 
-        Assert.Equal(OnboardingOutcome.ReviewUnstartable, submitted.Outcome);
+        Assert.True(submitted.Succeeded, submitted.Outcome.ToString());
 
-        // Submitted all the same — the record was saved before the failure was returned,
-        // which is why the second attempt is refused as a duplicate rather than retried.
-        Assert.Equal(
-            OnboardingOutcome.NotAllowed,
-            (await onboarding.SubmitAsync(hired.Employee!.Id)).Outcome);
+        // A real chain, waiting on a named person rather than on nobody.
+        Assert.NotNull(submitted.Record!.Review);
+        Assert.Null(submitted.Record.ReviewUnavailableReason);
+
+        ApprovalStepDto waiting = submitted.Record.Review!.CurrentStep!;
+
+        Assert.Equal("Line manager approval", waiting.Label);
+        Assert.Equal("Ada Okafor", waiting.ResolvedName);
+
+        // The owner has no employee record, which is the whole reason they could not
+        // stand in before — the step holds their account instead.
+        Assert.Equal(ownerUserId, waiting.ResolvedUserId);
+        Assert.Null(waiting.ResolvedEmployeeId);
+        Assert.Null(waiting.ResolvedRoleId);
+
+        // And it does not read as stuck. Everything downstream asked "is there an
+        // employee or a role behind this step", so a step held by an account looked
+        // identical to one held by nobody.
+        Assert.False(submitted.Record.Review.IsBlocked);
+        Assert.Null(submitted.Record.Review.BlockedReason);
+    }
+
+    // The Action Centre's reading of the same step. "Approval waiting on nobody" is a
+    // Critical item meant for chains that cannot move at all; a pack sitting with the
+    // owner moves the moment they open it, and every new company would have had one.
+    [SkippableFact]
+    public async Task ThePackWaitingOnTheOwnerIsNotReportedAsStuck()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid ownerUserId, ServiceProvider provider) = await RegisterAsync();
+        await using ServiceProvider owned = provider;
+
+        Resolve<PostgresFixture.StubRequestContext>(owned).UserId = ownerUserId.ToString();
+
+        Guid departmentId = await DepartmentAsync(owned);
+
+        EmployeeResult hired = await Resolve<IEmployeeService>(owned)
+            .CreateAsync(Employee(departmentId, "bola@acme.com", "Bola"), OnboardingMethod.Invite);
+
+        Assert.True(hired.Succeeded, hired.Outcome.ToString());
+        Assert.True((await Resolve<IOnboardingService>(owned)
+            .SubmitAsync(hired.Employee!.Id)).Succeeded);
+
+        HrActionsDashboardDto actions = await Resolve<IDashboardService>(owned)
+            .HrActionsAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(
+            actions.Categories.SelectMany(category => category.Actions),
+            action => action.Id.StartsWith("approval-stuck:", StringComparison.Ordinal));
+    }
+
+    // And it is a real review, not a formality: until the owner decides, the record is
+    // not complete. This is the half that stops "nobody looked" passing as "approved".
+    [SkippableFact]
+    public async Task ThatPackIsNotCompleteUntilTheOwnerApprovesIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid ownerUserId, ServiceProvider provider) = await RegisterAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid departmentId = await DepartmentAsync(owned);
+
+        EmployeeResult hired = await Resolve<IEmployeeService>(owned)
+            .CreateAsync(Employee(departmentId, "bola@acme.com", "Bola"), OnboardingMethod.Invite);
+
+        IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
+
+        OnboardingResult submitted = await onboarding.SubmitAsync(hired.Employee!.Id);
+
+        Assert.True(submitted.Succeeded, submitted.Outcome.ToString());
 
         Guid recordId = (await onboarding.EnsureAsync(hired.Employee!.Id)).Id;
 
-        OnboardingResult completed = await Resolve<IOnboardingService>(owned)
-            .CompleteAsync(recordId);
+        Assert.Equal(
+            OnboardingOutcome.ReviewIncomplete,
+            (await Resolve<IOnboardingService>(owned).CompleteAsync(recordId)).Outcome);
 
-        // Still completable, and still no review. Nobody is blocked by this, which is
-        // deliberate — the joiner cannot fix their company's reporting lines.
-        Assert.True(completed.Succeeded, completed.Outcome.ToString());
-        Assert.Null(completed.Record!.Review);
+        // The owner decides it, as the person the step resolved to.
+        Resolve<PostgresFixture.StubRequestContext>(owned).UserId = ownerUserId.ToString();
 
-        // But it no longer passes for a record that never needed reviewing. The reason
-        // the engine worked out is on the record, in the words it wrote, naming the
-        // thing to fix rather than the category it fell into.
-        Assert.Contains(
-            "line manager",
-            completed.Record.ReviewUnavailableReason!,
-            StringComparison.OrdinalIgnoreCase);
+        ApprovalResult decided = await Resolve<IApprovalService>(owned).DecideAsync(
+            submitted.Record!.Review!.Id, ApprovalStepStatus.Approved, "Checked.");
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+
+        // The review is no longer what is in its way. It is not finished either: this
+        // company's seeded onboarding checklist is still open, and under the three gates
+        // required work holds a record open as firmly as an unread pack does. What the
+        // owner's decision changed is which gate refuses.
+        Assert.Equal(
+            OnboardingOutcome.TasksIncomplete,
+            (await Resolve<IOnboardingService>(owned).CompleteAsync(recordId)).Outcome);
+    }
+
+    // The last way a submitted pack used to reach Completed with nobody having read it:
+    // the company has no onboarding route at all, so there was no chain to start.
+    //
+    // It completed anyway, with an audit entry admitting nobody had reviewed it. Under
+    // the three gates it does not: an unread pack is not an approved one, and letting it
+    // through on the company's own misconfiguration signed records off in HR's name that
+    // HR had never seen. The way out is closing the record early with a stated reason,
+    // which is a decision somebody makes and is recorded as theirs — see
+    // OnboardingGatesTests.ClosingEarlyFinishesItAndSaysWhy.
+    //
+    // The joiner is not left waiting on a setting they cannot see: the reason nobody can
+    // review their pack is on the record, in front of HR, from the moment it is handed in.
+    [SkippableFact]
+    public async Task APackWithNoRouteToReviewItIsNotSignedOffQuietly()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, _, ServiceProvider provider) = await RegisterAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid departmentId = await DepartmentAsync(owned);
+
+        // Somebody deactivated the onboarding chain. Nothing else about the company
+        // is unusual.
+        await using (MoteeDbContext seed = fixture.CreateContext(tenantId))
+        {
+            await seed.ApprovalTemplates
+                .Where(template => template.DocumentType == ApprovalDocumentTypes.Onboarding)
+                .ExecuteUpdateAsync(update => update.SetProperty(
+                    template => template.IsActive,
+                    false));
+        }
+
+        EmployeeResult hired = await Resolve<IEmployeeService>(owned)
+            .CreateAsync(Employee(departmentId, "bola@acme.com", "Bola"), OnboardingMethod.Invite);
+
+        IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
+
+        // Handing the pack in reports that nobody can review it — and keeps it. The
+        // joiner has done their part; the gap is the company's.
+        Assert.Equal(
+            OnboardingOutcome.ReviewUnstartable,
+            (await onboarding.SubmitAsync(hired.Employee!.Id)).Outcome);
+
+        OnboardingRecord record = await onboarding.EnsureAsync(hired.Employee!.Id);
+
+        // Submitted by the joiner, and no chain behind it: the shape this is about.
+        Assert.Equal(OnboardingSubmission.Submitted, record.Submission);
+        Assert.Null(record.ApprovalInstanceId);
+        Assert.NotNull(record.ReviewUnavailableReason);
+
+        Guid recordId = record.Id;
+
+        Assert.Equal(
+            OnboardingOutcome.ReviewIncomplete,
+            (await Resolve<IOnboardingService>(owned).CompleteAsync(recordId)).Outcome);
+
+        await using MoteeDbContext trail = fixture.CreateContext(tenantId);
+
+        Assert.Equal(
+            OnboardingStage.PreBoarding,
+            (await trail.OnboardingRecords.AsNoTracking()
+                .SingleAsync(row => row.Id == recordId)).Stage);
+
+        // And nothing in the trail says it was signed off, because nothing signed it off.
+        // Approve is what an auditor filters for and what closing early writes; the
+        // interceptor's own Create/Update rows for the same record are not that.
+        Assert.False(
+            await trail.AuditEntries
+                .AsNoTracking()
+                .AnyAsync(row => row.EntityId == recordId && row.Action == AuditAction.Approve));
     }
 
     // The other half: a record HR typed in themselves wants no review and must not be

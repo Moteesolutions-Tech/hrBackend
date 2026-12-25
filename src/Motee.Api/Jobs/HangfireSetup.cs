@@ -6,8 +6,10 @@ using Hangfire.PostgreSql;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Motee.Application.Exports;
 using Motee.Application.Notifications;
+using Motee.Application.Workflows;
 using Motee.Infrastructure.Exports;
 using Motee.Infrastructure.Notifications;
+using Motee.Infrastructure.Workflows;
 
 namespace Motee.Api.Jobs;
 
@@ -35,6 +37,7 @@ internal static class HangfireSetup
         services.AddScoped<SendEmailJob>();
         services.AddScoped<LeaveYearEndJob>();
         services.AddScoped<ExpirySweepJob>();
+        services.AddScoped<OnboardingDayJob>();
         services.AddScoped<PresenceCheckJob>();
 
         // Registers the cron entries once the application is already serving. See
@@ -52,6 +55,11 @@ internal static class HangfireSetup
         // email that had already been sent by the time it arrived.
         services.Replace(ServiceDescriptor.Scoped<IEmailQueue, HangfireEmailQueue>());
         services.Replace(ServiceDescriptor.Scoped<IExportQueue, HangfireExportQueue>());
+
+        // A workflow whose offset asks it to start later than the event that fired it.
+        // Inline, that offset is ignored and the run begins immediately.
+        services.Replace(
+            ServiceDescriptor.Scoped<IWorkflowStartQueue, HangfireWorkflowStartQueue>());
 
         return services;
     }

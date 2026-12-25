@@ -37,6 +37,46 @@ public interface IWorkflowService
         CancellationToken cancellationToken = default);
 
     Task<WorkflowResult> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // Start this workflow for the people already underway.
+    //
+    // A company that writes its onboarding checklist in its second week has joiners who
+    // came in before it existed, and nothing reaches them: the event that would have
+    // started their run happened when there was no workflow to start. They sit on the
+    // pipeline with no checklist, which looks the same as a joiner with nothing left to
+    // do.
+    //
+    // Safe to press twice. A run is unique per workflow and subject, so a second press
+    // finds the runs already there and reports them as skipped rather than doubling
+    // anybody's work.
+    Task<ApplyResult> ApplyToOpenAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record ApplyResult
+{
+    public required WorkflowOutcome Outcome { get; init; }
+
+    // Runs that did not exist before this call.
+    public int Started { get; init; }
+
+    // Subjects that already had one.
+    public int Skipped { get; init; }
+
+    public string? Reason { get; init; }
+
+    public bool Succeeded => Outcome == WorkflowOutcome.Succeeded;
+
+    public static ApplyResult Failed(WorkflowOutcome outcome, string? reason = null) =>
+        new() { Outcome = outcome, Reason = reason };
+
+    public static ApplyResult Ok(int started, int skipped) => new()
+    {
+        Outcome = WorkflowOutcome.Succeeded,
+        Started = started,
+        Skipped = skipped,
+    };
 }
 
 public enum WorkflowOutcome
@@ -182,9 +222,15 @@ public sealed record WorkflowTaskDto
 
     public required bool HasReviewer { get; init; }
 
+    public ReviewerKind ReviewerKind { get; init; }
+
     public Guid? ReviewerAccessLevelId { get; init; }
 
     public string? ReviewerAccessLevelName { get; init; }
+
+    public Guid? ReviewerEmployeeId { get; init; }
+
+    public string? ReviewerEmployeeName { get; init; }
 
     public int? DueDayOffset { get; init; }
 
@@ -279,7 +325,11 @@ public sealed record WorkflowTaskRequest
 
     public bool HasReviewer { get; init; }
 
+    public ReviewerKind ReviewerKind { get; init; }
+
     public Guid? ReviewerAccessLevelId { get; init; }
+
+    public Guid? ReviewerEmployeeId { get; init; }
 
     public int? DueDayOffset { get; init; }
 

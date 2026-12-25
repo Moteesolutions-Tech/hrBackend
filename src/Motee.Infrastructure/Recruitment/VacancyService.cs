@@ -3,10 +3,12 @@ using Motee.Application.Approvals;
 using Motee.Application.Common;
 using Motee.Application.Recruitment;
 using Motee.Application.Tenancy;
+using Motee.Application.Workflows;
 using Motee.Domain.Approvals;
 using Motee.Domain.Organisation;
 using Motee.Domain.Recruitment;
 using Motee.Domain.Tenants;
+using Motee.Domain.Workflows;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Recruitment;
@@ -24,8 +26,34 @@ internal sealed class VacancyService(
     IRequestContext requestContext,
     IApprovalService approvals,
     IApprovalTemplateService approvalTemplates,
+    IWorkflowTrigger workflows,
     TimeProvider timeProvider) : IVacancyService
 {
+    // The hiring work a signed-off role implies: agree the job description, write the
+    // advert, line up the interviewers.
+    //
+    // Fired wherever a vacancy reaches Approved, which is three places — converted from
+    // an authorised workforce request, submitted at a company with no vacancy chain, and
+    // the chain itself completing. All three are the same event to a recruiter, and a
+    // hook on only one of them would mean the tasks appeared or did not depending on how
+    // the company had configured its approvals.
+    //
+    // Today rather than the target start date: this is work that begins now, unlike
+    // preboarding, whose offsets are counted from day one.
+    private async Task StartHiringWorkAsync(Vacancy vacancy, CancellationToken cancellationToken) =>
+        await workflows.FireAsync(
+            new FireWorkflowRequest
+            {
+                On = WorkflowTriggerEvent.RecruitmentInitiated,
+                SubjectKind = RunSubjectKind.Vacancy,
+                SubjectId = vacancy.Id,
+                SubjectName = vacancy.PositionTitle,
+                DepartmentId = vacancy.DepartmentId,
+                EmploymentType = vacancy.EmploymentType,
+                Context = WorkflowFacts.For(vacancy.EmploymentType),
+            },
+            cancellationToken);
+
     public async Task<PagedResult<VacancyDto>> ListAsync(
         VacancyQuery query,
         CancellationToken cancellationToken = default)
@@ -137,6 +165,17 @@ internal sealed class VacancyService(
             TargetStartDate = request.TargetStartDate,
             ExpiryDate = request.ExpiryDate,
 
+            // What the workforce request authorised, when there was one. Set
+            // here rather than by the conversion writing to the row afterwards,
+            // so a converted vacancy is a vacancy from the moment it exists.
+            WorkforceRequestId = request.WorkforceRequestId,
+            BudgetEstimate = request.BudgetEstimate,
+            Grade = Trimmed(request.Grade),
+            CostCentreCode = Trimmed(request.CostCentreCode),
+            BusinessUnitId = request.BusinessUnitId,
+            HiringReason = request.HiringReason,
+            InternalNote = request.InternalNote?.Trim(),
+
             // Entry and exit put back if the caller left them out, so a role
             // cannot be configured with no way in or out of its own pipeline.
             Stages = [.. RecruitmentPipeline.StagesFor(
@@ -200,6 +239,25 @@ internal sealed class VacancyService(
         vacancy.ExpiryDate = request.ExpiryDate;
         vacancy.Stages = [.. RecruitmentPipeline.StagesFor(
             request.Stages ?? vacancy.Stages)];
+
+        // What the chain signed off is the authorisation record, so an edit
+        // cannot move it. A vacancy nobody authorised has no such record to
+        // protect, and its own figures stay editable.
+        //
+        // The edit screen posts the advert and the fields it shows, which are
+        // none of these — so writing them from the request would blank the
+        // budget, the cost centre and the case for hiring on the first save
+        // after conversion, and that save happens immediately.
+        if (vacancy.WorkforceRequestId is null)
+        {
+            vacancy.BudgetEstimate = request.BudgetEstimate;
+            vacancy.CostCentreCode = Trimmed(request.CostCentreCode);
+            vacancy.BusinessUnitId = request.BusinessUnitId;
+            vacancy.HiringReason = request.HiringReason;
+            vacancy.Grade = Trimmed(request.Grade);
+            vacancy.InternalNote = Trimmed(request.InternalNote);
+        }
+
         vacancy.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -235,6 +293,28 @@ internal sealed class VacancyService(
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
+
+        // A vacancy converted from a workforce request is already authorised.
+        // The request went through the chain and somebody approved the
+        // headcount, the budget and the cost centre; sending the vacancy round
+        // the same approvers for the same post is asking them to agree twice to
+        // one decision — and the second ask is the one that sits unanswered
+        // while the role goes unadvertised.
+        //
+        // Only companies that have configured a vacancy chain ever saw this,
+        // because the seeder sets up the workforce-request chain and not a
+        // vacancy one. That made it a trap for exactly the companies who had
+        // taken the most care over their approvals.
+        if (vacancy.WorkforceRequestId is not null)
+        {
+            vacancy.Status = VacancyStatus.Approved;
+            vacancy.UpdatedAt = now;
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await StartHiringWorkAsync(vacancy, cancellationToken);
+
+            return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
+        }
 
         ApprovalResult chain = await approvals.StartAsync(
             new StartApprovalRequest
@@ -276,6 +356,14 @@ internal sealed class VacancyService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // Approved outright, because the company has no vacancy chain. The hiring work
+        // starts here for them; for everybody else it starts when their chain settles,
+        // which the approval observer picks up.
+        if (vacancy.Status == VacancyStatus.Approved)
+        {
+            await StartHiringWorkAsync(vacancy, cancellationToken);
+        }
+
         return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
     }
 
@@ -299,7 +387,13 @@ internal sealed class VacancyService(
         // Without this the gate is skippable by never submitting, which would make
         // the whole stage advisory — and with no chain configured this is every
         // vacancy ever published on the product, so it has to stay allowed there.
+        //
+        // A converted vacancy is exempt for the same reason it skips the chain
+        // on submit: the workforce request behind it was approved, and that is
+        // the sign-off. Without this, publishing it straight from draft would be
+        // refused as unapproved at a company whose approvals are configured.
         if (vacancy.Status == VacancyStatus.Draft
+            && vacancy.WorkforceRequestId is null
             && await ChainExistsAsync(cancellationToken))
         {
             return VacancyResult.Failed(VacancyOutcome.NotApproved);
@@ -710,6 +804,15 @@ internal sealed class VacancyService(
                     JobDescriptionTemplateId = vacancy.JobDescriptionTemplateId,
                     JobDescriptionFileId = vacancy.JobDescriptionFileId,
                     DurationMonths = vacancy.DurationMonths,
+
+                    WorkforceRequestId = vacancy.WorkforceRequestId,
+                    BudgetEstimate = vacancy.BudgetEstimate,
+                    Grade = vacancy.Grade,
+                    CostCentreCode = vacancy.CostCentreCode,
+                    BusinessUnitId = vacancy.BusinessUnitId,
+                    HiringReason = vacancy.HiringReason,
+                    InternalNote = vacancy.InternalNote,
+
                     ApprovalInstanceId = vacancy.ApprovalInstanceId,
                     Qualifications = vacancy.Qualifications,
                     RequiredSkills = [.. vacancy.RequiredSkills],

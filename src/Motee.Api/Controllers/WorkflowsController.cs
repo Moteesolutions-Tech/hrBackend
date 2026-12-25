@@ -5,6 +5,7 @@ using Motee.Api.Contracts;
 using Motee.Application.Common;
 using Motee.Application.Workflows;
 using Motee.Domain.Authorization;
+using Motee.Domain.Organisation;
 using Motee.Domain.Workflows;
 
 namespace Motee.Api.Controllers;
@@ -19,9 +20,27 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/workflows")]
-public class WorkflowsController(IWorkflowService workflows) : ApiControllerBase
+public class WorkflowsController(
+    IWorkflowService workflows,
+    IWorkflowTrigger triggers) : ApiControllerBase
 {
     private const string Module = "workspace.workflows";
+
+    // Which workflow a lifecycle event would run, without running it.
+    //
+    // Lets a screen say "this hire will run Engineering Onboarding" before anybody
+    // commits to the hire — and, when nothing matches, say why in the same words the
+    // record would have carried. Both come from the same selection as the real thing,
+    // so a preview cannot disagree with what happens.
+    [HttpGet("resolve")]
+    [ProducesResponseType<WorkflowMatchDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Resolve(
+        [FromQuery] WorkflowTriggerEvent on,
+        [FromQuery] Guid? departmentId,
+        [FromQuery] EmploymentType? employmentType,
+        CancellationToken cancellationToken) =>
+        Ok(await triggers.MatchAsync(on, departmentId, employmentType, cancellationToken));
 
     [HttpGet]
     [ProducesResponseType<PagedResult<WorkflowRowDto>>(StatusCodes.Status200OK)]
@@ -87,6 +106,28 @@ public class WorkflowsController(IWorkflowService workflows) : ApiControllerBase
             await workflows.SetStatusAsync(id, request.Status, cancellationToken),
             MessageFor(request.Status));
 
+    // Start it for the people already underway, for a company that wrote its checklist
+    // after its first joiners arrived. Safe to press twice: it reports what already had
+    // a run rather than doubling anybody's work.
+    [HttpPost("{id:guid}/apply-to-open")]
+    [ProducesResponseType<ApplyResult>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> ApplyToOpen(Guid id, CancellationToken cancellationToken)
+    {
+        ApplyResult result = await workflows.ApplyToOpenAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(
+                result,
+                result.Started == 0
+                    ? "Everybody already underway has this checklist."
+                    : $"Started for {result.Started} "
+                        + (result.Started == 1 ? "record." : "records."))
+            : Failure<ApplyResult>(
+                StatusFor(result.Outcome, WorkflowRefusal.NotRunnable),
+                MessageFor(result.Outcome, WorkflowRefusal.NotRunnable, result.Reason));
+    }
+
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Delete)]
@@ -125,8 +166,13 @@ public class WorkflowsController(IWorkflowService workflows) : ApiControllerBase
             WorkflowOutcome.Seeded => MoteeStatusCodes.Forbidden,
 
             // A state problem rather than a bad payload.
-            WorkflowOutcome.Refused when refusal == WorkflowRefusal.NotRunnable =>
+            WorkflowOutcome.Refused when refusal
+                is WorkflowRefusal.NotRunnable or WorkflowRefusal.AlreadyClaimed =>
                 MoteeStatusCodes.Conflict,
+
+            // Somebody else's work, or not theirs to pick up.
+            WorkflowOutcome.Refused when refusal == WorkflowRefusal.NotYours =>
+                MoteeStatusCodes.Forbidden,
 
             _ => MoteeStatusCodes.InvalidRequest,
         };
@@ -180,6 +226,7 @@ public class WorkflowsController(IWorkflowService workflows) : ApiControllerBase
         WorkflowRefusal.UnknownWorkflow => "Workflow not found.",
         WorkflowRefusal.UnknownTask => "That task is not on this workflow.",
         WorkflowRefusal.NotYours => "That task cannot be moved.",
+        WorkflowRefusal.AlreadyClaimed => "Somebody else has already taken this.",
 
         _ => "Could not save the workflow.",
     };

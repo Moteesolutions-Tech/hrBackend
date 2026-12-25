@@ -530,11 +530,17 @@ public sealed record ApprovalStepDto
 
     public Guid? ResolvedEmployeeId { get; init; }
 
+    // The account that answers this step. Set alongside ResolvedEmployeeId for an
+    // ordinary approver, and on its own for one with no employee record — the owner,
+    // standing in for a position nobody fills. Deciding reads the account, so this is
+    // the field that says whether anybody can act.
+    public Guid? ResolvedUserId { get; init; }
+
     // Set instead of ResolvedEmployeeId when a role answers this step. The two are
     // mutually exclusive — a step waits on one person or on a queue, never both.
     public Guid? ResolvedRoleId { get; init; }
 
-    // Whichever of the two was found: the person's name, or the access level's.
+    // Whichever was found: the person's name, or the access level's.
     public string? ResolvedName { get; init; }
 
     public required ApprovalStepStatus Status { get; init; }

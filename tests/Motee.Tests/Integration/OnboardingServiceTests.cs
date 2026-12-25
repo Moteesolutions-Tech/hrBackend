@@ -59,7 +59,8 @@ public class OnboardingServiceTests(PostgresFixture fixture)
     private static EmployeeRequest Employee(
         Guid departmentId,
         string email = "ada@acme.com",
-        DateOnly? startDate = null) => new()
+        DateOnly? startDate = null,
+        Guid? managerId = null) => new()
     {
         FirstName = "Ada",
         LastName = "Okafor",
@@ -68,17 +69,21 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         DepartmentId = departmentId,
         EmploymentType = EmploymentType.FullTime,
         StartDate = startDate,
+        ManagerId = managerId,
     };
 
+    // The manager matters to these tests only because a company with somebody in post
+    // cannot take on anybody else without one.
     private static async Task<Guid> HireAsync(
         ServiceProvider provider,
         Guid departmentId,
         OnboardingMethod via = OnboardingMethod.Manual,
         string email = "ada@acme.com",
-        DateOnly? startDate = null)
+        DateOnly? startDate = null,
+        Guid? managerId = null)
     {
         EmployeeResult result = await Resolve<IEmployeeService>(provider)
-            .CreateAsync(Employee(departmentId, email, startDate), via);
+            .CreateAsync(Employee(departmentId, email, startDate, managerId), via);
 
         Assert.True(result.Succeeded, result.Outcome.ToString());
 
@@ -141,9 +146,10 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        await SeedDefaultChainAsync(tenantId, departmentId);
+        Guid headId = await SeedDefaultChainAsync(tenantId, departmentId);
 
-        Guid employeeId = await HireAsync(owned, departmentId, OnboardingMethod.Invite);
+        Guid employeeId = await HireAsync(
+            owned, departmentId, OnboardingMethod.Invite, managerId: headId);
 
         OnboardingResult submitted = await Resolve<IOnboardingService>(owned).SubmitAsync(employeeId);
 
@@ -163,9 +169,10 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        await SeedDefaultChainAsync(tenantId, departmentId);
+        Guid headId = await SeedDefaultChainAsync(tenantId, departmentId);
 
-        Guid employeeId = await HireAsync(owned, departmentId, OnboardingMethod.Manual);
+        Guid employeeId = await HireAsync(
+            owned, departmentId, OnboardingMethod.Manual, managerId: headId);
 
         OnboardingResult submitted = await Resolve<IOnboardingService>(owned).SubmitAsync(employeeId);
 
@@ -200,9 +207,10 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        await SeedDefaultChainAsync(tenantId, departmentId);
+        Guid headId = await SeedDefaultChainAsync(tenantId, departmentId);
 
-        Guid employeeId = await HireAsync(owned, departmentId, OnboardingMethod.Invite);
+        Guid employeeId = await HireAsync(
+            owned, departmentId, OnboardingMethod.Invite, managerId: headId);
 
         IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
 
@@ -216,6 +224,10 @@ public class OnboardingServiceTests(PostgresFixture fixture)
 
     // Nothing was submitted at all, which is a different problem and sends HR somewhere
     // different — chase the joiner, not the approver.
+    //
+    // An invited joiner, because they are the only ones this can happen to: a record HR
+    // typed in themselves has nothing to hand in, so its pack gate is passed from the
+    // start and this refusal would never be reached.
     [SkippableFact]
     public async Task CompletingIsRefusedWhenNothingWasSubmitted()
     {
@@ -223,7 +235,7 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        await HireAsync(owned, departmentId);
+        await HireAsync(owned, departmentId, OnboardingMethod.Invite);
 
         IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
 
@@ -237,7 +249,8 @@ public class OnboardingServiceTests(PostgresFixture fixture)
 
     // A record with no chain is approved by definition: HR entered everything themselves.
     // Neither is the joiner's doing, and neither is a reason to leave them onboarding
-    // forever.
+    // forever — so with no checklist either, handing it in is the last gate and it
+    // finishes on the spot, with nobody pressing complete.
     [SkippableFact]
     public async Task ARecordWithNoReviewCanBeCompleted()
     {
@@ -250,13 +263,11 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
 
         OnboardingResult submitted = await onboarding.SubmitAsync(employeeId);
+
+        Assert.True(submitted.Succeeded, submitted.Outcome.ToString());
         Assert.Null(submitted.Record!.Review);
-
-        OnboardingResult completed = await onboarding.CompleteAsync(submitted.Record.Id);
-
-        Assert.True(completed.Succeeded, completed.Outcome.ToString());
-        Assert.Equal(OnboardingStage.Completed, completed.Record!.Stage);
-        Assert.NotNull(completed.Record.CompletedAt);
+        Assert.Equal(OnboardingStage.Completed, submitted.Record.Stage);
+        Assert.NotNull(submitted.Record.CompletedAt);
     }
 
     [SkippableFact]
@@ -266,12 +277,13 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
         await using ServiceProvider owned = provider;
 
-        Guid employeeId = await HireAsync(owned, departmentId);
+        await HireAsync(owned, departmentId);
 
         IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
 
-        OnboardingResult submitted = await onboarding.SubmitAsync(employeeId);
-        Guid id = submitted.Record!.Id;
+        // Not handed in: a record HR typed in with nothing else outstanding completes
+        // itself the moment it is, and this test is about the stages before that.
+        Guid id = Assert.Single((await onboarding.ListAsync(new OnboardingQuery())).Items).Id;
 
         Assert.Equal(
             OnboardingStage.ThirtyDay,
@@ -302,19 +314,21 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         DateOnly today = DateOnly.FromDateTime(DateTime.UtcNow);
 
         // Started last month, nothing submitted. The one HR opened the screen to find.
-        await HireAsync(owned, departmentId, email: "late@acme.com",
+        // They started, so they are in post, and everybody hired after them reports to
+        // somebody — here, to them.
+        Guid lateId = await HireAsync(owned, departmentId, email: "late@acme.com",
             startDate: today.AddMonths(-1));
 
         // Starts next month. Not late — they have not started.
         await HireAsync(owned, departmentId, email: "future@acme.com",
-            startDate: today.AddMonths(1));
+            startDate: today.AddMonths(1), managerId: lateId);
 
         // No start date recorded at all.
-        await HireAsync(owned, departmentId, email: "undated@acme.com");
+        await HireAsync(owned, departmentId, email: "undated@acme.com", managerId: lateId);
 
         // Started last month and handed their pack in.
         Guid punctual = await HireAsync(owned, departmentId, email: "done@acme.com",
-            startDate: today.AddMonths(-1));
+            startDate: today.AddMonths(-1), managerId: lateId);
 
         IOnboardingService onboarding = Resolve<IOnboardingService>(owned);
         await onboarding.SubmitAsync(punctual);
@@ -377,7 +391,9 @@ public class OnboardingServiceTests(PostgresFixture fixture)
             (await onboarding.MoveAsync(theirs.Id, OnboardingStage.DayOne)).Outcome);
     }
 
-    private async Task SeedDefaultChainAsync(Guid tenantId, Guid departmentId)
+    // Returns the head's employee id: they are in post, so whoever is hired next reports
+    // to somebody or is refused.
+    private async Task<Guid> SeedDefaultChainAsync(Guid tenantId, Guid departmentId)
     {
         await using MoteeDbContext seed = fixture.CreateContext();
 
@@ -460,5 +476,7 @@ public class OnboardingServiceTests(PostgresFixture fixture)
         department!.HeadEmployeeId = headId;
 
         await seed.SaveChangesAsync();
+
+        return headId;
     }
 }

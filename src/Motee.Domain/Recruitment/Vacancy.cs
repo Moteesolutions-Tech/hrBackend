@@ -189,6 +189,40 @@ public class Vacancy : ITenantScoped
         CandidateStage.Hired,
     ];
 
+    // ── what the workforce request authorised ───────────────────────────────
+    //
+    // Set only on a vacancy made by converting an approved request. The link
+    // used to run one way: the request stored the vacancy's id, so from a
+    // vacancy nobody could find the case that justified it — which is the
+    // first thing asked when somebody queries the spend.
+    public Guid? WorkforceRequestId { get; set; }
+
+    // Carried from the request rather than left behind. Finance approved an
+    // amount against a cost centre, and a vacancy that cannot say which is a
+    // vacancy nobody can reconcile.
+    public decimal? BudgetEstimate { get; set; }
+
+    public string? Grade { get; set; }
+
+    public string? CostCentreCode { get; set; }
+
+    public Guid? BusinessUnitId { get; set; }
+
+    // Why the headcount was asked for, as the request put it. A replacement for
+    // a leaver is a different conversation from a new position, and the
+    // distinction was being dropped at conversion.
+    //
+    // The request's own enum rather than a copy: two lists of the same four
+    // values are two lists that drift, and the one on the request is the one
+    // approvers read.
+    public Workforce.HiringReason? HiringReason { get; set; }
+
+    // The case the requester made, kept where HR can read it while writing the
+    // advert. Deliberately not the job description: "we are behind on orders"
+    // is an argument for hiring somebody, not a description of the job, and
+    // publishing it as one is how it reached candidates.
+    public string? InternalNote { get; set; }
+
     // The chain deciding whether this role may be advertised.
     //
     // Null for a vacancy nobody has submitted, and for one at a company with no

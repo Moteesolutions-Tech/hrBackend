@@ -2,8 +2,10 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Offboarding;
+using Motee.Application.Workflows;
 using Motee.Domain.Employees;
 using Motee.Domain.Offboarding;
+using Motee.Domain.Workflows;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Offboarding;
@@ -12,6 +14,7 @@ internal sealed class OffboardingService(
     MoteeDbContext dbContext,
     IRequestContext requestContext,
     IRefreshTokenService refreshTokens,
+    IWorkflowTrigger workflows,
     TimeProvider timeProvider) : IOffboardingService
 {
     public async Task<PagedResult<OffboardingListItemDto>> ListAsync(
@@ -184,6 +187,29 @@ internal sealed class OffboardingService(
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // The exit work: clearance, final pay, access revoked, the handover written
+        // down. The clearance checklist above is a fixed list the module owns; this is
+        // the company's own offboarding workflow, which until now nothing started.
+        //
+        // The record is the subject rather than the person, so somebody rehired and
+        // later leaving again gets their own run instead of the first exit's.
+        await workflows.FireAsync(
+            new FireWorkflowRequest
+            {
+                On = WorkflowTriggerEvent.OffboardingInitiated,
+                SubjectKind = RunSubjectKind.OffboardingRecord,
+                SubjectId = created.Id,
+                SubjectName = $"{employee.FirstName} {employee.LastName}".Trim(),
+
+                // Counted from their last day, which is what every offboarding offset is
+                // written against — "revoke access on the day", "final pay within five".
+                AnchorOn = created.LastWorkingDate,
+                DepartmentId = employee.DepartmentId,
+                EmploymentType = employee.EmploymentType,
+                Context = WorkflowFacts.For(employee.EmploymentType),
+            },
+            cancellationToken);
 
         return OffboardingResult.Ok((await GetAsync(created.Id, cancellationToken))!);
     }

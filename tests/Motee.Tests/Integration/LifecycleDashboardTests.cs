@@ -107,7 +107,15 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
             DepartmentId = _departmentId,
             EmploymentType = EmploymentType.FullTime,
             Status = status,
-            StartDate = new DateOnly(2024, 1, 10),
+
+            // Next month for somebody who has not started, 2024 for everybody else.
+            // The status and the date have to agree now that the calendar moves people
+            // into post on their first day: a Pending hire with a start date two years
+            // back is somebody who has been at work since 2024, and is recorded as
+            // such the moment they are created.
+            StartDate = status is EmployeeStatus.Pending or EmployeeStatus.Onboarded
+                ? DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30)
+                : new DateOnly(2024, 1, 10),
         })).Employee!.Id;
 
     // ── every stage is reported ─────────────────────────────────────────────
@@ -288,10 +296,11 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Assert.Equal(2, await CountAsync(provider, "pre-employment"));
     }
 
-    // Every new hire gets a pre-boarding record whichever route they came in
-    // by, which includes the staff a new tenant imports on day one. Counting
-    // the stage alone would tell a company that migrated 200 people it has 200
-    // in pre-employment.
+    // A joiner gets a pre-boarding record whichever route they came in by, and the
+    // stage alone cannot tell a joiner from somebody who has been here for years.
+    // Counting it would once have told a company that migrated 200 people it had 200 in
+    // pre-employment; migrated staff get no record at all now, and this still has to
+    // hold for the ones who do.
     [SkippableFact]
     public async Task StaffAlreadyWorkingAreNotCountedAsPreEmployment()
     {
@@ -317,9 +326,12 @@ public class LifecycleDashboardTests(PostgresFixture fixture)
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Guid ada = await HireAsync(provider, "Ada");
-        Guid ben = await HireAsync(provider, "Ben");
-        Guid cara = await HireAsync(provider, "Cara");
+        // Joiners, so there is an onboarding record to move. Somebody recorded as
+        // already working gets none — migrating a company's existing staff is not
+        // onboarding them.
+        Guid ada = await HireAsync(provider, "Ada", EmployeeStatus.Onboarded);
+        Guid ben = await HireAsync(provider, "Ben", EmployeeStatus.Onboarded);
+        Guid cara = await HireAsync(provider, "Cara", EmployeeStatus.Onboarded);
 
         // Moved rather than inserted: hiring already created each record, one
         // per person and enforced by the database.

@@ -917,29 +917,33 @@ internal sealed class ApprovalService(
     // reason written on it is how the org chart gets fixed. That is what
     // ARequiredStepWithNobodyToAskBlocksAndSaysWhy pins down.
     //
-    // A chain where no pending step has anybody behind it is different: it can never
+    // A chain whose FIRST pending step has nobody behind it is different: it can never
     // move at all. And the all-optional case where every step was skipped is different
     // again — nothing is pending, so it settles as approved rather than being refused.
+    //
+    // The first step specifically, because that is the only one the chain ever opens on.
+    // Asking whether any pending step had somebody was the same question only for a
+    // single-step chain, and wrong the moment a later step resolved: the run started,
+    // sat on an unresolvable first step, and could then be neither approved nor
+    // explained — while the module that submitted it had been told it succeeded. A
+    // workforce request raised by anybody with no line manager recorded landed exactly
+    // there, every owner included.
     //
     // Returns the offending step so the caller can pass on the reason it already wrote,
     // in words somebody can act on: "No line manager is recorded for this employee."
     private ApprovalStepInstance? Unstartable(ApprovalInstance instance)
     {
-        List<ApprovalStepInstance> pending =
-        [
-            .. dbContext.ApprovalStepInstances.Local
-                .Where(step => step.InstanceId == instance.Id
-                    && step.Status == ApprovalStepStatus.Pending),
-        ];
+        ApprovalStepInstance? first = dbContext.ApprovalStepInstances.Local
+            .Where(step => step.InstanceId == instance.Id
+                && step.Status == ApprovalStepStatus.Pending)
+            .OrderBy(step => step.Sequence)
+            .FirstOrDefault();
 
-        if (pending.Count == 0)
-        {
-            return null;
-        }
-
-        return pending.Any(step => step.ResolvedUserId is not null || step.ResolvedRoleId is not null)
-            ? null
-            : pending[0];
+        return first is not null
+            && first.ResolvedUserId is null
+            && first.ResolvedRoleId is null
+                ? first
+                : null;
     }
 
     // Nothing has been saved, but the context is scoped and may serve another call before
@@ -1244,6 +1248,7 @@ internal sealed class ApprovalService(
                 Required = step.Required,
                 RequiresSignature = step.RequiresSignature,
                 ResolvedEmployeeId = step.ResolvedEmployeeId,
+                ResolvedUserId = step.ResolvedUserId,
 
                 // A person's name, or the access level's. One or the other is set, and a
                 // screen shows "with Ada Okafor" or "with HR Admin" from the same field
@@ -1253,10 +1258,19 @@ internal sealed class ApprovalService(
                         .Where(level => level.Id == step.ResolvedRoleId)
                         .Select(level => level.Name)
                         .FirstOrDefault()
-                    : dbContext.Employees
-                        .Where(employee => employee.Id == step.ResolvedEmployeeId)
-                        .Select(employee => employee.FirstName + " " + employee.LastName)
-                        .FirstOrDefault(),
+                    : step.ResolvedEmployeeId != null
+                        ? dbContext.Employees
+                            .Where(employee => employee.Id == step.ResolvedEmployeeId)
+                            .Select(employee => employee.FirstName + " " + employee.LastName)
+                            .FirstOrDefault()
+
+                        // An account with no employee record: the owner, standing in for
+                        // a position nobody fills. Without this the step waits on
+                        // somebody the screen cannot name.
+                        : dbContext.Users
+                            .Where(user => user.Id == step.ResolvedUserId)
+                            .Select(user => user.FirstName + " " + user.LastName)
+                            .FirstOrDefault(),
                 ResolvedRoleId = step.ResolvedRoleId,
                 Status = step.Status,
                 DecidedAt = step.DecidedAt,
@@ -1431,10 +1445,13 @@ internal sealed class ApprovalService(
             .FirstOrDefaultAsync(cancellationToken) ?? AttachmentRules.None;
 
         // The step it is stopped against, if it is stopped: pending, and with neither a
-        // person nor a queue behind it.
+        // person nor a queue behind it. The account matters as much as the employee
+        // record, because deciding reads the account — a step the owner stands in on has
+        // no employee behind it and is still answerable today.
         ApprovalStepDto? blocked = steps.FirstOrDefault(step =>
             step.Status == ApprovalStepStatus.Pending
             && step.ResolvedEmployeeId is null
+            && step.ResolvedUserId is null
             && step.ResolvedRoleId is null);
 
         // Who raised it. Read from the account rather than stored on the instance, so a
