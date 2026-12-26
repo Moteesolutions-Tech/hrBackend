@@ -82,6 +82,27 @@ public static class InternalApplications
             or InternalApplicationStatus.UnderReview
             or InternalApplicationStatus.Shortlisted;
 
+    // The statuses a role is open to staff in: approved but not yet advertised, plus
+    // every recruiting state.
+    //
+    // Held as data rather than as a pattern match so a database query can narrow on the
+    // same set. The board and the apply rule disagreeing is the failure to avoid here —
+    // a board offering a button that the apply route then refuses.
+    //
+    // Approved alone was the original rule, and it emptied the board the moment a role
+    // was advertised. That left staff no route in at all: applying externally means
+    // being a Candidate with an email address rather than an employee.
+    public static readonly IReadOnlyList<VacancyStatus> StatusesOpenToStaff =
+    [
+        VacancyStatus.Approved,
+        VacancyStatus.Open,
+        VacancyStatus.Interviewing,
+        VacancyStatus.OfferStage,
+    ];
+
+    public static bool IsOpenToStaff(VacancyStatus status) =>
+        StatusesOpenToStaff.Contains(status);
+
     // Whether a vacancy may be applied for. All three parts matter: a role can be
     // flagged for internal applicants and since closed, and showing it would invite
     // applications to a vacancy that has been filled.
@@ -92,7 +113,7 @@ public static class InternalApplications
     // accepted after a closing date that already refused external candidates.
     public static bool AcceptsInternalApplications(Vacancy vacancy, DateOnly today) =>
         vacancy.OpenToInternalApplicants
-        && vacancy.Status == VacancyStatus.Approved
+        && IsOpenToStaff(vacancy.Status)
         && !Vacancies.HasExpired(vacancy, today);
 
     public static InternalApplicationRefusal CanWithdraw(

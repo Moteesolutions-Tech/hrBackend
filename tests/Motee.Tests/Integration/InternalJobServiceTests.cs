@@ -196,8 +196,8 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
     }
 
-    // And one flagged internal but no longer approved is not either. The flag alone
-    // would keep offering a vacancy that has been filled.
+    // And one flagged internal but not yet approved is not either. The flag alone
+    // would offer a role nobody has signed off.
     [SkippableFact]
     public async Task ARoleNoLongerApprovedIsNotOnTheBoard()
     {
@@ -206,6 +206,58 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         await VacancyAsync(status: VacancyStatus.Draft);
 
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+    }
+
+    // Advertising a role must not take it off the internal board. Approved alone was
+    // the original rule, and it left staff no route in the moment a role went external:
+    // applying externally means being a Candidate with an email rather than an employee.
+    [SkippableTheory]
+    [InlineData(VacancyStatus.Approved)]
+    [InlineData(VacancyStatus.Open)]
+    [InlineData(VacancyStatus.Interviewing)]
+    [InlineData(VacancyStatus.OfferStage)]
+    public async Task ARoleStaffMayApplyForIsOnTheBoard(VacancyStatus status)
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync(status: status);
+
+        Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+        Assert.True(
+            (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null)).Succeeded);
+    }
+
+    // Finished or abandoned, and neither is a role to apply for.
+    [SkippableTheory]
+    [InlineData(VacancyStatus.Draft)]
+    [InlineData(VacancyStatus.PendingApproval)]
+    [InlineData(VacancyStatus.Filled)]
+    [InlineData(VacancyStatus.Closed)]
+    [InlineData(VacancyStatus.Cancelled)]
+    [InlineData(VacancyStatus.OnHold)]
+    public async Task ARoleStaffMayNotApplyForIsNotOnTheBoard(VacancyStatus status)
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync(status: status);
+
+        Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+        Assert.Equal(
+            InternalApplicationRefusal.NotOpen,
+            (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null)).Refusal);
+    }
+
+    // The board narrows in the database and the rule decides in memory. Those are two
+    // expressions of one set, and this is what stops them drifting: a status added to
+    // the recruiting set later has to be added here too, or this fails rather than the
+    // role quietly vanishing from the board.
+    [SkippableFact]
+    public void EveryRecruitingStatusIsOpenToStaff()
+    {
+        Assert.All(
+            Enum.GetValues<VacancyStatus>().Where(Vacancies.IsRecruiting),
+            status => Assert.True(
+                InternalApplications.IsOpenToStaff(status), status.ToString()));
     }
 
     // A vacancy closes by its own date rather than by a status change, so the board

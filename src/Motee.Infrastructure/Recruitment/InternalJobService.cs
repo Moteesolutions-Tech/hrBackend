@@ -28,15 +28,17 @@ internal sealed class InternalJobService(
     {
         DateOnly today = await TodayAsync(cancellationToken);
 
-        // The two column predicates narrow in the database; the rule below decides. It
-        // is the same rule ApplyAsync uses, so the board cannot offer a button that
-        // route then refuses.
+        // Narrowed in the database on the same status set the rule uses, so the board
+        // cannot be shorter than what the apply route accepts — a board missing a role
+        // staff may apply for is as wrong as one offering a button that fails. The
+        // closing date is settled below, where it can be compared to today's date.
         List<Vacancy> openings = await dbContext.Vacancies
             .AsNoTracking()
             .Where(vacancy => vacancy.OpenToInternalApplicants
-                && vacancy.Status == VacancyStatus.Approved)
+                && InternalApplications.StatusesOpenToStaff.Contains(vacancy.Status))
             .ToListAsync(cancellationToken);
 
+        // The whole rule, so the board and ApplyAsync answer identically.
         openings =
             [.. openings.Where(
                 vacancy => InternalApplications.AcceptsInternalApplications(vacancy, today))];

@@ -169,6 +169,11 @@ public sealed record VacancyDto
 
     public required bool IsAcceptingApplications { get; init; }
 
+    // Whether staff may apply through the internal jobs board. Read back as well as
+    // set, because a recruiter who cannot see the flag cannot tell a role nobody
+    // internal applied to from one they were never offered.
+    public required bool OpenToInternalApplicants { get; init; }
+
     public required IReadOnlyList<CandidateStage> Stages { get; init; }
 
     public required PipelineCountsDto Pipeline { get; init; }
@@ -290,6 +295,11 @@ public sealed record VacancyRequest
     public DateOnly? TargetStartDate { get; init; }
 
     public DateOnly? ExpiryDate { get; init; }
+
+    // Whether staff may apply through the internal jobs board. Nullable, so an update
+    // that does not mention it leaves it alone rather than silently taking a role off
+    // the board.
+    public bool? OpenToInternalApplicants { get; init; }
 
     // Which of the five stages this role uses. Applicants and Hired are put
     // back if left out, so a role cannot be configured with no way in or out.
