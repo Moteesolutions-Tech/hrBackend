@@ -58,6 +58,16 @@ public interface IApproverResolution
         Guid userId,
         Guid? roleId,
         CancellationToken cancellationToken = default);
+
+    // Whether this account can still act at this company at all.
+    //
+    // Asked of a step that already landed on a named person, because that is the one
+    // kind of step re-resolution otherwise leaves alone. A role step needs no such
+    // question — its holders are read fresh on every decision, so somebody who leaves
+    // drops out of it by itself — but a named approver stays named after they have gone.
+    Task<bool> CanStillActAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default);
 }
 
 // Who a step landed on, or why it landed on nobody.

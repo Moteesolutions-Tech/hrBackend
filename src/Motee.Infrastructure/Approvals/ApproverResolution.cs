@@ -139,6 +139,17 @@ internal sealed class ApproverResolution(
         !await EligibleHolders(roleId, subjectUserId).AnyAsync(cancellationToken)
             && await Owners().AnyAsync(owner => owner == userId, cancellationToken);
 
+    public Task<bool> CanStillActAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default) =>
+        dbContext.TenantMemberships
+            .AsNoTracking()
+            .AnyAsync(
+                membership => membership.TenantId == currentTenant.TenantId
+                    && membership.UserId == userId
+                    && membership.Status == Domain.Tenants.MembershipStatus.Active,
+                cancellationToken);
+
     // The owner of *this* company.
     //
     // Read from the membership, and filtered by the current company explicitly, because
@@ -291,7 +302,7 @@ internal sealed class ApproverResolution(
                 cancellationToken);
         }
 
-        return await DescribeAsync(manager, cancellationToken);
+        return await OrVacancyAsync(manager, required, cancellationToken);
     }
 
     // The owner, as the approver of last resort for a positional step with nobody in it.
@@ -387,7 +398,26 @@ internal sealed class ApproverResolution(
                 cancellationToken);
         }
 
-        return await DescribeAsync(head, cancellationToken);
+        return await OrVacancyAsync(head, required, cancellationToken);
+    }
+
+    // A position whose incumbent cannot act is as empty as one nobody is in.
+    //
+    // A manager who has left, lost their account or had their access here withdrawn is
+    // still in the org chart, so the position looks filled and the step looks like it is
+    // waiting on a person. It is waiting on nobody. Treated as a vacancy for that reason:
+    // a required step falls to the owner, an optional one is skipped, and either way the
+    // reason carried back says which of the three it was.
+    private async Task<ResolvedApprover> OrVacancyAsync(
+        Guid employeeId,
+        bool required,
+        CancellationToken cancellationToken)
+    {
+        ResolvedApprover resolved = await DescribeAsync(employeeId, cancellationToken);
+
+        return resolved.Found
+            ? resolved
+            : await StandInAsync(resolved.Reason!, required, cancellationToken);
     }
 
     // Resolves a person, then applies any delegation they have set.
@@ -480,6 +510,14 @@ internal sealed class ApproverResolution(
                     .Where(membership => membership.EmployeeId == employee.Id)
                     .Select(membership => (Guid?)membership.UserId)
                     .FirstOrDefault(),
+
+                // And whether that account still has access here. Read separately from
+                // the id because "no account" and "an account that is barred" are
+                // different answers and a stuck step has to say which.
+                AccountStatus = dbContext.TenantMemberships
+                    .Where(membership => membership.EmployeeId == employee.Id)
+                    .Select(membership => (Domain.Tenants.MembershipStatus?)membership.Status)
+                    .FirstOrDefault(),
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -502,6 +540,17 @@ internal sealed class ApproverResolution(
         {
             return ResolvedApprover.Nobody(
                 $"{found.FirstName} {found.LastName} has no account and cannot approve.");
+        }
+
+        // Still employed, and barred from this company — suspended, locked, or restricted
+        // to their own self-service. The employee row says Active in every one of those
+        // cases, so without this the step waits on somebody who either cannot sign in or
+        // holds nothing when they do.
+        if (found.AccountStatus != Domain.Tenants.MembershipStatus.Active)
+        {
+            return ResolvedApprover.Nobody(
+                $"{found.FirstName} {found.LastName} no longer has access here and "
+                + "cannot approve.");
         }
 
         return ResolvedApprover.To(

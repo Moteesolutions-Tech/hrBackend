@@ -120,6 +120,50 @@ public class OffboardingServiceTests(PostgresFixture fixture)
             Notes = "Moving abroad",
         });
 
+    // The account behind the leaver. Deliberately not ActAsync, which signs the provider
+    // in as whoever it seeds: HR completes somebody else's exit, and the unique index on
+    // tenant_memberships.employee_id gives the leaver exactly one membership to take.
+    private async Task<Guid> LeaversAccountAsync()
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Users.Add(new Infrastructure.Identity.ApplicationUser
+        {
+            Id = userId,
+            FirstName = "Ada",
+            LastName = "Okafor",
+            Email = $"leaver-{userId:N}@acme.com",
+            NormalizedEmail = $"LEAVER-{userId:N}@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.TenantMemberships.Add(new TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = _employeeId,
+            Status = MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return userId;
+    }
+
+    private async Task<TenantMembership> MembershipAsync(Guid userId)
+    {
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        return await context.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstAsync(membership => membership.UserId == userId);
+    }
+
     // A leaver can see their own exit — what they have to hand back, when the interview
     // is, whether their documents are ready. Every one of those screens previously
     // needed the HR permission, which meant giving a departing analyst the list of
@@ -451,5 +495,103 @@ public class OffboardingServiceTests(PostgresFixture fixture)
         // Still leaving, and seven items outstanding.
         Assert.Equal(1, stats.ClearancePending);
         Assert.Equal(0, stats.Completed);
+    }
+
+    // Completing an exit used to mark the employee row Inactive and leave the account
+    // able to sign in with the password it always had. The employee row is HR's record
+    // of somebody; the membership is the door they come through.
+    [SkippableFact]
+    public async Task CompletingTheExitClosesTheirAccountAtThisCompany()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid userId = await LeaversAccountAsync();
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+        await Service(provider).ApplyAsync(id, OffboardingAction.Complete);
+
+        TenantMembership membership = await MembershipAsync(userId);
+
+        Assert.Equal(MembershipStatus.Suspended, membership.Status);
+        Assert.False(TenantMemberships.CanSignIn(membership));
+        Assert.NotNull(membership.StatusChangedAt);
+        Assert.NotNull(membership.StatusReason);
+    }
+
+    // "Revoke system access" that leaves the password working is a button that lies.
+    [SkippableFact]
+    public async Task RevokingSystemAccessAlsoBarsSignIn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid userId = await LeaversAccountAsync();
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+        await Service(provider).RevokeAccessAsync(id);
+
+        TenantMembership membership = await MembershipAsync(userId);
+
+        Assert.Equal(MembershipStatus.Suspended, membership.Status);
+        Assert.False(TenantMemberships.CanSignIn(membership));
+    }
+
+    // Notice withdrawn after access was already cut: they are staying, so the door has
+    // to reopen. Otherwise cancelling a resignation leaves somebody employed and locked
+    // out, with nothing on the exit record to explain why.
+    [SkippableFact]
+    public async Task ReactivatingReopensTheirAccount()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid userId = await LeaversAccountAsync();
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+        await Service(provider).RevokeAccessAsync(id);
+        await Service(provider).ApplyAsync(id, OffboardingAction.Reactivate);
+
+        TenantMembership membership = await MembershipAsync(userId);
+
+        Assert.Equal(MembershipStatus.Active, membership.Status);
+        Assert.True(TenantMemberships.CanSignIn(membership));
+        Assert.Null(membership.StatusReason);
+    }
+
+    // A membership barred for a reason of its own is not offboarding's to lift. Somebody
+    // locked while an investigation runs, who then withdraws their notice, stays locked
+    // until an administrator says otherwise.
+    [SkippableFact]
+    public async Task ReactivatingLeavesAnInvestigationLockAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid userId = await LeaversAccountAsync();
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            TenantMembership locked = await seed.TenantMemberships
+                .IgnoreQueryFilters()
+                .FirstAsync(membership => membership.UserId == userId);
+
+            locked.Status = MembershipStatus.Locked;
+            locked.StatusReason = "Under investigation";
+
+            await seed.SaveChangesAsync();
+        }
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+        await Service(provider).ApplyAsync(id, OffboardingAction.Reactivate);
+
+        TenantMembership membership = await MembershipAsync(userId);
+
+        Assert.Equal(MembershipStatus.Locked, membership.Status);
+        Assert.Equal("Under investigation", membership.StatusReason);
     }
 }

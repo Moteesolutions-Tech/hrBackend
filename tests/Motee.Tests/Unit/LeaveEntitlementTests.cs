@@ -227,4 +227,101 @@ public class WorkingDaysTests
             0m,
             WorkingDays.Between(new DateOnly(2026, 6, 10), new DateOnly(2026, 6, 1), None));
     }
+
+    // Somebody contracted for Monday, Wednesday and Friday. A week off costs them three
+    // days, not five: the two days they were never going to work are not leave.
+    //
+    // Their allowance is already pro-rated to three fifths, so charging the full week
+    // took the reduction twice and left a part-timer with roughly half the time off a
+    // full-timer gets.
+    [Fact]
+    public void ADayNotInTheWorkingPatternIsNotCharged()
+    {
+        HashSet<DayOfWeek> threeDays =
+        [
+            DayOfWeek.Monday,
+            DayOfWeek.Wednesday,
+            DayOfWeek.Friday,
+        ];
+
+        // Monday 1st to Friday 5th June 2026.
+        Assert.Equal(
+            3m,
+            WorkingDays.Between(
+                new DateOnly(2026, 6, 1),
+                new DateOnly(2026, 6, 5),
+                None,
+                workingWeekdays: threeDays));
+    }
+
+    // A compressed week that includes Saturday. The weekend is not special in itself —
+    // what matters is the pattern the person is contracted to.
+    [Fact]
+    public void AWeekendDayInTheWorkingPatternIsCharged()
+    {
+        HashSet<DayOfWeek> sundayToThursday =
+        [
+            DayOfWeek.Sunday,
+            DayOfWeek.Monday,
+            DayOfWeek.Tuesday,
+            DayOfWeek.Wednesday,
+            DayOfWeek.Thursday,
+        ];
+
+        // Saturday 6th to Sunday 7th June 2026: the Sunday is a working day for them.
+        Assert.Equal(
+            1m,
+            WorkingDays.Between(
+                new DateOnly(2026, 6, 6),
+                new DateOnly(2026, 6, 7),
+                None,
+                workingWeekdays: sundayToThursday));
+    }
+
+    // No schedule recorded is the common case and must keep the old answer, or every
+    // existing booking would be recosted by a deployment.
+    [Fact]
+    public void WithNoPatternTheWeekIsMondayToFriday()
+    {
+        Assert.Equal(
+            5m,
+            WorkingDays.Between(
+                new DateOnly(2026, 6, 1),
+                new DateOnly(2026, 6, 7),
+                None,
+                workingWeekdays: null));
+    }
+
+    // A public holiday on a day they do not work is not a second deduction, and not a
+    // credit either. It simply is not theirs.
+    [Fact]
+    public void AHolidayOutsideThePatternChangesNothing()
+    {
+        HashSet<DayOfWeek> mondaysOnly = [DayOfWeek.Monday];
+
+        HashSet<DateOnly> wednesdayOff = [new(2026, 6, 3)];
+
+        Assert.Equal(
+            1m,
+            WorkingDays.Between(
+                new DateOnly(2026, 6, 1),
+                new DateOnly(2026, 6, 5),
+                wednesdayOff,
+                workingWeekdays: mondaysOnly));
+    }
+
+    // An empty pattern means nothing was recorded, not that nobody works. Treating it as
+    // "no working days" would make every request cost zero and silently stop charging
+    // leave at all.
+    [Fact]
+    public void AnEmptyPatternFallsBackToMondayToFriday()
+    {
+        Assert.Equal(
+            5m,
+            WorkingDays.Between(
+                new DateOnly(2026, 6, 1),
+                new DateOnly(2026, 6, 7),
+                None,
+                workingWeekdays: new HashSet<DayOfWeek>()));
+    }
 }

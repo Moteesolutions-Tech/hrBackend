@@ -1306,17 +1306,22 @@ internal sealed class ApprovalService(
             return ApprovalResult.Failed(ApprovalOutcome.NotAllowed);
         }
 
-        int found = await ReresolvePendingAsync(instance, cancellationToken);
+        (int found, int lost) = await ReresolvePendingAsync(instance, cancellationToken);
 
-        if (found > 0)
+        if (found > 0 || lost > 0)
         {
-            // Recorded, because a step quietly acquiring an approver is exactly the kind
-            // of change somebody will later need to account for.
+            // Recorded, because a step quietly acquiring an approver — or quietly losing
+            // the one it had — is exactly the kind of change somebody will later need to
+            // account for.
             Record(
                 instance,
                 ApprovalEventTypes.Reresolved,
                 null,
-                $"{found} step(s) found an approver.",
+                found > 0 && lost > 0
+                    ? $"{found} step(s) found an approver, {lost} lost theirs."
+                    : found > 0
+                        ? $"{found} step(s) found an approver."
+                        : $"{lost} step(s) lost their approver.",
                 timeProvider.GetUtcNow());
 
             instance.UpdatedAt = timeProvider.GetUtcNow();
@@ -1327,21 +1332,41 @@ internal sealed class ApprovalService(
         return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
     }
 
-    // Asks again for every pending step with nobody behind it, and reports how many found
-    // somebody. Steps already waiting on a named person are left alone: re-resolving
+    // Asks again for every pending step there is nobody to ask, and reports how many
+    // found somebody. That means a step with nothing behind it, and a step named on
+    // somebody who has since left or had their access here withdrawn — which reads as
+    // waiting on a person and is waiting on nobody.
+    //
+    // A step waiting on a named person who can still act is left alone: re-resolving
     // those would move work away from somebody who is looking at it.
-    private async Task<int> ReresolvePendingAsync(
+    private async Task<(int Found, int Lost)> ReresolvePendingAsync(
         ApprovalInstance instance,
         CancellationToken cancellationToken)
     {
-        List<ApprovalStepInstance> stuck = await dbContext.ApprovalStepInstances
+        List<ApprovalStepInstance> pending = await dbContext.ApprovalStepInstances
             .Where(step => step.InstanceId == instance.Id
-                && step.Status == ApprovalStepStatus.Pending
-                && step.ResolvedUserId == null
-                && step.ResolvedRoleId == null)
+                && step.Status == ApprovalStepStatus.Pending)
             .ToListAsync(cancellationToken);
 
+        List<ApprovalStepInstance> stuck = [];
+
+        foreach (ApprovalStepInstance step in pending)
+        {
+            bool nobody = step.ResolvedUserId is null && step.ResolvedRoleId is null;
+
+            // Asked per step rather than in the query: "can this account still act" is
+            // the resolver's rule, and asking the database the same question a second
+            // way here is how the two drift apart.
+            if (nobody
+                || (step.ResolvedUserId is Guid named
+                    && !await resolution.CanStillActAsync(named, cancellationToken)))
+            {
+                stuck.Add(step);
+            }
+        }
+
         int found = 0;
+        int lost = 0;
 
         foreach (ApprovalStepInstance step in stuck)
         {
@@ -1358,6 +1383,17 @@ internal sealed class ApprovalService(
                 // step that was stuck for one reason and is now stuck for another says
                 // which — "no head recorded" becoming "the head has left" is worth seeing.
                 step.SkippedReason = resolved.Reason;
+
+                // A step that *had* somebody and now has nobody is a change, and has to
+                // be counted as one. Counting only the steps that found an approver left
+                // the name of somebody who had gone on the step, because the caller saw
+                // nothing to save.
+                if (step.ResolvedUserId is not null || step.ResolvedRoleId is not null)
+                {
+                    Apply(step, resolved);
+                    lost++;
+                }
+
                 continue;
             }
 
@@ -1366,7 +1402,7 @@ internal sealed class ApprovalService(
             found++;
         }
 
-        return found;
+        return (found, lost);
     }
 
     private async Task BuildStepsAsync(

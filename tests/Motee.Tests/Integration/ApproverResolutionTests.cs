@@ -49,7 +49,8 @@ public class ApproverResolutionTests(PostgresFixture fixture)
         Guid? managerId = null,
         Guid? departmentId = null,
         EmployeeStatus status = EmployeeStatus.Active,
-        bool withAccount = true)
+        bool withAccount = true,
+        MembershipStatus accountStatus = MembershipStatus.Active)
     {
         Guid employeeId = Guid.NewGuid();
 
@@ -94,7 +95,7 @@ public class ApproverResolutionTests(PostgresFixture fixture)
                 UserId = seededUserId,
                 TenantId = _tenantId,
                 EmployeeId = employeeId,
-                Status = Motee.Domain.Tenants.MembershipStatus.Active,
+                Status = accountStatus,
                 CreatedAt = DateTimeOffset.UtcNow,
             });
         }
@@ -256,6 +257,28 @@ public class ApproverResolutionTests(PostgresFixture fixture)
 
         Assert.False(resolved.Found);
         Assert.Contains("no account", resolved.Reason!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // An account still on the payroll but barred from signing in here. The employee row
+    // says Active, so every leaver check above passes and the step would have waited on
+    // somebody who cannot get in to decide it.
+    [SkippableTheory]
+    [InlineData(MembershipStatus.Suspended)]
+    [InlineData(MembershipStatus.Locked)]
+    [InlineData(MembershipStatus.Restricted)]
+    public async Task AnApproverWhoseAccessHereIsWithdrawnCannotApprove(MembershipStatus barred)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerId = await AddEmployeeAsync("Ada", accountStatus: barred);
+        Guid employeeId = await AddEmployeeAsync("Ben", managerId: managerId);
+
+        ResolvedApprover resolved = await Resolver(provider)
+            .ResolveAsync(ApproverResolver.LineManager, employeeId);
+
+        Assert.False(resolved.Found);
+        Assert.Contains("access", resolved.Reason!, StringComparison.OrdinalIgnoreCase);
     }
 
     // Both phase 1 rules are positional. With no subject there is no anchor, and

@@ -1123,6 +1123,90 @@ public class LeaveRequestTests(PostgresFixture fixture)
         Assert.All(quote.NonWorkingDays, day => Assert.Equal("Weekend", day.Reason));
     }
 
+    // Somebody contracted for Monday, Wednesday and Friday. A week off costs them three
+    // days, not five.
+    //
+    // Their allowance is already pro-rated to three fifths by the same schedule, so
+    // charging the full week took the part-time reduction twice and left them with about
+    // half the time off a full-timer gets from the same policy.
+    [SkippableFact]
+    public async Task APartTimerIsChargedOnlyForTheDaysTheyWork()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnAThreeDayWeekAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveQuoteDto quote = await Resolve<ILeaveRequestService>(provider)
+            .QuoteAsync(new LeaveQuoteRequest
+            {
+                EmployeeId = _employeeId,
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(4),
+            });
+
+        Assert.Equal(3m, quote.TotalDays);
+
+        // And it says why, in words that do not read as a mistake on their own screen.
+        Assert.Equal(2, quote.NonWorkingDays.Count);
+        Assert.All(
+            quote.NonWorkingDays,
+            day => Assert.Equal("Not a working day for you", day.Reason));
+    }
+
+    // The range is a working week and none of it is theirs.
+    [SkippableFact]
+    public async Task ARangeOutsideTheirPatternIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnAThreeDayWeekAsync();
+
+        DateOnly tuesday = NextMonday(SoonEnough()).AddDays(1);
+
+        LeaveRequestResult booked = await BookAsync(provider, tuesday, tuesday);
+
+        Assert.Equal(LeaveRequestOutcome.NoWorkingDays, booked.Outcome);
+    }
+
+    // Puts the fixture's employee on a Monday/Wednesday/Friday schedule.
+    private async Task OnAThreeDayWeekAsync()
+    {
+        Guid scheduleId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.WorkSchedules.Add(new Domain.Attendance.WorkSchedule
+        {
+            Id = scheduleId,
+            TenantId = _tenantId,
+            Name = "Part-time",
+            Days = new Dictionary<DayOfWeek, Domain.Attendance.WorkingHours>
+            {
+                [DayOfWeek.Monday] = new(new TimeOnly(9, 0), new TimeOnly(17, 0)),
+                [DayOfWeek.Wednesday] = new(new TimeOnly(9, 0), new TimeOnly(17, 0)),
+                [DayOfWeek.Friday] = new(new TimeOnly(9, 0), new TimeOnly(17, 0)),
+            },
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Saved before the employee points at it: there is no navigation property for EF
+        // to order the two by, so one round trip writes the foreign key first.
+        await seed.SaveChangesAsync();
+
+        Employee employee = await seed.Employees.FirstAsync(
+            candidate => candidate.Id == _employeeId);
+
+        employee.WorkScheduleId = scheduleId;
+
+        await seed.SaveChangesAsync();
+    }
+
     // ── where they can be reached ───────────────────────────────────────────
     //
     // A number and an address for the duration, which is the one thing a leave form asks

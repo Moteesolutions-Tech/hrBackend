@@ -424,6 +424,43 @@ internal sealed class LeaveRequestService(
             .Select(employee => employee.DepartmentId)
             .FirstOrDefaultAsync(cancellationToken);
 
+    // For asking WorkingDays about the pattern alone. Holidays are reported separately
+    // below, each under its own name, so folding them in here would list a bank holiday
+    // twice.
+    private static readonly HashSet<DateOnly> EmptyHolidays = [];
+
+    // The week this employee is contracted to, or null when no schedule is recorded.
+    //
+    // Their allowance is already pro-rated against this same schedule — the scheme
+    // resolver reads Days.Count for it — so costing a request against a flat Monday to
+    // Friday charges a part-timer the reduction twice: once on what they are given, and
+    // again on every day they ask for.
+    //
+    // Deliberately not filtered on IsActive, to match the allowance side. A schedule
+    // switched off is still the pattern somebody is on until they are moved to another,
+    // and disagreeing with the entitlement calculation is worse than either answer.
+    private async Task<IReadOnlySet<DayOfWeek>?> PatternOfAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        Guid? scheduleId = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.Id == employeeId)
+            .Select(employee => employee.WorkScheduleId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (scheduleId is not Guid id)
+        {
+            return null;
+        }
+
+        Domain.Attendance.WorkSchedule? schedule = await dbContext.WorkSchedules
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        return schedule is null ? null : schedule.Days.Keys.ToHashSet();
+    }
+
     private async Task<Validation> ValidateAsync(
         LeaveQuoteRequest request,
         CancellationToken cancellationToken)
@@ -475,20 +512,24 @@ internal sealed class LeaveRequestService(
 
         HashSet<DateOnly> holidayDates = [.. named.Select(holiday => holiday.Date)];
 
+        IReadOnlySet<DayOfWeek>? pattern = await PatternOfAsync(
+            request.EmployeeId, cancellationToken);
+
         decimal totalDays = WorkingDays.ForRequest(
             request.StartDate,
             request.EndDate,
             request.IsHalfDay,
             holidayDates,
-            policy.ExcludePublicHolidays);
+            policy.ExcludePublicHolidays,
+            pattern);
 
         List<LeaveNonWorkingDayDto> nonWorking = NonWorkingDays(
-            request.StartDate, request.EndDate, named, policy.ExcludePublicHolidays);
+            request.StartDate, request.EndDate, named, policy.ExcludePublicHolidays, pattern);
 
         if (totalDays <= 0m)
         {
             return Validation.Rejected(year, LeaveRequestOutcome.NoWorkingDays,
-                "Every day in that range is a weekend or a company holiday.",
+                "You are not down to work on any day in that range.",
                 nonWorking);
         }
 
@@ -601,15 +642,30 @@ internal sealed class LeaveRequestService(
         DateOnly start,
         DateOnly end,
         IReadOnlyList<(DateOnly Date, string Name)> holidays,
-        bool excludeHolidays)
+        bool excludeHolidays,
+        IReadOnlySet<DayOfWeek>? pattern = null)
     {
         List<LeaveNonWorkingDayDto> days = [];
 
         for (DateOnly day = start; day <= end; day = day.AddDays(1))
         {
-            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            // Asked of WorkingDays rather than decided here, so the breakdown and the
+            // figure it explains cannot disagree about which days were free.
+            if (!WorkingDays.IsWorkingDay(day, EmptyHolidays, false, pattern))
             {
-                days.Add(new LeaveNonWorkingDayDto { Date = day, Reason = "Weekend" });
+                days.Add(new LeaveNonWorkingDayDto
+                {
+                    Date = day,
+
+                    // "Weekend" is still the honest word for most people. Somebody on a
+                    // three-day week is not having a four-day weekend, and saying so
+                    // would read as a mistake on their own screen.
+                    Reason = pattern is { Count: > 0 }
+                        && day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+                            ? "Not a working day for you"
+                            : "Weekend",
+                });
+
                 continue;
             }
 

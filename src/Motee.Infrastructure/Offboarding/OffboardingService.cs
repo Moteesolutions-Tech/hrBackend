@@ -5,6 +5,7 @@ using Motee.Application.Offboarding;
 using Motee.Application.Workflows;
 using Motee.Domain.Employees;
 using Motee.Domain.Offboarding;
+using Motee.Domain.Tenants;
 using Motee.Domain.Workflows;
 using Motee.Infrastructure.Persistence;
 
@@ -363,6 +364,12 @@ internal sealed class OffboardingService(
                     employee.UpdatedAt = now;
                 }
 
+                // And the door closes. Outside the lifecycle guard above on purpose: an
+                // employee row that cannot move to Inactive is a reason to look at the
+                // record, never a reason to leave a leaver able to sign in.
+                await CloseAccountAsync(
+                    record.EmployeeId, "Left the company.", now, cancellationToken);
+
                 break;
 
             case OffboardingAction.Reactivate:
@@ -377,6 +384,10 @@ internal sealed class OffboardingService(
                     employee.Status = EmployeeStatus.Active;
                     employee.UpdatedAt = now;
                 }
+
+                // If access was already cut, it comes back — otherwise withdrawing a
+                // resignation leaves somebody employed and locked out.
+                await ReopenAccountAsync(record.EmployeeId, now, cancellationToken);
 
                 break;
 
@@ -461,26 +472,15 @@ internal sealed class OffboardingService(
             return OffboardingResult.Failed(OffboardingOutcome.NotAllowed);
         }
 
-        // The account behind this employee, through the membership that links them.
-        //
-        // employee_id moved off the account precisely because one account can hold
-        // several — so this lookup has to go the other way round now. The unique index
-        // on tenant_memberships.employee_id is what makes it a single answer.
-        Guid? userId = await dbContext.TenantMemberships
-            .AsNoTracking()
-            .Where(membership => membership.EmployeeId == record.EmployeeId)
-            .Select(membership => (Guid?)membership.UserId)
-            .FirstOrDefaultAsync(cancellationToken);
+        DateTimeOffset revokedAt = timeProvider.GetUtcNow();
 
-        if (userId is Guid account)
-        {
-            // Revokes every refresh token. Their access token still works until it
-            // expires — fifteen minutes — because the alternative is checking a
-            // revocation list on every request for the sake of one rare event.
-            await refreshTokens.RevokeAllAsync(account, cancellationToken);
-        }
+        await CloseAccountAsync(
+            record.EmployeeId,
+            "System access revoked during exit.",
+            revokedAt,
+            cancellationToken);
 
-        record.SystemAccessRevokedAt = timeProvider.GetUtcNow();
+        record.SystemAccessRevokedAt = revokedAt;
         record.UpdatedAt = record.SystemAccessRevokedAt.Value;
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -728,6 +728,65 @@ internal sealed class OffboardingService(
 
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
+
+    // The membership is the door. Suspending it is what actually stops a leaver getting
+    // back in: the login path reads membership status and never looks at the employee
+    // row, so marking somebody Inactive on its own leaves their password working.
+    //
+    // Found through employee_id, whose unique index makes it a single answer, and the
+    // row carries its own tenant — so the sessions that go are this company's, while the
+    // same address keeps working at its other employer.
+    private async Task CloseAccountAsync(
+        Guid employeeId,
+        string reason,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (await MembershipAsync(employeeId, cancellationToken) is not TenantMembership membership)
+        {
+            return;
+        }
+
+        membership.Status = MembershipStatus.Suspended;
+        membership.StatusReason = reason;
+        membership.StatusChangedByUserId = CurrentUser();
+        membership.StatusChangedAt = now;
+
+        // Their refresh tokens go with it. The access token they are holding still works
+        // until it expires — fifteen minutes — because the alternative is checking a
+        // revocation list on every request for the sake of one rare event.
+        await refreshTokens.RevokeForTenantAsync(
+            membership.UserId, membership.TenantId, cancellationToken);
+    }
+
+    // Only from Suspended, which is the state this module sets. A membership Locked for
+    // a reason of its own — an investigation — is not offboarding's to lift, so somebody
+    // who withdraws their notice mid-investigation stays locked until an administrator
+    // says otherwise.
+    private async Task ReopenAccountAsync(
+        Guid employeeId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (await MembershipAsync(employeeId, cancellationToken)
+            is not { Status: MembershipStatus.Suspended } membership)
+        {
+            return;
+        }
+
+        membership.Status = MembershipStatus.Active;
+        membership.StatusReason = null;
+        membership.StatusChangedByUserId = CurrentUser();
+        membership.StatusChangedAt = now;
+    }
+
+    private Task<TenantMembership?> MembershipAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken) =>
+        dbContext.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstOrDefaultAsync(
+                membership => membership.EmployeeId == employeeId, cancellationToken);
 
     private static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

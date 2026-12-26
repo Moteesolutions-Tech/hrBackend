@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Approvals;
 using Motee.Domain.Authorization;
@@ -509,5 +510,65 @@ public class ApprovalEngineTests(PostgresFixture fixture)
         ApprovalResult result = await StartAsync(provider);
 
         Assert.Equal(ApprovalOutcome.TemplateNotFound, result.Outcome);
+    }
+
+    // A step resolved at submission to somebody who has since gone. Re-resolution used
+    // to skip it, because it is waiting on a named person and moving those along would
+    // take work off somebody's desk — and so it waited on a name with nobody behind it
+    // until somebody noticed, which on an approval queue is never.
+    [SkippableFact]
+    public async Task AStepNamedOnSomebodyWhoHasGoneIsAskedAgain()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await TemplateAsync(provider);
+
+        ApprovalDto approval = (await StartAsync(provider)).Approval!;
+        Guid id = approval.Id;
+
+        Assert.Equal(_managerId, approval.Steps[0].ResolvedEmployeeId);
+
+        // They leave. The employee row is untouched on purpose: this is the account
+        // being closed, which is what offboarding and a deactivation both do.
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            TenantMembership membership = await seed.TenantMemberships
+                .IgnoreQueryFilters()
+                .FirstAsync(candidate => candidate.UserId == _managerUserId);
+
+            membership.Status = MembershipStatus.Suspended;
+
+            await seed.SaveChangesAsync();
+        }
+
+        ApprovalResult looked = await As(provider, _headUserId).ReresolveAsync(id);
+
+        Assert.True(looked.Succeeded, looked.Outcome.ToString());
+
+        ApprovalStepDto first = looked.Approval!.Steps[0];
+
+        // Nobody is behind it now, and it says why rather than still naming them.
+        Assert.Null(first.ResolvedEmployeeId);
+        Assert.Contains("access", first.SkippedReason!, StringComparison.OrdinalIgnoreCase);
+
+        // And the chain is visibly stopped instead of looking like ordinary progress.
+        Assert.True(looked.Approval.IsBlocked);
+    }
+
+    // The counterpart: somebody who can still act keeps their step. Re-resolution is not
+    // licence to shuffle live work.
+    [SkippableFact]
+    public async Task AStepNamedOnSomebodyStillHereIsLeftAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await TemplateAsync(provider);
+
+        Guid id = (await StartAsync(provider)).Approval!.Id;
+
+        ApprovalResult looked = await As(provider, _headUserId).ReresolveAsync(id);
+
+        Assert.Equal(_managerId, looked.Approval!.Steps[0].ResolvedEmployeeId);
+        Assert.False(looked.Approval.IsBlocked);
     }
 }
