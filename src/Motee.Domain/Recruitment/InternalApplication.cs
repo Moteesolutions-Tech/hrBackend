@@ -82,13 +82,18 @@ public static class InternalApplications
             or InternalApplicationStatus.UnderReview
             or InternalApplicationStatus.Shortlisted;
 
-    // Whether a vacancy may be applied for. Both halves matter: a role can be
+    // Whether a vacancy may be applied for. All three parts matter: a role can be
     // flagged for internal applicants and since closed, and showing it would invite
     // applications to a vacancy that has been filled.
-    public static bool AcceptsInternalApplications(
-        bool openToInternalApplicants,
-        VacancyStatus status) =>
-        openToInternalApplicants && status == VacancyStatus.Approved;
+    //
+    // Takes the vacancy and the date rather than the flag and the status, because a
+    // vacancy closes by its own expiry date and not by a status change. A caller handed
+    // the status alone cannot see that, and both callers here had missed it — staff were
+    // accepted after a closing date that already refused external candidates.
+    public static bool AcceptsInternalApplications(Vacancy vacancy, DateOnly today) =>
+        vacancy.OpenToInternalApplicants
+        && vacancy.Status == VacancyStatus.Approved
+        && !Vacancies.HasExpired(vacancy, today);
 
     public static InternalApplicationRefusal CanWithdraw(
         InternalApplication application,
