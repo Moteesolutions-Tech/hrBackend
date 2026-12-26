@@ -131,6 +131,11 @@ internal sealed class LeaveRequestService(
             },
             cancellationToken);
 
+        // Whether this method is the one that decided the booking, rather than the chain.
+        // Only that case needs the decision notice raised from here: a chain that settled
+        // at submission has already told the observer, which raised it.
+        bool approvedWithoutAChain = false;
+
         if (chain.Succeeded)
         {
             booking.ApprovalInstanceId = chain.Approval!.Id;
@@ -143,6 +148,7 @@ internal sealed class LeaveRequestService(
             // owns filling up silently.
             booking.Status = LeaveRequestStatus.Approved;
             booking.DecidedAt = now;
+            approvedWithoutAChain = true;
         }
         else
         {
@@ -162,11 +168,12 @@ internal sealed class LeaveRequestService(
 
         await notices.OnRequestedAsync(booking, cancellationToken);
 
-        // A company with no chain configured has its leave approved on submission, in
-        // the branch above. The observer only fires for a chain that settles, so
-        // without this the one case where the answer is immediate is the one case
-        // nobody is told about.
-        if (booking.Status == LeaveRequestStatus.Approved)
+        // A company with no chain configured has its leave approved on submission, in the
+        // branch above, and there is no observer to raise the notice because there is no
+        // chain. A chain that approved itself at submission — every step optional and
+        // nobody to do any of them — goes through the observer instead, so testing the
+        // status here rather than which branch set it would send that one twice.
+        if (approvedWithoutAChain)
         {
             await notices.OnDecidedAsync(booking, cancellationToken);
         }

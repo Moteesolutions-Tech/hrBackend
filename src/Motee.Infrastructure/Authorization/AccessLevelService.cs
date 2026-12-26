@@ -119,6 +119,16 @@ internal sealed class AccessLevelService(
             return AccessLevelResult.Failed(AccessLevelOutcome.NotFound);
         }
 
+        // Only on the way out of Active. Activating a level breaks nothing, and a level
+        // already inactive being set inactive again should not be refused on the strength
+        // of a chain that is already broken.
+        if (status != AccessLevelStatus.Active
+            && level.Status == AccessLevelStatus.Active
+            && await UsedByAsync(id, cancellationToken) is string usedBy)
+        {
+            return AccessLevelResult.Failed(AccessLevelOutcome.UsedByChain, usedBy);
+        }
+
         level.Status = status;
         level.UpdatedAt = timeProvider.GetUtcNow();
         level.UpdatedByUserId = CurrentUser();
@@ -151,11 +161,76 @@ internal sealed class AccessLevelService(
             return AccessLevelResult.Failed(AccessLevelOutcome.InUse);
         }
 
+        // Nobody holding it is not the same as nothing pointing at it. There is no
+        // foreign key from an approval step or a workflow task to the level it names —
+        // deliberately, because a step's snapshot has to survive the level being renamed
+        // — so nothing but this stops the row going and leaving those steps pointing at
+        // an id that resolves to nobody.
+        if (await UsedByAsync(id, cancellationToken) is string usedBy)
+        {
+            return AccessLevelResult.Failed(AccessLevelOutcome.UsedByChain, usedBy);
+        }
+
         dbContext.AccessLevels.Remove(level);
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return new AccessLevelResult { Outcome = AccessLevelOutcome.Succeeded };
     }
+
+    // What still points at this level, named, or null when nothing does.
+    //
+    // Live configuration only: an archived workflow and a switched-off chain are not
+    // going to route anything anywhere, and refusing on their account would leave a
+    // company unable to tidy up a level whose only references are in things they have
+    // already retired. A draft workflow is left out for the same reason — it has not been
+    // turned on, and the validation it has to pass to go live is where that belongs.
+    //
+    // Both kinds in one message, because to whoever is reading it they are the same
+    // problem: something is configured to ask this level, and it will stop working.
+    private async Task<string?> UsedByAsync(Guid id, CancellationToken cancellationToken)
+    {
+        List<string> chains = await dbContext.ApprovalTemplates
+            .AsNoTracking()
+            .Where(template => template.IsActive
+                && dbContext.ApprovalTemplateSteps.Any(step =>
+                    step.TemplateId == template.Id && step.RoleId == id))
+            .OrderBy(template => template.Name)
+            .Select(template => template.Name)
+            .ToListAsync(cancellationToken);
+
+        List<string> workflows = await dbContext.Workflows
+            .AsNoTracking()
+            .Where(workflow => workflow.Status == Domain.Workflows.WorkflowStatus.Active
+                && dbContext.WorkflowTasks.Any(task =>
+                    task.WorkflowId == workflow.Id
+                    && (task.AssigneeAccessLevelId == id || task.ReviewerAccessLevelId == id)))
+            .OrderBy(workflow => workflow.Title)
+            .Select(workflow => workflow.Title)
+            .ToListAsync(cancellationToken);
+
+        if (chains.Count == 0 && workflows.Count == 0)
+        {
+            return null;
+        }
+
+        string name = await dbContext.AccessLevels
+            .AsNoTracking()
+            .Where(level => level.Id == id)
+            .Select(level => level.Name)
+            .FirstOrDefaultAsync(cancellationToken) ?? "That access level";
+
+        return $"{name} is used by {Listed([.. chains, .. workflows])}. "
+            + "Point those at somebody else first.";
+    }
+
+    // "A", "A and B", "A, B and C" — the way somebody would say it out loud, because the
+    // message is read by whoever has to go and edit them.
+    private static string Listed(IReadOnlyList<string> names) => names.Count switch
+    {
+        1 => names[0],
+        2 => $"{names[0]} and {names[1]}",
+        _ => $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}",
+    };
 
     public async Task<AccessLevelResult> AssignAsync(
         Guid userId,

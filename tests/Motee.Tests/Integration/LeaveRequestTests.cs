@@ -34,6 +34,8 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
     private Guid _tenantId;
     private Guid _employeeId;
+    private Guid _managerId;
+    private readonly Guid _managerUserId = Guid.NewGuid();
     private Guid _annualTypeId;
     private Guid _sickTypeId;
 
@@ -79,6 +81,51 @@ public class LeaveRequestTests(PostgresFixture fixture)
             seed.PublicHolidays.RemoveRange(seed.PublicHolidays);
 
             _employeeId = Guid.NewGuid();
+            _managerId = Guid.NewGuid();
+
+            // Somebody for the seeded chain's line-manager step to land on.
+            //
+            // Needed since an optional step with nobody to do it is skipped rather than
+            // handed to the owner: without a manager, and with nobody holding HR Manager,
+            // both seeded steps skip and the booking is approved the moment it is made.
+            // That is the right answer for a company in that state and the wrong fixture
+            // for a test about a request somebody still has to decide — every amendment
+            // test here needs one that is Pending.
+            //
+            // SomebodyWhoReportsToNobodyStillGetsTheirLeaveToAnApprover clears this,
+            // because that case is the whole point of it.
+            seed.Employees.Add(new Employee
+            {
+                Id = _managerId,
+                TenantId = _tenantId,
+                FirstName = "Dupe",
+                LastName = "Ilesanmi",
+                Email = "dupe@acme.com",
+                Status = EmployeeStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+            {
+                Id = _managerUserId,
+                FirstName = "Dupe",
+                LastName = "Ilesanmi",
+                Email = "dupe@acme.com",
+                NormalizedEmail = "DUPE@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = _managerUserId,
+                TenantId = _tenantId,
+                EmployeeId = _managerId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
 
             seed.Employees.Add(new Employee
             {
@@ -89,6 +136,7 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 Email = "ben@acme.com",
                 Status = EmployeeStatus.Active,
                 StartDate = new DateOnly(2020, 1, 1),
+                ManagerId = _managerId,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
             });
@@ -199,15 +247,28 @@ public class LeaveRequestTests(PostgresFixture fixture)
     // The day-one case, and the one that decided the seeded chain's shape.
     //
     // This employee reports to nobody and nobody holds HR Manager — which is every
-    // employee of every company on its first afternoon. A required line-manager step
-    // would accept this booking and then block it for ever against a person who does not
-    // exist, so both seeded steps are optional: the manager step skips, and the HR step
-    // falls to the owner, who is the only person there to ask.
+    // employee of every company on its first afternoon. Both seeded steps are optional, so
+    // both are skipped and the booking is granted on submission. The owner used to catch
+    // the HR step instead, which made them the approver of every holiday in the company
+    // until somebody was appointed; "optional" is supposed to mean the step can be
+    // skipped, and handing it to somebody is not skipping it.
+    //
+    // Nothing irreversible happens when leave is granted, which is why this is the right
+    // trade for leave and not for the money chains — their Finance steps are required, so
+    // they still reach the owner.
     [SkippableFact]
-    public async Task SomebodyWhoReportsToNobodyStillGetsTheirLeaveToAnApprover()
+    public async Task SomebodyWhoReportsToNobodyHasTheirLeaveGrantedOnSubmission()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee subject = await seed.Employees.FirstAsync(item => item.Id == _employeeId);
+            subject.ManagerId = null;
+
+            await seed.SaveChangesAsync();
+        }
 
         DateOnly monday = NextMonday(SoonEnough());
 
@@ -215,10 +276,17 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
         Assert.True(booked.Succeeded, $"{booked.Outcome}: {booked.Reason}");
 
-        // Not stuck. Somebody can clear it today, which is the difference between a
-        // pending request and an abandoned one.
+        // Not stuck, and not waiting on anybody: there is nobody to wait for.
         Assert.False(booked.Request!.Approval!.IsBlocked);
-        Assert.NotNull(booked.Request.Approval.CurrentStep);
+        Assert.Null(booked.Request.Approval.CurrentStep);
+        Assert.Equal(ApprovalStatus.Approved, booked.Request.Approval.Status);
+
+        // And the booking itself says so. The approval settling at submission used to
+        // tell nobody — only DecideAsync notified the module that owns the subject — so
+        // the chain read Approved while the leave it was about stayed Pending for ever,
+        // with its days reserved against a balance nobody was ever going to release.
+        Assert.Equal(LeaveRequestStatus.Approved, booked.Request.Status);
+        Assert.NotNull(booked.Request.DecidedAt);
     }
 
     // The frontend charges people for bank holidays. This is the case that proves the
@@ -816,6 +884,15 @@ public class LeaveRequestTests(PostgresFixture fixture)
             await seed.SaveChangesAsync();
         }
 
+        // A second step goes to somebody else, not to the manager again.
+        //
+        // It used to be two line-manager steps, which both resolved to the same person —
+        // and a step whose only possible approver has already approved an earlier one now
+        // completes itself rather than asking them twice. So a chain built that way is
+        // finished by a single decision, and a test that needs one approval given and the
+        // request still waiting has to ask two different people.
+        Guid? reviewerLevelId = steps > 1 ? await ReviewerAsync() : null;
+
         ApprovalTemplateResult created = await Resolve<IApprovalTemplateService>(provider)
             .CreateAsync(new ApprovalTemplateRequest
             {
@@ -824,19 +901,98 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 IsDefault = true,
                 Steps =
                 [
-                    .. Enumerable.Range(1, steps).Select(step =>
-                        new ApprovalTemplateStepRequest
-                        {
-                            Label = $"Manager review {step}",
-                            Approver = ApproverResolver.LineManager,
-                            Required = true,
-                        }),
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "Manager review",
+                        Approver = ApproverResolver.LineManager,
+                        Required = true,
+                    },
+                    .. reviewerLevelId is Guid level
+                        ?
+                        [
+                            new ApprovalTemplateStepRequest
+                            {
+                                Label = "HR review",
+                                Approver = ApproverResolver.Role,
+                                RoleId = level,
+                                Required = true,
+                            },
+                        ]
+                        : Array.Empty<ApprovalTemplateStepRequest>(),
                 ],
             });
 
         Assert.True(created.Succeeded, created.Outcome.ToString());
 
         return managerUserId;
+    }
+
+    // Somebody other than the line manager who can answer a second step: one access
+    // level, held by one person who is nobody's manager here.
+    private async Task<Guid> ReviewerAsync()
+    {
+        Guid levelId = Guid.NewGuid();
+        Guid reviewerEmployeeId = Guid.NewGuid();
+        Guid reviewerUserId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.AccessLevels.Add(new AccessLevel
+        {
+            Id = levelId,
+            TenantId = _tenantId,
+            Name = "HR Review",
+            Status = AccessLevelStatus.Active,
+            Kind = AccessLevelKind.Custom,
+            Scope = DataScope.Everything,
+            Permissions = [],
+        });
+
+        seed.Employees.Add(new Employee
+        {
+            Id = reviewerEmployeeId,
+            TenantId = _tenantId,
+            FirstName = "Femi",
+            LastName = "Adeleke",
+            Email = "femi@acme.com",
+            Status = EmployeeStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+        {
+            Id = reviewerUserId,
+            FirstName = "Femi",
+            LastName = "Adeleke",
+            Email = "femi@acme.com",
+            NormalizedEmail = "FEMI@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = reviewerUserId,
+            TenantId = _tenantId,
+            EmployeeId = reviewerEmployeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.UserAccessLevels.Add(new UserAccessLevel
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = reviewerUserId,
+            AccessLevelId = levelId,
+            AssignedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return levelId;
     }
 
     [SkippableFact]

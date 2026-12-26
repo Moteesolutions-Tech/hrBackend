@@ -30,18 +30,21 @@ public class ApprovalTemplatesController(IApprovalTemplateService templates) : A
     // rather than hard-coded in the client: the resolver list grows a phase at a time,
     // and an option offered before its resolver exists is one the backend cannot honour.
     [HttpGet("catalogue")]
-    [ProducesResponseType<IReadOnlyList<ApprovalRoleDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ApprovalCatalogueDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Catalogue(CancellationToken cancellationToken) =>
-        Ok<object>(new
+        Ok(new ApprovalCatalogueDto
         {
-            documentTypes = ApprovalDocumentTypes.BuiltIn,
-            approvers = Enum.GetNames<ApproverResolver>(),
+            DocumentTypes = ApprovalDocumentTypes.BuiltIn,
+
+            // The values rather than their names, so the serialiser spells them the way
+            // it spells every other enum and the way a saved chain has to send them back.
+            Approvers = Enum.GetValues<ApproverResolver>(),
 
             // The access levels a Role step can name. Served alongside the resolvers
             // because picking "Role" is only half a choice — the client would otherwise
             // have to fetch the access levels screen's data to complete it.
-            roles = await templates.RolesAsync(cancellationToken),
+            Roles = await templates.RolesAsync(cancellationToken),
         });
 
     [HttpGet("{id:guid}")]

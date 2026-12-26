@@ -1,6 +1,9 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Approvals;
 using Motee.Application.Auth;
 using Motee.Application.Authorization;
+using Motee.Domain.Approvals;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Tenants;
@@ -14,12 +17,18 @@ public class AccessLevelServiceTests(PostgresFixture fixture)
 {
     private const string Employees = "organization.employees";
 
+    // Kept, so a test that has to reach past the service — switching a chain off, which
+    // nothing exposes — can open a context scoped to the same company.
+    private Guid _tenantId;
+
     private async Task<(Guid UserId, ServiceProvider Provider)> ArrangeAsync()
     {
         await fixture.ResetAsync();
 
         Guid tenantId = Guid.NewGuid();
         Guid userId = Guid.NewGuid();
+
+        _tenantId = tenantId;
 
         await using (MoteeDbContext seed = fixture.CreateContext())
         {
@@ -245,6 +254,115 @@ public class AccessLevelServiceTests(PostgresFixture fixture)
         await Levels(owned).WithdrawAsync(userId, levelId);
 
         Assert.True((await Levels(owned).DeleteAsync(levelId)).Succeeded);
+    }
+
+    // Nobody holding a level is not the same as nothing pointing at it. An approval step
+    // names the level by id with no foreign key behind it — deliberately, so a step's
+    // snapshot survives a rename — so deleting one left every chain that asked for it
+    // resolving to nobody. A required step then stalls each request that reaches it and
+    // an optional one is skipped unreviewed, and neither says why.
+    [SkippableFact]
+    public async Task ALevelAnApprovalChainUsesCannotBeDeleted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid levelId = (await Levels(owned).CreateAsync(Request())).AccessLevel!.Id;
+        await Levels(owned).ChangeStatusAsync(levelId, AccessLevelStatus.Active);
+
+        await ChainAsync(owned, levelId, "Standard leave request");
+
+        AccessLevelResult refused = await Levels(owned).DeleteAsync(levelId);
+
+        Assert.Equal(AccessLevelOutcome.UsedByChain, refused.Outcome);
+
+        // Named, because "a chain uses it" without saying which leaves somebody opening
+        // each one to find out.
+        Assert.Contains("Payroll Clerk", refused.Reason);
+        Assert.Contains("Standard leave request", refused.Reason);
+    }
+
+    // The same protection on deactivating, which had none at all. It is the worse of the
+    // two: a deactivated level still exists, so the chain looks intact on screen while
+    // every step asking for it resolves to nobody.
+    [SkippableFact]
+    public async Task ALevelAnApprovalChainUsesCannotBeDeactivated()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid levelId = (await Levels(owned).CreateAsync(Request())).AccessLevel!.Id;
+        await Levels(owned).ChangeStatusAsync(levelId, AccessLevelStatus.Active);
+
+        await ChainAsync(owned, levelId, "Standard loan request");
+
+        Assert.Equal(
+            AccessLevelOutcome.UsedByChain,
+            (await Levels(owned).ChangeStatusAsync(levelId, AccessLevelStatus.Inactive)).Outcome);
+
+        // Still live, rather than refused and deactivated anyway.
+        Assert.Equal(
+            AccessLevelStatus.Active,
+            (await Levels(owned).GetAsync(levelId))!.Status);
+    }
+
+    // Only while something live points at it. A company that has switched a chain off
+    // should be able to tidy up the levels it used to ask for, or the refusal becomes a
+    // level nothing can ever remove.
+    [SkippableFact]
+    public async Task ALevelOnlyASwitchedOffChainUsesCanGo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid levelId = (await Levels(owned).CreateAsync(Request())).AccessLevel!.Id;
+        await Levels(owned).ChangeStatusAsync(levelId, AccessLevelStatus.Active);
+
+        Guid templateId = await ChainAsync(owned, levelId, "Standard leave request");
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Motee.Domain.Approvals.ApprovalTemplate template = await seed.ApprovalTemplates
+                .FirstAsync(item => item.Id == templateId);
+
+            template.IsActive = false;
+
+            await seed.SaveChangesAsync();
+        }
+
+        Assert.True((await Levels(owned).DeleteAsync(levelId)).Succeeded);
+    }
+
+    private static async Task<Guid> ChainAsync(
+        ServiceProvider provider,
+        Guid levelId,
+        string name)
+    {
+        ApprovalTemplateResult created = await provider.CreateScope().ServiceProvider
+            .GetRequiredService<IApprovalTemplateService>()
+            .CreateAsync(new ApprovalTemplateRequest
+            {
+                DocumentType = ApprovalDocumentTypes.LeaveRequest,
+                Name = name,
+                IsDefault = true,
+                Steps =
+                [
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "HR review",
+                        Approver = ApproverResolver.Role,
+                        RoleId = levelId,
+                        Required = true,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        return created.Template!.Id;
     }
 
     // Duplicating is what makes seven shipped levels enough: a niche role is a

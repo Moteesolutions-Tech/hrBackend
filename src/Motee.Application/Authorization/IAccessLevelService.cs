@@ -52,6 +52,12 @@ public enum AccessLevelOutcome
     // People hold it. Deactivate instead.
     InUse,
 
+    // An approval chain or a workflow task points at it. Refused rather than allowed to
+    // break those quietly: a step whose level has gone resolves to nobody, so a required
+    // step stalls every request that reaches it and an optional one is skipped without
+    // anybody deciding it. Neither shows up until somebody wonders why.
+    UsedByChain,
+
     UserNotFound,
     AlreadyHeld,
     NotHeld,
@@ -79,9 +85,17 @@ public sealed record AccessLevelResult
 
     public AccessLevelDto? AccessLevel { get; init; }
 
+    // Set where the outcome alone cannot say enough to act on — "HR Admin is used by
+    // Standard leave request and Standard loan request" names the chains to edit, and a
+    // refusal that did not would leave somebody opening each one to find out.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == AccessLevelOutcome.Succeeded;
 
     public static AccessLevelResult Failed(AccessLevelOutcome outcome) => new() { Outcome = outcome };
+
+    public static AccessLevelResult Failed(AccessLevelOutcome outcome, string reason) =>
+        new() { Outcome = outcome, Reason = reason };
 
     public static AccessLevelResult Ok(AccessLevelDto level) =>
         new() { Outcome = AccessLevelOutcome.Succeeded, AccessLevel = level };

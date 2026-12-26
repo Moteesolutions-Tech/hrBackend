@@ -136,8 +136,23 @@ internal sealed class ApprovalService(
         // Reading back the instance this call just created. Everything here is internal
         // machinery: whoever reached this line was already allowed to start it, and
         // narrowing again would turn a successful submission into an empty one.
-        return ApprovalResult.Ok(
-            (await GetAsync(instance.Id, Viewer.Everything, cancellationToken))!);
+        ApprovalDto started = (await GetAsync(instance.Id, Viewer.Everything, cancellationToken))!;
+
+        // A chain that finished the moment it started still has to tell the module that
+        // asked. Settling at submission happens when every step was skippable and nobody
+        // could be found for any of them — which was rare until optional steps began
+        // being skipped rather than handed to the owner, and is now the ordinary outcome
+        // for a small company's leave request.
+        //
+        // Without this the only path that notified was DecideAsync, so the one case where
+        // the answer is immediate was the one case nobody was told about: the approval
+        // read Approved and the leave booking it was about stayed Pending for ever.
+        if (started.Status != ApprovalStatus.InProgress)
+        {
+            await NotifyAsync(started, cancellationToken);
+        }
+
+        return ApprovalResult.Ok(started);
     }
 
     public async Task<ApprovalDto?> GetAsync(
@@ -194,7 +209,10 @@ internal sealed class ApprovalService(
 
             foreach (ApprovalStepInstance step in steps)
             {
-                if (await CanActAsync(step, actor, cancellationToken))
+                // No subject passed, deliberately. This decides who may *read* the
+                // approval, and somebody who holds the level should be able to read a
+                // request about themselves even though they may not decide it.
+                if (await CanActAsync(step, actor, null, cancellationToken))
                 {
                     return true;
                 }
@@ -313,7 +331,12 @@ internal sealed class ApprovalService(
                     && membership.Status == Domain.Tenants.MembershipStatus.Active,
                 cancellationToken);
 
-        IQueryable<Guid> heldLevels = Common.AccessLevelHolders.HeldLevelIds(dbContext);
+        // The assignments that count, for the owner clause below. The rows rather than a
+        // list of levels, because "held by nobody" is not the question any more: a level
+        // whose only holder is the person the request is about has nobody who can answer
+        // for *this* request, and the owner has to see that one too.
+        IQueryable<Domain.Authorization.UserAccessLevel> eligible =
+            Common.AccessLevelHolders.Eligible(dbContext);
 
         // Waiting on this person right now: a pending step naming them, or naming a role
         // they hold, on a run that is still live.
@@ -331,12 +354,45 @@ internal sealed class ApprovalService(
                     && (step.ResolvedUserId == userId
                         || (step.ResolvedRoleId != null
                             && (myRoles.Contains(step.ResolvedRoleId.Value)
-                                || (amOwner
-                                    && !heldLevels.Contains(step.ResolvedRoleId.Value)))))
+
+                                // The owner stands in when nobody *else* can answer the
+                                // level: the inner clause reads "this holder is not the
+                                // person the request is about", so a level held only by
+                                // the subject counts as empty here, exactly as
+                                // ApproverResolution.StandsInForAsync treats it. The two
+                                // have to agree or the owner is allowed to decide
+                                // something that never appears in their queue.
+                                || (amOwner && !eligible.Any(holder =>
+                                    holder.AccessLevelId == step.ResolvedRoleId.Value
+                                    && !dbContext.TenantMemberships.Any(membership =>
+                                        membership.EmployeeId == instance.SubjectEmployeeId
+                                        && membership.UserId == holder.UserId))))))
                     && step.Sequence == dbContext.ApprovalStepInstances
                         .Where(pending => pending.InstanceId == instance.Id
                             && pending.Status == ApprovalStepStatus.Pending)
                         .Min(pending => pending.Sequence)));
+
+        // Their own requests are not theirs to act on, so they do not belong in the queue
+        // that says what is. Refusing the decision alone would leave the item sitting
+        // there looking actionable, with no way to clear it but asking a colleague to.
+        //
+        // The owner is exempt, which today costs nothing — they are forbidden an employee
+        // record, so no request names them as its subject and there is nothing of theirs
+        // to exclude. It is here to say which way this should go if that ever changes:
+        // their own request can be genuinely theirs to decide, because where nobody else
+        // holds the level the chain routes it back to them on purpose. DecideAsync is the
+        // authority on whether any particular one qualifies.
+        //
+        // Their own intake requests are a different thing and are not caught here at all:
+        // those carry no subject employee, and the clause below leaves them in.
+        //
+        // That null clause is load-bearing. A request with no subject employee has nobody
+        // to be about, and `<>` alone would drop every one of them.
+        if (!amOwner && await currentEmployee.IdAsync(cancellationToken) is Guid mine)
+        {
+            waiting = waiting.Where(instance => instance.SubjectEmployeeId == null
+                || instance.SubjectEmployeeId != mine);
+        }
 
         int total = await waiting.CountAsync(cancellationToken);
 
@@ -491,6 +547,45 @@ internal sealed class ApprovalService(
             return ApprovalResult.Failed(ApprovalOutcome.NotAllowed);
         }
 
+        if (CurrentUser() is not Guid actor)
+        {
+            return ApprovalResult.Failed(ApprovalOutcome.NotTheApprover);
+        }
+
+        // Nobody decides a request about themselves, whichever kind of step it is and
+        // however they were reached.
+        //
+        // The resolvers already refuse to *route* a step to its own subject — a manager
+        // recorded as their own manager, a department head's own onboarding — but a role
+        // step is a queue rather than a person, and it was only narrowed when the subject
+        // was the level's one holder. With two holders the subject's own request went
+        // into a queue they were in, and they could clear it.
+        //
+        // Asked here rather than only at resolution because resolution answers "who may
+        // act on this step" and this is "may this person act on this request". One is
+        // about the chain and the other is about the decision, and the queue asks the
+        // same question for the same reason.
+        // An instance with no subject employee is the owner's own intake request — the
+        // database forbids them an employee record, so there is no id to compare and
+        // who submitted it is the only thing that says whose request it is.
+        bool ownRequest = instance.SubjectEmployeeId is Guid subject
+            ? await currentEmployee.IdAsync(cancellationToken) == subject
+            : instance.SubmittedByUserId == actor;
+
+        // With the one exception: an owner who is the last resort. A one-person company
+        // has no second pair of eyes anywhere, and refusing them their own request leaves
+        // them unable to approve anything at all.
+        bool lastResort = ownRequest
+            && await resolution.IsLastResortAsync(actor, step.ResolvedRoleId, cancellationToken);
+
+        // Asked before the approver check below rather than after it. Both refuse the
+        // subject of a request — the holder set excludes them too — but only this one can
+        // say why, and "waiting on somebody else" sends them off to find out who.
+        if (ownRequest && !lastResort)
+        {
+            return ApprovalResult.Failed(ApprovalOutcome.OwnRequest);
+        }
+
         // Only the person it is waiting on, or — for a role step — anyone holding that
         // access level right now. Without this, anyone with the module permission could
         // approve anyone's step and the chain's order would describe nothing.
@@ -498,8 +593,7 @@ internal sealed class ApprovalService(
         // Role membership is checked here rather than trusted from submission time, which
         // is what lets somebody who joined the team this morning clear this morning's
         // queue, and stops somebody who has left from clearing anything.
-        if (CurrentUser() is not Guid actor
-            || !await CanActAsync(step, actor, cancellationToken))
+        if (!await CanActAsync(step, actor, instance.SubjectEmployeeId, cancellationToken))
         {
             return ApprovalResult.Failed(ApprovalOutcome.NotTheApprover);
         }
@@ -543,6 +637,17 @@ internal sealed class ApprovalService(
 
         Record(instance, EventFor(decision), step.Sequence, Trimmed(note), now);
 
+        if (lastResort)
+        {
+            Record(
+                instance,
+                ApprovalEventTypes.DecidedOwn,
+                step.Sequence,
+                "Decided by the account owner on their own request, because nobody else "
+                + "could act on this step.",
+                now);
+        }
+
         bool isLast = !await dbContext.ApprovalStepInstances
             .AnyAsync(
                 other => other.InstanceId == instance.Id
@@ -562,6 +667,11 @@ internal sealed class ApprovalService(
             // deciding should be found now, rather than the chain reaching that step and
             // stopping dead against a gap that has already been filled.
             await ReresolvePendingAsync(instance, cancellationToken);
+
+            // Then clear anything that is now only waiting on somebody who has already
+            // decided it once. Re-resolution first, so a step that just acquired a
+            // second possible approver is not carried past them.
+            await AlreadyDecidedAsync(instance, now, cancellationToken);
         }
 
         instance.UpdatedAt = now;
@@ -574,6 +684,116 @@ internal sealed class ApprovalService(
         await NotifyAsync(decided, cancellationToken);
 
         return ApprovalResult.Ok(decided);
+    }
+
+    // Carries the chain past a step whose only possible approver has already approved an
+    // earlier one in this round.
+    //
+    // A small company is one person wearing several hats: the line manager is often the
+    // only HR Admin, and a "line manager, then HR review" chain asked them the same
+    // question twice because each step resolved on its own and nothing read the decisions
+    // behind it. The second click told nobody anything.
+    //
+    // Deliberately narrow:
+    //
+    //   - Only when *one* person can act. A role step with two holders is a genuine queue
+    //     and the second holder is a real second pair of eyes, so it waits.
+    //   - Never past a step that asks for a signature. The point of one is a record that
+    //     somebody put their name to this step, and inheriting it from another step is
+    //     exactly the record it is not.
+    //   - It stops at the first step it cannot carry, rather than skipping ahead to later
+    //     ones — the order of a chain means something.
+    //
+    // Recorded on the step and in the history, because a step that completed with nobody
+    // clicking anything has to say why it did.
+    private async Task AlreadyDecidedAsync(
+        ApprovalInstance instance,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        List<ApprovalStepInstance> steps = await dbContext.ApprovalStepInstances
+            .Where(step => step.InstanceId == instance.Id)
+            .OrderBy(step => step.Sequence)
+            .ToListAsync(cancellationToken);
+
+        // Who has already approved, and on which step. Only this round: a resubmission
+        // resets its steps to Pending and clears who decided them, so anything still
+        // carrying a decision was decided since.
+        Dictionary<Guid, int> approvedBy = [];
+
+        foreach (ApprovalStepInstance done in steps
+            .Where(step => step.Status == ApprovalStepStatus.Approved
+                && step.DecidedByUserId is not null))
+        {
+            approvedBy.TryAdd(done.DecidedByUserId!.Value, done.Sequence);
+        }
+
+        if (approvedBy.Count == 0)
+        {
+            return;
+        }
+
+        foreach (ApprovalStepInstance pending in steps
+            .Where(step => step.Status == ApprovalStepStatus.Pending))
+        {
+            if (pending.RequiresSignature)
+            {
+                return;
+            }
+
+            if (await OnlyApproverAsync(pending, instance.SubjectEmployeeId, cancellationToken)
+                is not Guid only
+                || !approvedBy.TryGetValue(only, out int earlier))
+            {
+                return;
+            }
+
+            pending.Status = ApprovalStepStatus.Approved;
+            pending.DecidedByUserId = only;
+            pending.DecidedAt = now;
+            pending.Note = $"Already approved at step {earlier + 1}.";
+
+            Record(
+                instance,
+                ApprovalEventTypes.AlreadyDecided,
+                pending.Sequence,
+                $"Completed automatically: the only person who could act on this step "
+                + $"approved step {earlier + 1} of the same request.",
+                now);
+        }
+
+        // Nothing left to ask, so the run is over. Worked out from the list above rather
+        // than by asking the database, which has not been saved yet and would still call
+        // these steps pending.
+        if (steps.TrueForAll(step => step.Status != ApprovalStepStatus.Pending))
+        {
+            instance.Status = ApprovalStatus.Approved;
+            instance.DecidedAt = now;
+        }
+    }
+
+    // The one account that can act on this step, or null when it is nobody or more than
+    // one. More than one is the ordinary case for a role step and is why this is not
+    // simply "whoever it resolved to".
+    private async Task<Guid?> OnlyApproverAsync(
+        ApprovalStepInstance step,
+        Guid? subjectEmployeeId,
+        CancellationToken cancellationToken)
+    {
+        if (step.ResolvedUserId is Guid named)
+        {
+            return named;
+        }
+
+        if (step.ResolvedRoleId is not Guid roleId)
+        {
+            return null;
+        }
+
+        IReadOnlyList<Guid> holders = await resolution.HoldersAsync(
+            roleId, subjectEmployeeId, cancellationToken);
+
+        return holders.Count == 1 ? holders[0] : null;
     }
 
     // Tells whichever module owns this subject that its chain has moved. After the save,
@@ -790,7 +1010,10 @@ internal sealed class ApprovalService(
 
             foreach (ApprovalStepInstance step in steps)
             {
-                if (await CanActAsync(step, actor, cancellationToken))
+                // As above: being party to the conversation is not the same as being
+                // allowed to decide it, and somebody should be able to comment on a
+                // request about themselves.
+                if (await CanActAsync(step, actor, null, cancellationToken))
                 {
                     party = true;
 
@@ -858,7 +1081,11 @@ internal sealed class ApprovalService(
             // from the step's own snapshot, so a template edited in the meantime cannot
             // redirect this round to a different queue.
             ResolvedApprover resolved = await resolution.ResolveAsync(
-                step.Approver, instance.SubjectEmployeeId, step.RoleId, cancellationToken);
+                step.Approver,
+                instance.SubjectEmployeeId,
+                step.RoleId,
+                step.Required,
+                cancellationToken);
 
             Apply(step, resolved);
         }
@@ -1119,7 +1346,11 @@ internal sealed class ApprovalService(
         foreach (ApprovalStepInstance step in stuck)
         {
             ResolvedApprover resolved = await resolution.ResolveAsync(
-                step.Approver, instance.SubjectEmployeeId, step.RoleId, cancellationToken);
+                step.Approver,
+                instance.SubjectEmployeeId,
+                step.RoleId,
+                step.Required,
+                cancellationToken);
 
             if (!resolved.Found)
             {
@@ -1146,7 +1377,11 @@ internal sealed class ApprovalService(
         foreach (ApprovalTemplateStep template in steps)
         {
             ResolvedApprover resolved = await resolution.ResolveAsync(
-                template.Approver, instance.SubjectEmployeeId, template.RoleId, cancellationToken);
+                template.Approver,
+                instance.SubjectEmployeeId,
+                template.RoleId,
+                template.Required,
+                cancellationToken);
 
             ApprovalStepInstance step = new()
             {
@@ -1179,9 +1414,10 @@ internal sealed class ApprovalService(
     private async Task<bool> CanActAsync(
         ApprovalStepInstance step,
         Guid actor,
+        Guid? subjectEmployeeId,
         CancellationToken cancellationToken) =>
         step.ResolvedRoleId is Guid roleId
-            ? await resolution.HoldsRoleAsync(actor, roleId, cancellationToken)
+            ? await resolution.HoldsRoleAsync(actor, roleId, subjectEmployeeId, cancellationToken)
             : step.ResolvedUserId == actor;
 
     private static void Apply(ApprovalStepInstance step, ResolvedApprover resolved)

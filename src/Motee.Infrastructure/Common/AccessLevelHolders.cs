@@ -30,6 +30,12 @@ internal static class AccessLevelHolders
             .Select(assignment => assignment.AccessLevelId)
             .Distinct();
 
+    // The assignments themselves, for a caller that has to narrow them further inside a
+    // query of its own — the approvals queue asks "is anybody but the person this request
+    // is about holding this level", which needs the rows rather than a count.
+    public static IQueryable<UserAccessLevel> Eligible(MoteeDbContext dbContext) =>
+        Counting(dbContext);
+
     // An assignment that counts for anything: an active level, held by somebody who has
     // not left. Written once because both readers above have to agree — a level counted
     // as held by one and empty by the other would hand the same step to two different

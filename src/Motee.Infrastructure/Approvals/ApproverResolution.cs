@@ -15,6 +15,7 @@ internal sealed class ApproverResolution(
         ApproverResolver resolver,
         Guid? subjectEmployeeId,
         Guid? roleId = null,
+        bool required = true,
         CancellationToken cancellationToken = default)
     {
         // A role needs no subject to resolve against — "someone in Finance" means the
@@ -22,26 +23,38 @@ internal sealed class ApproverResolution(
         // positional rules reach for their anchor.
         if (resolver == ApproverResolver.Role)
         {
-            return await RoleAsync(roleId, subjectEmployeeId, cancellationToken);
+            return await RoleAsync(roleId, subjectEmployeeId, required, cancellationToken);
         }
 
         // The positional rules answer "relative to whom". With no subject there is no
         // anchor, and guessing one would put the approval in front of somebody arbitrary.
         if (subjectEmployeeId is not Guid employeeId)
         {
-            // Named in terms somebody can act on. This is what an owner hits on their
-            // first request: completing tenant setup creates no employee record for
-            // them, so "their line manager" has nothing to point at — and the old
-            // wording described the engine's problem rather than theirs.
-            return ResolvedApprover.Nobody(
+            // This is what an owner hits on their own request: completing tenant setup
+            // creates no employee record for them — the database forbids one — so "their
+            // line manager" has nothing to point at, and a required step was refused
+            // outright. The owner could not raise a headcount request for their own
+            // company.
+            //
+            // So a required step falls to the owner, which for this case means to
+            // whoever raised it. That is not a second pair of eyes and is not pretending
+            // to be: an account with no employee record has no position in the org chart
+            // for a chain to walk up, and refusing is not more honest than deciding —
+            // it just means nothing can be requested at all. The decision is recorded as
+            // their own (see ApprovalEventTypes.DecidedOwn).
+            return await StandInAsync(
                 "Whoever raised this has no employee record, so a step asking for "
-                + "their line manager or department head has nobody to point at.");
+                + "their line manager or department head has nobody to point at.",
+                required,
+                cancellationToken);
         }
 
         return resolver switch
         {
-            ApproverResolver.LineManager => await LineManagerAsync(employeeId, cancellationToken),
-            ApproverResolver.DepartmentHead => await DepartmentHeadAsync(employeeId, cancellationToken),
+            ApproverResolver.LineManager =>
+                await LineManagerAsync(employeeId, required, cancellationToken),
+            ApproverResolver.DepartmentHead =>
+                await DepartmentHeadAsync(employeeId, required, cancellationToken),
             _ => ResolvedApprover.Nobody($"Unsupported approver rule '{resolver}'."),
         };
     }
@@ -49,11 +62,62 @@ internal sealed class ApproverResolution(
     public async Task<bool> HoldsRoleAsync(
         Guid userId,
         Guid roleId,
-        CancellationToken cancellationToken = default) =>
-        await EligibleHolders(roleId).AnyAsync(holder => holder == userId, cancellationToken)
-            || await StandsInForAsync(userId, roleId, cancellationToken);
+        Guid? subjectEmployeeId = null,
+        CancellationToken cancellationToken = default)
+    {
+        Guid? subjectUserId = await UserOfAsync(subjectEmployeeId, cancellationToken);
 
-    // Whether this person is the owner catching a level nobody holds.
+        return await EligibleHolders(roleId, subjectUserId)
+                .AnyAsync(holder => holder == userId, cancellationToken)
+            || await StandsInForAsync(userId, roleId, subjectUserId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<Guid>> HoldersAsync(
+        Guid roleId,
+        Guid? subjectEmployeeId = null,
+        CancellationToken cancellationToken = default)
+    {
+        List<Guid> holders = await EligibleHolders(
+                roleId, await UserOfAsync(subjectEmployeeId, cancellationToken))
+            .ToListAsync(cancellationToken);
+
+        // The owner, where excluding the subject left nobody — the same substitution
+        // RoleAsync makes, so a caller counting how many people can act gets the number
+        // that will actually be able to.
+        return holders.Count > 0
+            ? holders
+            : await Owners().ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> IsLastResortAsync(
+        Guid userId,
+        Guid? roleId,
+        CancellationToken cancellationToken = default)
+    {
+        // Only ever the owner. Everybody else reaches a step because the chain pointed at
+        // them, and a chain pointing somebody at their own request is the thing this
+        // whole area exists to prevent.
+        if (!await Owners().AnyAsync(owner => owner == userId, cancellationToken))
+        {
+            return false;
+        }
+
+        // A positional step — their line manager, their department head. The only way one
+        // of those lands on the subject themselves is OwnerStandInAsync below, which runs
+        // when the position is vacant. So being the owner is the whole answer here.
+        if (roleId is not Guid role)
+        {
+            return true;
+        }
+
+        // A role step is a queue, so "nobody else" has to be checked rather than assumed.
+        // An owner who was also given HR Admin alongside two other people is not the last
+        // resort for an HR step — they are one of three, and the other two are exactly
+        // the second pair of eyes this is meant to find.
+        return !await EligibleHolders(role).AnyAsync(holder => holder != userId, cancellationToken);
+    }
+
+    // Whether this person is the owner catching a level nobody else can answer for.
     //
     // The owner holds no access level by design, so a chain routed to one the company has
     // not given out yet would otherwise be unactionable by every account that exists —
@@ -62,14 +126,17 @@ internal sealed class ApproverResolution(
     // the right thing to answer with, and it is read live, so it lapses the moment the
     // company appoints somebody.
     //
-    // Narrow on purpose: only when the level has nobody in it at all. A level whose sole
-    // holder cannot approve this particular request still resolves to nobody, because
-    // somebody does hold it and the gap is about this request rather than the company.
+    // The subject is excluded from the count, which it did not used to be. A level whose
+    // only holder is the person the request is about is, for this request, a level with
+    // nobody in it: they cannot be their own second pair of eyes, so the step had nobody
+    // and stalled. One HR person who also runs payroll could not get their own expense
+    // claim approved at all.
     private async Task<bool> StandsInForAsync(
         Guid userId,
         Guid roleId,
+        Guid? subjectUserId,
         CancellationToken cancellationToken) =>
-        !await EligibleHolders(roleId).AnyAsync(cancellationToken)
+        !await EligibleHolders(roleId, subjectUserId).AnyAsync(cancellationToken)
             && await Owners().AnyAsync(owner => owner == userId, cancellationToken);
 
     // The owner of *this* company.
@@ -88,6 +155,7 @@ internal sealed class ApproverResolution(
     private async Task<ResolvedApprover> RoleAsync(
         Guid? roleId,
         Guid? subjectEmployeeId,
+        bool required,
         CancellationToken cancellationToken)
     {
         if (roleId is not Guid role)
@@ -111,47 +179,78 @@ internal sealed class ApproverResolution(
         // Checked now as well as at decision time. A step handed to an empty queue is
         // one nobody will ever see, and saying so at submission is the difference
         // between a chain that stalls visibly and one that stalls silently.
-        List<Guid> holders = await EligibleHolders(role).ToListAsync(cancellationToken);
+        //
+        // The subject is excluded from the start rather than counted and then subtracted.
+        // Somebody approving their own request is not an approval, whether they were
+        // named by position or reached through a role, so for this request they are not
+        // a holder at all — and the two cases that used to be distinguished here, "nobody
+        // holds it" and "only they hold it", have the same answer.
+        Guid? subjectUserId = await UserOfAsync(subjectEmployeeId, cancellationToken);
 
-        if (holders.Count == 0)
+        if (!await EligibleHolders(role, subjectUserId).AnyAsync(cancellationToken))
         {
-            // Unless the company has an owner, who catches a level nobody holds rather
-            // than let the request be refused outright — see StandsInForAsync. It stays a
-            // role step: the owner is who may act on it, not what it asks for, so the
-            // screen goes on naming the level.
+            // Which kind of empty it is. "Nobody holds this" and "the only person who
+            // holds this is the one asking" both leave the step with nobody to ask, and
+            // they are fixed differently — one by appointing somebody, the other by
+            // appointing somebody *else*.
+            string reason = subjectUserId is not null
+                && await EligibleHolders(role).AnyAsync(cancellationToken)
+                    ? $"{level.Name} is held only by the person this request is about."
+                    : $"Nobody currently holds {level.Name}.";
+
+            // Skipped rather than handed anywhere, when the chain said it could be. That
+            // is what marking a step optional was for, and handing it to the owner
+            // instead is why a new company's owner was approving every holiday: the
+            // seeded HR step is optional precisely so a company with no HR team does not
+            // need one.
+            if (!required)
+            {
+                return ResolvedApprover.Nobody(reason);
+            }
+
+            // A required step cannot be skipped, so the owner catches it rather than let
+            // the request be refused outright — see StandsInForAsync. It stays a role
+            // step: the owner is who may act on it, not what it asks for, so the screen
+            // goes on naming the level.
             return await Owners().AnyAsync(cancellationToken)
                 ? ResolvedApprover.ToRole(role, level.Name)
-                : ResolvedApprover.Nobody($"Nobody currently holds {level.Name}.");
-        }
-
-        // Somebody approving their own request is not an approval, whether they were
-        // named by position or reached through a role. If excluding them empties the
-        // queue they were the only holder, and there is genuinely no second pair of eyes.
-        if (subjectEmployeeId is Guid subject)
-        {
-            Guid? theirUserId = await dbContext.TenantMemberships
-                .AsNoTracking()
-                .Where(membership => membership.EmployeeId == subject)
-                .Select(membership => (Guid?)membership.UserId)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (theirUserId is Guid self && holders.All(holder => holder == self))
-            {
-                return ResolvedApprover.Nobody(
-                    $"They are the only person holding {level.Name}.");
-            }
+                : ResolvedApprover.Nobody(reason);
         }
 
         return ResolvedApprover.ToRole(role, level.Name);
     }
 
-    // Everyone who can act on a role step right now. Shared with the workflow engine,
-    // which asks the same question of the same tables — see AccessLevelHolders.
-    private IQueryable<Guid> EligibleHolders(Guid roleId) =>
-        Common.AccessLevelHolders.UserIds(dbContext, roleId);
+    // Everyone who can act on a role step right now, leaving out whoever the request is
+    // about. Shared with the workflow engine, which asks the same question of the same
+    // tables — see AccessLevelHolders.
+    private IQueryable<Guid> EligibleHolders(Guid roleId, Guid? exceptUserId = null)
+    {
+        IQueryable<Guid> holders = Common.AccessLevelHolders.UserIds(dbContext, roleId);
+
+        return exceptUserId is Guid self
+            ? holders.Where(holder => holder != self)
+            : holders;
+    }
+
+    // The account behind an employee record, or null for neither.
+    //
+    // Not filtered by tenant: an employee id is unique across the platform, so the
+    // membership it finds is the right one. The owner has no employee record at all,
+    // which is why this is nullable rather than a lookup that always succeeds.
+    private async Task<Guid?> UserOfAsync(
+        Guid? employeeId,
+        CancellationToken cancellationToken) =>
+        employeeId is Guid id
+            ? await dbContext.TenantMemberships
+                .AsNoTracking()
+                .Where(membership => membership.EmployeeId == id)
+                .Select(membership => (Guid?)membership.UserId)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
 
     private async Task<ResolvedApprover> LineManagerAsync(
         Guid employeeId,
+        bool required,
         CancellationToken cancellationToken)
     {
         Guid? managerId = await dbContext.Employees
@@ -162,28 +261,34 @@ internal sealed class ApproverResolution(
 
         if (managerId is not Guid manager)
         {
-            // The owner stands in, exactly as they do for an access level nobody holds.
-            // A company's first joiner has no manager by definition, and before this
-            // their pack review could not start — which did not block them, because a
-            // record with no chain counted as approved, so the review silently did not
-            // happen. Waiting on a named person is the whole point of asking for one.
+            // The owner stands in, exactly as they do for an access level nobody holds,
+            // and only for a step the chain requires. A company's first joiner has no
+            // manager by definition, and before this their pack review could not start —
+            // which did not block them, because a record with no chain counted as
+            // approved, so the review silently did not happen. Waiting on a named person
+            // is the whole point of asking for one.
             //
             // Asked at resolution time, so the next chain goes to a real manager the
             // moment one is recorded. A step already sitting with the owner stays with
             // them: re-resolution deliberately leaves resolved steps alone rather than
             // moving work away from somebody looking at it.
-            //
-            // The "own manager" case below still resolves to nobody: an owner standing
-            // in for somebody is a second pair of eyes, and approving your own is not.
-            return await OwnerStandInAsync(employeeId, cancellationToken);
+            return await StandInAsync(
+                "No line manager is recorded for this employee.",
+                required,
+                cancellationToken);
         }
 
         // Approving your own request is not an approval. It happens whenever a manager's
         // own record goes through a chain that asks for their manager and the data has
-        // them reporting to themselves — rare, and silent when it is not caught.
+        // them reporting to themselves — rare, and silent when it is not caught. Treated
+        // as a vacancy for the same reason the department-head case below is: there is
+        // nobody in the position as far as this request is concerned.
         if (manager == employeeId)
         {
-            return ResolvedApprover.Nobody("This employee is recorded as their own manager.");
+            return await StandInAsync(
+                "This employee is recorded as their own manager.",
+                required,
+                cancellationToken);
         }
 
         return await DescribeAsync(manager, cancellationToken);
@@ -195,12 +300,31 @@ internal sealed class ApproverResolution(
     // which is enough, because a step is decided by whoever it resolved to and that
     // check reads the user, not the employee.
     //
-    // Refused when the owner is the subject's own account: it would be them approving
-    // their own pack, and the review exists precisely to be somebody else.
-    private async Task<ResolvedApprover> OwnerStandInAsync(
-        Guid employeeId,
+    // It no longer refuses when the owner is the subject's own account. That refusal was
+    // right in principle — nobody is their own second pair of eyes — and wrong in effect:
+    // the owner of a company with no line managers could not get their own headcount
+    // request past step one, so the request was refused at submission and there was no
+    // route at all. Where there is genuinely nobody else, somebody has to be able to
+    // decide, and the history records that it was their own (see IsLastResortAsync and
+    // the decided_own event).
+    //
+    // reason is why the position is empty, and every path that declines carries it back
+    // out: an optional step, which is skipped rather than handed anywhere, and a company
+    // with no owner to hand it to. It is a parameter because this is reached from four
+    // different vacancies and the step has to say which one it hit — a department-head
+    // step reading "no line manager is recorded" sends somebody to fix the wrong thing.
+    private async Task<ResolvedApprover> StandInAsync(
+        string reason,
+        bool required,
         CancellationToken cancellationToken)
     {
+        // Optional means skippable, and skipping is what the chain asked for. Handing it
+        // to the owner instead is why a new company's owner approved every holiday.
+        if (!required)
+        {
+            return ResolvedApprover.Nobody(reason);
+        }
+
         Guid? ownerUserId = await Owners().FirstOrDefaultAsync(cancellationToken) is Guid found
             && found != Guid.Empty
                 ? found
@@ -208,20 +332,7 @@ internal sealed class ApproverResolution(
 
         if (ownerUserId is not Guid owner)
         {
-            return ResolvedApprover.Nobody("No line manager is recorded for this employee.");
-        }
-
-        Guid? theirUserId = await dbContext.TenantMemberships
-            .AsNoTracking()
-            .Where(membership => membership.EmployeeId == employeeId
-                && membership.TenantId == currentTenant.TenantId)
-            .Select(membership => (Guid?)membership.UserId)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (theirUserId == owner)
-        {
-            return ResolvedApprover.Nobody(
-                "No line manager is recorded for this employee, and they own the account.");
+            return ResolvedApprover.Nobody(reason);
         }
 
         string name = await dbContext.Users
@@ -236,6 +347,7 @@ internal sealed class ApproverResolution(
 
     private async Task<ResolvedApprover> DepartmentHeadAsync(
         Guid employeeId,
+        bool required,
         CancellationToken cancellationToken)
     {
         Guid? departmentId = await dbContext.Employees
@@ -257,14 +369,22 @@ internal sealed class ApproverResolution(
 
         if (headId is not Guid head)
         {
-            return ResolvedApprover.Nobody("No head is recorded for this department.");
+            return await StandInAsync(
+                "No head is recorded for this department.",
+                required,
+                cancellationToken);
         }
 
         // Same problem as above, one level up: the head of a department approving their
-        // own onboarding is not a second pair of eyes.
+        // own onboarding is not a second pair of eyes. Treated as a vacancy rather than
+        // as a refusal, because from this request's point of view that is what it is —
+        // so a required step falls to the owner instead of stranding the chain.
         if (head == employeeId)
         {
-            return ResolvedApprover.Nobody("This employee is the head of their own department.");
+            return await StandInAsync(
+                "This employee is the head of their own department.",
+                required,
+                cancellationToken);
         }
 
         return await DescribeAsync(head, cancellationToken);

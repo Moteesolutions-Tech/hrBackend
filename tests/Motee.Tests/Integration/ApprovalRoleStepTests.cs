@@ -140,7 +140,10 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
         }
     }
 
-    private async Task<Guid> TemplateAsync(ServiceProvider provider, Guid? roleId = null)
+    private async Task<Guid> TemplateAsync(
+        ServiceProvider provider,
+        Guid? roleId = null,
+        bool required = true)
     {
         ApprovalTemplateResult created = await Templates(provider).CreateAsync(
             new ApprovalTemplateRequest
@@ -155,7 +158,7 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
                         Label = "HR review",
                         Approver = ApproverResolver.Role,
                         RoleId = roleId ?? _roleId,
-                        Required = true,
+                        Required = required,
                     },
                 ],
             });
@@ -376,6 +379,91 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
 
         Assert.Equal(ApprovalOutcome.Unstartable, started.Outcome);
     }
+
+    // The gap the sole-holder rule above left open. Excluding the requester only when
+    // they are the only holder meant that with two holders the step went to the level's
+    // queue — and the queue included them, so the subject of the request could clear it
+    // themselves. A second holder does not make self-approval a second pair of eyes.
+    [SkippableFact]
+    public async Task AHolderCannotApproveTheirOwnRequest()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await TemplateAsync(provider);
+
+        ApprovalResult started = await AboutAsync(
+            provider, await EmployeeOfAsync(_firstHolderUserId));
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+
+        Assert.Equal(
+            ApprovalOutcome.OwnRequest,
+            (await As(provider, _firstHolderUserId)
+                .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Approved)).Outcome);
+
+        // The other half, and the one that says the fix is narrow: the step is still a
+        // live queue for everybody else holding the level.
+        Assert.True((await As(provider, _secondHolderUserId)
+            .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Approved)).Succeeded);
+    }
+
+    // Refusing the decision is not enough on its own. A request sitting in somebody's
+    // queue reads as theirs to act on, and the only way to clear it would be to hand it
+    // to a colleague by hand — so it does not belong there in the first place.
+    [SkippableFact]
+    public async Task TheirOwnRequestIsNotInTheirQueue()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await TemplateAsync(provider);
+
+        await AboutAsync(provider, await EmployeeOfAsync(_firstHolderUserId));
+
+        Assert.Empty((await As(provider, _firstHolderUserId).MyQueueAsync(new PagedQuery())).Items);
+        Assert.Single((await As(provider, _secondHolderUserId).MyQueueAsync(new PagedQuery())).Items);
+    }
+
+    // Rejecting your own request is refused for the same reason approving it is. It
+    // looks harmless — nobody games a chain to turn themselves down — but the decision
+    // is recorded as the level having reviewed it, and it did not.
+    [SkippableFact]
+    public async Task AHolderCannotRejectTheirOwnRequestEither()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await TemplateAsync(provider);
+
+        ApprovalResult started = await AboutAsync(
+            provider, await EmployeeOfAsync(_firstHolderUserId));
+
+        Assert.Equal(
+            ApprovalOutcome.OwnRequest,
+            (await As(provider, _firstHolderUserId)
+                .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Rejected)).Outcome);
+    }
+
+    // The employee behind an account, which the Add helper above does not hand back.
+    private async Task<Guid> EmployeeOfAsync(Guid userId)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        return await seed.TenantMemberships
+            .Where(membership => membership.UserId == userId
+                && membership.TenantId == _tenantId)
+            .Select(membership => membership.EmployeeId!.Value)
+            .FirstAsync();
+    }
+
+    // A request about somebody other than the default subject. Raised by an outsider, so
+    // that who submitted it is never what the assertion turns on.
+    private Task<ApprovalResult> AboutAsync(ServiceProvider provider, Guid subjectEmployeeId) =>
+        As(provider, _outsiderUserId).StartAsync(new StartApprovalRequest
+        {
+            DocumentType = ApprovalDocumentTypes.LeaveRequest,
+            SubjectType = "LeaveRequest",
+            SubjectId = Guid.NewGuid(),
+            SubjectEmployeeId = subjectEmployeeId,
+        });
 
     // A level with nobody in it is a queue nobody will ever open. Saying so at submission
     // is the difference between a chain that stalls visibly and one that stalls silently.
@@ -878,5 +966,288 @@ public class ApprovalRoleStepTests(PostgresFixture fixture)
         Assert.Equal(_roleId, role.Id);
         Assert.Equal("HR Admin", role.Name);
         Assert.Equal(2, role.Holders);
+    }
+
+    // The count means "people who could act", not "rows in the assignment table". A
+    // leaver still holding the level counted towards it, so a picker could show two
+    // people behind a level the chain itself treats as empty — which is the opposite of
+    // what the number is for.
+    [SkippableFact]
+    public async Task TheHolderCountLeavesOutPeopleWhoHaveLeft()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Guid employeeId = await seed.TenantMemberships
+                .Where(membership => membership.UserId == _secondHolderUserId
+                    && membership.TenantId == _tenantId)
+                .Select(membership => membership.EmployeeId!.Value)
+                .FirstAsync();
+
+            Employee leaver = await seed.Employees.FirstAsync(item => item.Id == employeeId);
+            leaver.Status = EmployeeStatus.Inactive;
+
+            await seed.SaveChangesAsync();
+        }
+
+        Assert.Equal(1, Assert.Single(await Templates(provider).RolesAsync()).Holders);
+    }
+
+    // ── one person, two hats ────────────────────────────────────────────────
+
+    // The line manager who is also the only HR Admin. Each step resolved on its own and
+    // nothing read the decisions behind it, so the chain asked the same person the same
+    // question twice — and the second click could tell nobody anything they had not
+    // already said.
+    [SkippableFact]
+    public async Task AStepOnlyTheEarlierApproverCanActOnCompletesItself()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid managerUserId = await ManagerAndHrAsync();
+
+        await TwoStepTemplateAsync(provider);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+        Assert.Equal(2, started.Approval!.Steps.Count);
+
+        ApprovalResult decided = await As(provider, managerUserId)
+            .DecideAsync(started.Approval.Id, ApprovalStepStatus.Approved);
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+
+        // One click finished both steps and the request.
+        Assert.Equal(ApprovalStatus.Approved, decided.Approval!.Status);
+        Assert.All(
+            decided.Approval.Steps,
+            step => Assert.Equal(ApprovalStepStatus.Approved, step.Status));
+    }
+
+    // The limit of it. A second holder means the HR step is a real queue with somebody
+    // else in it, so it waits rather than being carried past them.
+    [SkippableFact]
+    public async Task ASecondHolderKeepsTheStepWaiting()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // The manager holds HR Admin, and so do Ada and Cara from the fixture.
+        Guid managerUserId = await ManagerAndHrAsync(soleHolder: false);
+
+        await TwoStepTemplateAsync(provider);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        ApprovalResult decided = await As(provider, managerUserId)
+            .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Approved);
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+        Assert.Equal(ApprovalStatus.InProgress, decided.Approval!.Status);
+        Assert.Equal(1, decided.Approval.CurrentStep!.Sequence);
+    }
+
+    // The subject's manager, who also holds HR Admin. Returns their account.
+    //
+    // Which holders exist is the variable the two tests above turn on, so the fixture's
+    // own two are removed here and put back by the caller that wants them.
+    private async Task<Guid> ManagerAndHrAsync(bool soleHolder = true)
+    {
+        Guid managerEmployeeId = Guid.NewGuid();
+        Guid managerUserId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Employees.Add(new Employee
+        {
+            Id = managerEmployeeId,
+            TenantId = _tenantId,
+            FirstName = "Tunde",
+            LastName = "Bakare",
+            Email = "tunde@acme.com",
+            Status = EmployeeStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.Users.Add(new ApplicationUser
+        {
+            Id = managerUserId,
+            FirstName = "Tunde",
+            LastName = "Bakare",
+            Email = "tunde@acme.com",
+            NormalizedEmail = "TUNDE@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.TenantMemberships.Add(new Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = managerUserId,
+            TenantId = _tenantId,
+            EmployeeId = managerEmployeeId,
+            IsOwner = false,
+            Status = Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.UserAccessLevels.Add(new UserAccessLevel
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = managerUserId,
+            AccessLevelId = _roleId,
+            AssignedAt = DateTimeOffset.UtcNow,
+        });
+
+        if (soleHolder)
+        {
+            seed.UserAccessLevels.RemoveRange(
+                seed.UserAccessLevels.Where(assignment =>
+                    assignment.UserId == _firstHolderUserId
+                    || assignment.UserId == _secondHolderUserId));
+        }
+
+        Employee subject = await seed.Employees.FirstAsync(item => item.Id == _subjectId);
+        subject.ManagerId = managerEmployeeId;
+
+        await seed.SaveChangesAsync();
+
+        return managerUserId;
+    }
+
+    // Line manager, then HR — the shape a small company trips over.
+    private async Task TwoStepTemplateAsync(ServiceProvider provider)
+    {
+        ApprovalTemplateResult created = await Templates(provider).CreateAsync(
+            new ApprovalTemplateRequest
+            {
+                DocumentType = ApprovalDocumentTypes.LeaveRequest,
+                Name = "Leave approval",
+                IsDefault = true,
+                Steps =
+                [
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "Line manager approval",
+                        Approver = ApproverResolver.LineManager,
+                        Required = true,
+                    },
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "HR review",
+                        Approver = ApproverResolver.Role,
+                        RoleId = _roleId,
+                        Required = true,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+    }
+
+    // ── the owner as the last resort ────────────────────────────────────────
+
+    // The sole holder's own request. Before, excluding them emptied the queue and the
+    // step resolved to nobody — so the one HR person in a company could not get their own
+    // expense claim approved at all, and a required step left it stuck for ever. From
+    // this request's point of view a level held only by its subject is a level with
+    // nobody in it, which is exactly what the owner stands in for.
+    [SkippableFact]
+    public async Task TheSoleHoldersOwnRequestFallsToTheOwner()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ownerUserId = await OwnerAsync();
+        await TemplateAsync(provider);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.UserAccessLevels.RemoveRange(
+                seed.UserAccessLevels.Where(assignment => assignment.UserId == _secondHolderUserId));
+
+            await seed.SaveChangesAsync();
+        }
+
+        ApprovalResult started = await AboutAsync(
+            provider, await EmployeeOfAsync(_firstHolderUserId));
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+
+        // The owner can see it as well as decide it. A fallback that only works at the
+        // moment of deciding is one nobody ever reaches.
+        Assert.Single((await As(provider, ownerUserId).MyQueueAsync(new PagedQuery())).Items);
+
+        Assert.True((await As(provider, ownerUserId)
+            .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Approved)).Succeeded);
+    }
+
+    // The narrowness of it. Two holders means there is a second pair of eyes, so the
+    // owner is not the last resort and the request is not theirs to take.
+    [SkippableFact]
+    public async Task TheOwnerDoesNotCatchARequestSomebodyElseCanDecide()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ownerUserId = await OwnerAsync();
+        await TemplateAsync(provider);
+
+        await AboutAsync(provider, await EmployeeOfAsync(_firstHolderUserId));
+
+        Assert.Empty((await As(provider, ownerUserId).MyQueueAsync(new PagedQuery())).Items);
+    }
+
+    // What the chain says it is. An optional step was being handed to the owner the
+    // moment its level was empty, so marking a step skippable did everything except
+    // skip it — and a new company's owner approved every holiday as a result.
+    [SkippableFact]
+    public async Task AnOptionalStepWithNobodyIsSkippedRatherThanGivenToTheOwner()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OwnerAsync();
+        Guid financeId = await EmptyLevelAsync("Payroll & Finance");
+
+        await TemplateAsync(provider, financeId, required: false);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+        Assert.Equal(ApprovalStatus.Approved, started.Approval!.Status);
+        Assert.Equal(
+            ApprovalStepStatus.Skipped,
+            Assert.Single(started.Approval.Steps).Status);
+    }
+
+    // And the other half, which is why this is not simply "stop the owner standing in":
+    // a required step cannot be skipped, so somebody has to be able to decide it. Money
+    // leaving the company is the case that matters — the seeded Finance steps are
+    // required precisely so a claim cannot be paid without anybody looking.
+    [SkippableFact]
+    public async Task ARequiredStepWithNobodyStillFallsToTheOwner()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ownerUserId = await OwnerAsync();
+        Guid financeId = await EmptyLevelAsync("Payroll & Finance");
+
+        await TemplateAsync(provider, financeId, required: true);
+
+        ApprovalResult started = await StartAsync(provider, _outsiderUserId);
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+        Assert.Equal(ApprovalStatus.InProgress, started.Approval!.Status);
+
+        Assert.True((await As(provider, ownerUserId)
+            .DecideAsync(started.Approval.Id, ApprovalStepStatus.Approved)).Succeeded);
     }
 }
