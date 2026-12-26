@@ -97,6 +97,10 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     private static T Resolve<T>(ServiceProvider provider) where T : notnull =>
         provider.CreateScope().ServiceProvider.GetRequiredService<T>();
 
+    // The suite's own day, not the wall clock: the clock above is pinned, so a date
+    // taken from DateTime.UtcNow would sit months away from what the service reads.
+    private DateOnly Today() => DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
+
     private static IInternalJobService Jobs(ServiceProvider provider) =>
         Resolve<IInternalJobService>(provider);
 
@@ -104,7 +108,8 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         string title = "Staff Engineer",
         bool internalOpen = true,
         VacancyStatus status = VacancyStatus.Approved,
-        Guid? departmentId = null)
+        Guid? departmentId = null,
+        DateOnly? expiry = null)
     {
         Guid id = Guid.NewGuid();
 
@@ -130,6 +135,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
             SalaryMax = 12_000_000m,
             Currency = "NGN",
             OpenToInternalApplicants = internalOpen,
+            ExpiryDate = expiry,
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow,
         });
@@ -202,6 +208,30 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
     }
 
+    // A vacancy closes by its own date rather than by a status change, so the board
+    // has to read the date. Reading the status alone leaves a role whose closing date
+    // passed still sitting on the board with a working Apply button.
+    [SkippableFact]
+    public async Task ARolePastItsClosingDateIsNotOnTheBoard()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        await VacancyAsync(expiry: Today().AddDays(-1));
+
+        Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+    }
+
+    // The closing date is the last day, not the day before it.
+    [SkippableFact]
+    public async Task ARoleClosingTodayIsStillOnTheBoard()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        await VacancyAsync(expiry: Today());
+
+        Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+    }
+
     // ── applying ────────────────────────────────────────────────────────────
 
     [SkippableFact]
@@ -270,6 +300,35 @@ public class InternalJobServiceTests(PostgresFixture fixture)
             await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
 
         Assert.Equal(InternalApplicationRefusal.NotOpen, applied.Refusal);
+    }
+
+    // An external candidate is already refused after the closing date. An employee
+    // being accepted on the same vacancy on the same day is the same vacancy giving two
+    // answers, and the one it gives staff is the wrong one.
+    [SkippableFact]
+    public async Task ApplyingAfterTheClosingDateIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync(expiry: Today().AddDays(-1));
+
+        InternalApplicationResult applied =
+            await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.Equal(InternalApplicationRefusal.NotOpen, applied.Refusal);
+    }
+
+    [SkippableFact]
+    public async Task ApplyingOnTheClosingDateItselfIsAllowed()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync(expiry: Today());
+
+        InternalApplicationResult applied =
+            await Jobs(provider).ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.True(applied.Succeeded, applied.Refusal.ToString());
     }
 
     [SkippableFact]

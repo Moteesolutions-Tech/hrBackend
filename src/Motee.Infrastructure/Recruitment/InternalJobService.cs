@@ -1,8 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Recruitment;
+using Motee.Application.Tenancy;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Recruitment;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Authorization;
 using Motee.Infrastructure.Persistence;
 
@@ -16,6 +18,7 @@ namespace Motee.Infrastructure.Recruitment;
 // vacancy itself, where it is already gated.
 internal sealed class InternalJobService(
     MoteeDbContext dbContext,
+    ICurrentTenant currentTenant,
     EmployeeReach reach,
     TimeProvider timeProvider) : IInternalJobService
 {
@@ -23,11 +26,20 @@ internal sealed class InternalJobService(
         Guid? employeeId = null,
         CancellationToken cancellationToken = default)
     {
+        DateOnly today = await TodayAsync(cancellationToken);
+
+        // The two column predicates narrow in the database; the rule below decides. It
+        // is the same rule ApplyAsync uses, so the board cannot offer a button that
+        // route then refuses.
         List<Vacancy> openings = await dbContext.Vacancies
             .AsNoTracking()
             .Where(vacancy => vacancy.OpenToInternalApplicants
                 && vacancy.Status == VacancyStatus.Approved)
             .ToListAsync(cancellationToken);
+
+        openings =
+            [.. openings.Where(
+                vacancy => InternalApplications.AcceptsInternalApplications(vacancy, today))];
 
         if (openings.Count == 0)
         {
@@ -107,11 +119,11 @@ internal sealed class InternalJobService(
             return InternalApplicationResult.Failed(InternalJobOutcome.NotFound);
         }
 
-        // Both halves of the rule: a role can be flagged for internal applicants and
-        // since closed, and accepting an application to a filled vacancy wastes
-        // somebody's hope.
+        // The whole rule: a role can be flagged for internal applicants and since
+        // closed, accepting an application to a filled vacancy wastes somebody's hope,
+        // and a closing date that has passed already refuses external candidates.
         if (!InternalApplications.AcceptsInternalApplications(
-            vacancy.OpenToInternalApplicants, vacancy.Status))
+            vacancy, await TodayAsync(cancellationToken)))
         {
             return InternalApplicationResult.Refused(InternalApplicationRefusal.NotOpen);
         }
@@ -264,4 +276,25 @@ internal sealed class InternalJobService(
 
     private static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private async Task<DateOnly> TodayAsync(CancellationToken cancellationToken) =>
+        TenantClock.DayOf(timeProvider.GetUtcNow(), await ZoneAsync(cancellationToken));
+
+    // Scoped by id, because tenants are not themselves tenant-scoped, and the whole
+    // Settings object because it is jsonb behind a value converter.
+    private async Task<string?> ZoneAsync(CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId)
+        {
+            return null;
+        }
+
+        TenantSettings? settings = await dbContext.Tenants
+            .AsNoTracking()
+            .Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Settings)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return settings?.TimeZoneId;
+    }
 }
