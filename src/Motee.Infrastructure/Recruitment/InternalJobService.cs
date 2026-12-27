@@ -130,10 +130,14 @@ internal sealed class InternalJobService(
             return InternalApplicationResult.Refused(InternalApplicationRefusal.NotOpen);
         }
 
-        if (!await dbContext.Employees.AnyAsync(
-            employee => employee.Id == employeeId
-                && employee.Status != EmployeeStatus.Deleted,
-            cancellationToken))
+        Employee? applicant = await dbContext.Employees
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                employee => employee.Id == employeeId
+                    && employee.Status != EmployeeStatus.Deleted,
+                cancellationToken);
+
+        if (applicant is null)
         {
             return InternalApplicationResult.Failed(InternalJobOutcome.EmployeeNotFound);
         }
@@ -161,6 +165,7 @@ internal sealed class InternalJobService(
             VacancyId = vacancyId,
             Status = InternalApplicationStatus.Submitted,
             Statement = Trimmed(statement),
+            CandidateId = await CandidateForAsync(applicant, vacancyId, now, cancellationToken),
             SubmittedAt = now,
             CreatedAt = now,
             UpdatedAt = now,
@@ -241,6 +246,55 @@ internal sealed class InternalJobService(
             await DescribeAsync(application, cancellationToken));
     }
 
+    // Staff join the same shortlist as everybody else.
+    //
+    // A separate internal pipeline was the alternative, and it means two sets of stages,
+    // two screens and a hiring manager comparing a shortlist against a list somewhere
+    // else. Being an employee is a fact about the applicant, not a different kind of
+    // hiring — so it is recorded as the source and the rest is the ordinary process.
+    //
+    // Reuses a candidate already on this vacancy with the same address: somebody who
+    // applied through the public form before deciding to flag themselves internally is
+    // one person, and two rows would put them on the shortlist twice.
+    private async Task<Guid> CandidateForAsync(
+        Employee applicant,
+        Guid vacancyId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        Candidate? existing = await dbContext.Candidates
+            .FirstOrDefaultAsync(
+                candidate => candidate.VacancyId == vacancyId
+                    && candidate.Email == applicant.Email,
+                cancellationToken);
+
+        if (existing is not null)
+        {
+            return existing.Id;
+        }
+
+        Candidate candidate = new()
+        {
+            Id = Guid.NewGuid(),
+            VacancyId = vacancyId,
+            FirstName = applicant.FirstName,
+            LastName = applicant.LastName,
+            Email = applicant.Email,
+            Phone = applicant.Phone,
+
+            // Free text by design, and the one value the board reads to tell staff
+            // apart from the market.
+            Source = "internal",
+            Stage = CandidateStage.Applicants,
+            AppliedAt = now,
+            UpdatedAt = now,
+        };
+
+        dbContext.Candidates.Add(candidate);
+
+        return candidate.Id;
+    }
+
     private async Task<InternalApplicationDto> DescribeAsync(
         InternalApplication application,
         CancellationToken cancellationToken)
@@ -268,6 +322,7 @@ internal sealed class InternalJobService(
             Reference = vacancy?.Reference,
             DepartmentName = department,
             Status = application.Status,
+            CandidateId = application.CandidateId,
             Statement = application.Statement,
             DecisionNote = application.DecisionNote,
             DecidedAt = application.DecidedAt,

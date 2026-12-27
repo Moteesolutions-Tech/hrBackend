@@ -95,6 +95,10 @@ public static class DependencyInjection
         // company it was asked about, and a request serves one company.
         services.AddScoped<Common.TenantDay>();
 
+        // Keeps a staff applicant's own view level with the candidate record the
+        // hiring team is working.
+        services.AddScoped<Recruitment.InternalApplicationMirror>();
+
         // Shared by the request service and the approval observer: a request is
         // submitted in one place and decided in another.
         services.AddScoped<Leave.LeaveNotices>();

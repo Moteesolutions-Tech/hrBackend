@@ -26,6 +26,7 @@ internal sealed class CandidateService(
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
     IWorkflowTrigger workflows,
+    InternalApplicationMirror internalApplications,
     TimeProvider timeProvider) : ICandidateService
 {
     private const int MinScore = 1;
@@ -274,6 +275,10 @@ internal sealed class CandidateService(
         candidate.Stage = to;
         candidate.UpdatedAt = timeProvider.GetUtcNow();
 
+        // Before the save, so an applicant who is staff and the application they are
+        // watching cannot end up disagreeing about where they stand.
+        await internalApplications.ReflectAsync(candidate, cancellationToken);
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return CandidateResult.Ok((await DescribeAsync([candidate], cancellationToken))[0]);
@@ -309,6 +314,8 @@ internal sealed class CandidateService(
         candidate.RejectedAt = now;
         candidate.UpdatedAt = now;
 
+        await internalApplications.ReflectAsync(candidate, cancellationToken);
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return CandidateResult.Ok((await DescribeAsync([candidate], cancellationToken))[0]);
@@ -334,6 +341,8 @@ internal sealed class CandidateService(
         candidate.RejectionReason = null;
         candidate.RejectedAt = null;
         candidate.UpdatedAt = timeProvider.GetUtcNow();
+
+        await internalApplications.ReflectAsync(candidate, cancellationToken);
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
