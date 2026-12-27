@@ -289,6 +289,59 @@ public class TenantUserServiceTests(PostgresFixture fixture)
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
             userId.ToString();
 
+    // An administrator acting on a membership takes it over, so what employment meant to
+    // put back is void from that moment.
+    //
+    // Left in place, it was a way back in: an exit shuts the account and notes "reopen
+    // this to Active", the administrator then restricts the same person, and the next
+    // employment change finds the note and hands them an Active membership — the state
+    // the administrator had just decided against.
+    [SkippableFact]
+    public async Task ActingOnAnAccountDiscardsWhatEmploymentMeantToPutBack()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adminId = Guid.NewGuid();
+        Guid benId = Guid.NewGuid();
+
+        await AddUserAsync(adminId, "Ada", "ada@acme.com", isOwner: true);
+        await AddUserAsync(benId, "Ben", "ben@acme.com");
+
+        await using (MoteeDbContext seed = fixture.CreateContext())
+        {
+            TenantMembership shut = await seed.TenantMemberships
+                .IgnoreQueryFilters()
+                .FirstAsync(membership => membership.UserId == benId);
+
+            shut.Status = MembershipStatus.Suspended;
+            shut.StatusReason = "No longer employed here.";
+            shut.ClosedFromStatus = MembershipStatus.Active;
+
+            await seed.SaveChangesAsync();
+        }
+
+        ActAs(provider, adminId);
+
+        Assert.True((await Service(provider).SetStateAsync(
+            benId,
+            new AccountStateRequest
+            {
+                State = ManagedAccountState.Restricted,
+                Reason = "Investigating a data export",
+            })).Succeeded);
+
+        await using MoteeDbContext read = fixture.CreateContext();
+
+        TenantMembership membership = await read.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstAsync(candidate => candidate.UserId == benId);
+
+        Assert.Equal(MembershipStatus.Restricted, membership.Status);
+        Assert.Null(membership.ClosedFromStatus);
+        Assert.Null(membership.ClosedFromReason);
+    }
+
     private async Task<bool> CanSignInAsync(Guid userId)
     {
         await using MoteeDbContext context = fixture.CreateContext();

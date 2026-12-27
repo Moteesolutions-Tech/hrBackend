@@ -97,6 +97,21 @@ public class TenantMembership
 
     public DateTimeOffset? StatusChangedAt { get; set; }
 
+    // What employment shut, and what to put back if it is ever reopened. Null means
+    // employment did not shut this account, and so has no business reopening it.
+    //
+    // Without the pair of them, reopening was "set it to Active", which handed access to
+    // whoever happened to be suspended: an administrator's revocation was lifted by
+    // anybody saving the employee as Active, and somebody deliberately Restricted came
+    // back with the restriction gone and the reason for it overwritten.
+    //
+    // Cleared by any administrator acting on this row — see TenantUserService — because
+    // from that moment the status is theirs and what employment meant to restore is a
+    // stale note about an older decision.
+    public MembershipStatus? ClosedFromStatus { get; set; }
+
+    public string? ClosedFromReason { get; set; }
+
     // Where the chooser puts them first. Not a setting anybody edits — just where they
     // were last, so the ordinary case of one real job and one dormant membership stops
     // asking after the first time.

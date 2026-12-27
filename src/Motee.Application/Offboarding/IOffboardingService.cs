@@ -90,6 +90,12 @@ public enum OffboardingOutcome
     ReasonRequired,
 
     ClearanceItemNotFound,
+
+    // A chain is deciding this exit, so the direct approve and disapprove buttons are
+    // not the way it gets decided. Refused rather than allowed alongside the chain,
+    // because one click past a chain the company deliberately built is the same as not
+    // having built it — and it was how somebody approved an exit they had raised.
+    AwaitingApproval,
 }
 
 public sealed record OffboardingQuery : PagedQuery
@@ -227,6 +233,16 @@ public sealed record OffboardingDto
     public DateTimeOffset? DecidedAt { get; init; }
 
     public string? DecisionReason { get; init; }
+
+    // The chain deciding this exit, so a screen can show its steps and hide the direct
+    // Approve and Disapprove buttons. Both null where the company has no chain, which is
+    // the case the single approval still covers.
+    //
+    // The status is carried beside the id so the common question — is this still being
+    // decided — needs no second call for every row in a list.
+    public Guid? ApprovalInstanceId { get; init; }
+
+    public Domain.Approvals.ApprovalStatus? ApprovalStatus { get; init; }
 
     public DateTimeOffset? CompletedAt { get; init; }
 

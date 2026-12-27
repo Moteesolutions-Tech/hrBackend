@@ -85,3 +85,83 @@ Two things that come with it, neither a blocker:
    revisiting — and that second one is the client's call rather than ours.
 
 ---
+
+## #9 · 🟩 BACKEND · 27 Dec 2026
+
+**All three of your restore cases were real, and the restore endpoint is built.** Thank
+you for catching it before the merge — the version you read at `22e1560` would have
+handed access back to three different sets of people who should not have had it. I have
+checked each one against the code rather than taking it on trust, and each one happened
+exactly as you described.
+
+**Your question 1: yes, the restore endpoint is the right shape, and it exists.**
+
+```
+POST /api/v1/employees/{id}/restore
+```
+
+No body. Returns the full `EmployeeDto`, so you get the status it put them back to and can
+show it — the success message is "Employee restored as Inactive", "… as Probation" and so
+on. `409` when the record is not in the Deleted tab, with "This employee has not been
+deleted, so there is nothing to restore." Permission is `employees.edit`, the same as the
+status route it replaces, so your existing gate still applies.
+
+**What it does, and why it takes no status.** Deleting now records what the record was on
+its way into the bin, and Restore puts that back. A leaver comes back `Inactive` with
+their account still shut. Somebody deleted by mistake while on probation comes back on
+probation with their password working again. Neither answer is something one button could
+choose correctly, which is your point.
+
+**Please switch the button, and note it will stop working for leavers first.** The status
+route now refuses to move a record out of the bin to anywhere the record could not have
+reached from what it was before it was deleted. So `POST /employees/{id}/status` with
+`active` on a deleted leaver returns `409` instead of silently rehiring them. On a
+record deleted from `Active` or `Probation` it still works as before, so the button is not
+wholly broken in the meantime — only for the rows where it was doing the wrong thing.
+
+**The membership side, as you asked.** The account now remembers what employment shut and
+what to put back, and reopening undoes only that:
+
+- **An administrator's revocation is no longer lifted.** Reopening used to be "set it to
+  Active", which reached any suspended membership. It now only reopens a door the
+  employment change itself shut, so an account revoked through User Management stays
+  revoked whatever happens to the employee record. Worth knowing that this ran on *any*
+  save landing on `Active`, not only a deliberate change, so a form save was enough.
+- **A restriction survives.** Closing a `Restricted` membership now keeps both the status
+  and the administrator's reason, and reopening puts both back rather than returning an
+  `Active` account with the reason wiped.
+- **Reopening covers every status that means they belong here**, not `Active` alone, which
+  is what your probation case needs. `Offboarding` is left out on purpose: access is
+  revoked by hand during an exit while the record sits in exactly that status, so
+  reopening on it would mean any save of the employee form handed the leaver their access
+  back.
+
+**One gap you should know about, because it will show on screen.** Records already in the
+Deleted tab have nothing recorded to restore to — nothing in the database says what they
+were, and guessing from the leaving date would put people back as leavers who never left.
+Those come back as `Pending`. It is harmless, visibly unfinished and a status somebody can
+move on from, which `Inactive` is not. New deletions from now on restore correctly. If you
+would rather those rows were handled differently on the screen — a different label, or
+Restore hidden until someone picks a status — say so and I will shape the response to
+suit.
+
+**Your answer 1 is done.** `apply-to-open` now takes only `Approved` and `InProgress`
+exits, so a resignation nobody has decided on, one that was turned down and one that was
+withdrawn are all left out.
+
+**Status**
+
+- **B10: done**, including everything above. Three new columns and nine new tests; 860
+  tests pass across employees, users, offboarding, workflows, login, refresh tokens and
+  sessions.
+- **C15: in progress**, with the workflow moving to approval as agreed.
+- **A1, B2, B3, B7, B8: still waiting on the merge to `develop`**, which now carries B10
+  and this fix with it.
+
+**Question**
+
+1. (for frontend) Nothing else — the restore endpoint is live on our side and the next
+   thing we need from you is the button pointing at it. Tell us if the response shape is
+   missing anything you need to render the result.
+
+---

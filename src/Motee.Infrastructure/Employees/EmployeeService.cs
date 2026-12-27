@@ -602,6 +602,22 @@ internal sealed class EmployeeService(
             return EmployeeResult.Failed(EmployeeOutcome.InvalidStatusChange);
         }
 
+        // Leaving the bin is measured from where they were when they went in, so the bin
+        // is not a way around the lifecycle. Deleting a leaver and restoring them was a
+        // rehire in two clicks — Inactive reaches nothing, but Deleted reaches Active —
+        // and it reopened their account on the way through.
+        //
+        // Only applies where we know what they were. Records deleted before that was
+        // recorded keep the old permissive behaviour, because the alternative is guessing
+        // at history and stranding records nobody can restore.
+        if (employee.Status == EmployeeStatus.Deleted
+            && status != EmployeeStatus.Deleted
+            && employee.StatusBeforeDeletion is EmployeeStatus was
+            && !EmployeeLifecycle.CanMove(was, status))
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.InvalidStatusChange);
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         // Leaving is the point at which the date is known, so it is recorded here
@@ -609,6 +625,18 @@ internal sealed class EmployeeService(
         if (status == EmployeeStatus.Inactive && employee.DateOfLeaving is null)
         {
             employee.DateOfLeaving = DateOnly.FromDateTime(now.UtcDateTime);
+        }
+
+        // What to put them back as, written on the way in and spent on the way out.
+        // Deleted to Deleted is excluded or the second delete would record the bin
+        // itself as the status to restore.
+        if (status == EmployeeStatus.Deleted && employee.Status != EmployeeStatus.Deleted)
+        {
+            employee.StatusBeforeDeletion = employee.Status;
+        }
+        else if (employee.Status == EmployeeStatus.Deleted)
+        {
+            employee.StatusBeforeDeletion = null;
         }
 
         employee.Status = status;
@@ -622,6 +650,11 @@ internal sealed class EmployeeService(
         // way to tell why, and no screen that explains it.
         //
         // Before the save, so the employee row and the door it controls land together.
+        //
+        // The reopen is narrow by design and the width is AccountDoor's to enforce: this
+        // runs on any move to Active, including a form saved with the status untouched,
+        // so it must not be able to lift an administrator's lock or revocation. See
+        // ReopenAsync, which only undoes a door employment shut.
         if (status is EmployeeStatus.Deleted or EmployeeStatus.Inactive)
         {
             await accounts.CloseAsync(
@@ -631,7 +664,14 @@ internal sealed class EmployeeService(
                     : "No longer employed here.",
                 cancellationToken);
         }
-        else if (status == EmployeeStatus.Active)
+        // Every status that means they belong here, not Active alone. Restore puts
+        // somebody back as whatever they were, and a probationer deleted and restored
+        // would otherwise come back on the system with their password still dead.
+        //
+        // Offboarding is left out. Access is revoked by hand during an exit, deliberately
+        // and while the record sits in exactly that status, so reopening on it would mean
+        // any save of the employee form handed the leaver their access back.
+        else if (status is not EmployeeStatus.Offboarding)
         {
             await accounts.ReopenAsync(id, cancellationToken);
         }
@@ -639,6 +679,36 @@ internal sealed class EmployeeService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
+    // Out of the bin and back to whatever they were, which is the whole point of it
+    // taking no status: the caller does not get to decide, because the Restore button is
+    // one button for every row and the right answer differs per row. A leaver comes back
+    // a leaver with their account still shut; somebody on probation comes back on
+    // probation with their password working again.
+    public async Task<EmployeeResult> RestoreAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await dbContext.Employees
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (employee is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Refused rather than treated as nothing to do. "Restore" against a record that
+        // is not deleted means the screen and the database disagree about which tab this
+        // row is on, and answering it with a cheerful 200 hides that.
+        if (employee.Status != EmployeeStatus.Deleted)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotDeleted);
+        }
+
+        return await ChangeStatusAsync(
+            id, employee.StatusBeforeDeletion ?? EmployeeStatus.Pending, cancellationToken);
     }
 
     // A Line Manager who can edit employees must not thereby be able to edit the

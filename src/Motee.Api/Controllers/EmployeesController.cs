@@ -397,6 +397,22 @@ public class EmployeesController(
             : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
     }
 
+    // The other half of Delete, and the reason it takes no status: one Restore button
+    // serves every row in the Deleted tab, and what each row should go back to is on the
+    // record. Sending a status instead meant the button sent Active for everybody, which
+    // rehired leavers and reopened their accounts.
+    [HttpPost("{id:guid}/restore")]
+    [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken)
+    {
+        EmployeeResult result = await employees.RestoreAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Employee!, $"Employee restored as {result.Employee!.Status}.")
+            : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
     // Soft delete: the row moves to the Deleted tab rather than being removed, so
     // history and anyone who reported to them survive.
     [HttpDelete("{id:guid}")]
@@ -676,7 +692,8 @@ public class EmployeesController(
             or EmployeeOutcome.UnknownDottedLineManager
             or EmployeeOutcome.SecondaryReportingNotAllowed
             or EmployeeOutcome.UnknownAccessLevel => MoteeStatusCodes.InvalidRequest,
-        EmployeeOutcome.InvalidStatusChange => MoteeStatusCodes.Conflict,
+        EmployeeOutcome.InvalidStatusChange
+            or EmployeeOutcome.NotDeleted => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -697,6 +714,8 @@ public class EmployeesController(
             "That would make someone their own manager, directly or through their reports.",
         EmployeeOutcome.InvalidStatusChange =>
             "That status change is not allowed from where this employee is now.",
+        EmployeeOutcome.NotDeleted =>
+            "This employee has not been deleted, so there is nothing to restore.",
 
         // Says what to change, not just what was refused: the setting is on another
         // screen entirely, and "not allowed" alone sends somebody looking at the form.

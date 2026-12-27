@@ -80,6 +80,10 @@ public interface IEmployeeService
         Guid id,
         EmployeeStatus status,
         CancellationToken cancellationToken = default);
+
+    // Takes no status on purpose. What a deleted record should become is recorded on the
+    // record, not chosen by the caller — see Employee.StatusBeforeDeletion.
+    Task<EmployeeResult> RestoreAsync(Guid id, CancellationToken cancellationToken = default);
 }
 
 public enum EmployeeOutcome
@@ -104,8 +108,12 @@ public enum EmployeeOutcome
     ManagerCycle,
 
     // A leaver cannot be quietly moved back to Active, and onboarding does not run
-    // in reverse.
+    // in reverse. Also covers leaving the Deleted tab for a status the record could not
+    // have reached from what it was before it was deleted.
     InvalidStatusChange,
+
+    // Restore, against a record that is not in the Deleted tab.
+    NotDeleted,
 
     // An asset in the wizard's Assets step carries a tag another asset already has.
     DuplicateAssetTag,

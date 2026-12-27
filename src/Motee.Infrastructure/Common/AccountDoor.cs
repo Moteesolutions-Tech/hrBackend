@@ -48,6 +48,12 @@ internal sealed class AccountDoor(
             return;
         }
 
+        // Noted before it is overwritten, both of them: a Restricted membership carries
+        // an administrator's reason for the restriction, and reopening to Restricted with
+        // "No longer employed here." beside it explains nothing to the next reader.
+        membership.ClosedFromStatus = membership.Status;
+        membership.ClosedFromReason = membership.StatusReason;
+
         membership.Status = MembershipStatus.Suspended;
         membership.StatusReason = reason;
         membership.StatusChangedByUserId = CurrentUser();
@@ -60,21 +66,31 @@ internal sealed class AccountDoor(
             membership.UserId, membership.TenantId, cancellationToken);
     }
 
-    // Only from Suspended, which is the state this class sets. A membership Locked for a
-    // reason of its own — an investigation — is not employment's to lift, so somebody
-    // reinstated mid-investigation stays locked until an administrator says otherwise.
+    // Undoes a CloseAsync and nothing else.
+    //
+    // Both conditions matter. Still Suspended, so a membership an administrator has since
+    // Locked for an investigation is not quietly let back in by an employment change.
+    // And ClosedFromStatus set, so this only ever reopens a door this class shut: an
+    // account revoked through User Management was never employment's to reopen, and
+    // before this guard any save that touched the employee's status as Active lifted it.
+    //
+    // It goes back to what was there rather than to Active, because Restricted is a state
+    // somebody chose and returning it to Active would be granting permissions nobody
+    // granted.
     public async Task ReopenAsync(
         Guid employeeId,
         CancellationToken cancellationToken = default)
     {
         if (await MembershipAsync(employeeId, cancellationToken)
-            is not { Status: MembershipStatus.Suspended } membership)
+            is not { Status: MembershipStatus.Suspended, ClosedFromStatus: not null } membership)
         {
             return;
         }
 
-        membership.Status = MembershipStatus.Active;
-        membership.StatusReason = null;
+        membership.Status = membership.ClosedFromStatus.Value;
+        membership.StatusReason = membership.ClosedFromReason;
+        membership.ClosedFromStatus = null;
+        membership.ClosedFromReason = null;
         membership.StatusChangedByUserId = CurrentUser();
         membership.StatusChangedAt = timeProvider.GetUtcNow();
     }

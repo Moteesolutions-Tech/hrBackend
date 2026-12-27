@@ -4,6 +4,7 @@ using Motee.Application.Tenancy;
 using Motee.Application.Workflows;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
+using Motee.Domain.Offboarding;
 using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
 using Motee.Domain.Workflows;
@@ -490,10 +491,16 @@ internal sealed class WorkflowService(
                     employee.StartDate))
             .ToListAsync(cancellationToken);
 
+    // Exits that are actually running, which is narrower than "not finished". Approved
+    // and InProgress only: a resignation nobody has decided on yet, one that was turned
+    // down, and one that was withdrawn all have no completion date either, so applying a
+    // workflow to open exits was handing out clearance tasks for people who are staying.
     private async Task<List<Subject>> LeaversAsync(CancellationToken cancellationToken) =>
         await dbContext.OffboardingRecords
             .AsNoTracking()
-            .Where(record => record.CompletedAt == null)
+            .Where(record => record.CompletedAt == null
+                && (record.Status == OffboardingStatus.Approved
+                    || record.Status == OffboardingStatus.InProgress))
             .Join(
                 dbContext.Employees.AsNoTracking(),
                 record => record.EmployeeId,

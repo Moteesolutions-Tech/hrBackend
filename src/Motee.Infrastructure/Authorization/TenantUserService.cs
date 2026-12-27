@@ -226,6 +226,13 @@ internal sealed class TenantUserService(
         membership.StatusChangedByUserId = CurrentUserId();
         membership.StatusChangedAt = timeProvider.GetUtcNow();
 
+        // An administrator has taken the row over, so employment's note of what to put
+        // back is void. Leaving it would mean a later employment change could reopen an
+        // account this administrator had just revoked, or undo a restriction they had
+        // just imposed, and restore the state they decided against — see AccountDoor.
+        membership.ClosedFromStatus = null;
+        membership.ClosedFromReason = null;
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         // Their refresh tokens go with it, or somebody locked out keeps working until
