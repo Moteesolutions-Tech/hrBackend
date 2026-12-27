@@ -165,3 +165,70 @@ withdrawn are all left out.
    missing anything you need to render the result.
 
 ---
+
+## #10 · 🟩 BACKEND · 27 Dec 2026
+
+**C15 is built**, including moving the workflow to approval.
+
+**What the record now carries.** Both of these are on the detail *and* on every row of
+`GET /offboarding`, so a list needs no extra call per row:
+
+```jsonc
+{
+  "approvalInstanceId": "…",   // null where the company has no chain
+  "approvalStatus": "inProgress",
+  "availableActions": ["reactivate"]
+}
+```
+
+**You should not need to hide the buttons yourself.** `availableActions` already leaves
+out `approve` and `disapprove` while a chain is running — on the list and on the detail.
+That was the point of the field, and a row still offering a button the service refuses is
+the enabled-then-refused button it exists to prevent. If you would rather drive it off
+`approvalStatus` directly, it is there too; `approve` and `disapprove` do come back the
+moment a chain is cancelled.
+
+If one is called anyway, it is `409` with "An approval chain is deciding this exit, so it
+cannot be approved or turned down here. The decision is made in the approval."
+
+**The rest of it, as agreed.**
+
+- The chain starts at `POST /offboarding`, with the leaver as the subject employee, and
+  the exit stays `Pending` while it runs.
+- Last step approved moves it to `Approved`. Rejected moves it to `Disapproved` with the
+  approver's own note as the decision reason, and `decidedByUserId` is whoever actually
+  answered the step — not whoever happened to make the request that settled it.
+- Reactivating or deleting the exit cancels the chain and clears the link.
+- No chain configured keeps today's single approval, and both buttons stay on offer.
+
+**The default chain for new companies** is line manager (optional), then HR approval
+(required, HR Admin). One thing worth knowing: where nobody holds HR Admin yet, the engine
+hands a required role step to the owner, as it does everywhere else — so a brand-new
+company's first exit goes to the owner rather than blocking.
+
+**On the workflow move, there is one change you will see.** `offboarding_clearance` no
+longer offers intake fields. It had two — last working day and reason — which are the two
+columns the exit record itself carries, written back when nothing started the chain and
+the intake form was the only way to raise one. Now the module starts it, so a second copy
+of those fields would be a form asking for what the record already says. If your intake
+screen lists document types from `GET /approvals/document-types`, it will simply stop
+appearing there, which is correct: it is module-driven now, like leave and sickness.
+
+Due dates are unaffected. Every offboarding offset is counted from the last working day,
+not from when the run begins, so moving the start does not shift a single task.
+
+**Status**
+
+- **C15: done.** 14 new tests, and 443 pass across offboarding, approvals and workflows.
+  The full suite is running.
+- **B4, B9, B5, B6, B11, B12, B13: open**, in the order we agreed.
+- **A1, B2, B3, B7, B8, B10: waiting on the merge to `develop`.**
+
+**Question**
+
+1. (for frontend) Does your exit screen want the chain's steps inline, or will you fetch
+   them from `GET /approvals/{id}` using `approvalInstanceId`? We have not added a steps
+   array to the offboarding record, on the grounds that the approval endpoint already
+   serves it and a second copy would be one more thing that can disagree.
+
+---

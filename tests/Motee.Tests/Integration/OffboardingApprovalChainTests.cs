@@ -257,6 +257,49 @@ public class OffboardingApprovalChainTests(PostgresFixture fixture)
         Assert.Equal(OffboardingOutcome.AwaitingApproval, refused.Outcome);
     }
 
+    // The refusal above is only half of it. AvailableActions exists so the client never
+    // keeps its own copy of the rules, and a list still offering Approve on a row the
+    // service refuses is exactly the enabled-then-refused button it was written to stop.
+    [SkippableFact]
+    public async Task AnExitWithAChainRunningOffersNeitherDecision()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ChainOfOneAsync(provider);
+
+        OffboardingDto created = (await InitiateAsync(provider)).Record!;
+
+        Assert.DoesNotContain(OffboardingAction.Approve, created.AvailableActions);
+        Assert.DoesNotContain(OffboardingAction.Disapprove, created.AvailableActions);
+
+        // Withdrawing is still the module's own work and stays on offer.
+        Assert.Contains(OffboardingAction.Reactivate, created.AvailableActions);
+
+        // And the same on the list, which is where the buttons actually are.
+        OffboardingListItemDto row = (await Exits(provider)
+            .ListAsync(new OffboardingQuery())).Items.Single();
+
+        Assert.Equal(created.ApprovalInstanceId, row.ApprovalInstanceId);
+        Assert.Equal(ApprovalStatus.InProgress, row.ApprovalStatus);
+        Assert.DoesNotContain(OffboardingAction.Approve, row.AvailableActions);
+    }
+
+    // With no chain the decision is the module's, so both buttons stay.
+    [SkippableFact]
+    public async Task WithNoChainTheExitStillOffersBothDecisions()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await NoChainAsync(provider);
+
+        OffboardingDto created = (await InitiateAsync(provider)).Record!;
+
+        Assert.Contains(OffboardingAction.Approve, created.AvailableActions);
+        Assert.Contains(OffboardingAction.Disapprove, created.AvailableActions);
+    }
+
     // The decision arriving through the chain has to leave the same state the direct
     // button leaves, or a company with a chain gets an exit nobody can finish.
     [SkippableFact]

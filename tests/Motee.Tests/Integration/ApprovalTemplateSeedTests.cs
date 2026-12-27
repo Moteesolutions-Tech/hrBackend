@@ -168,8 +168,9 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
     // the module that starts it exists, and gains one the day that module ships.
     //
     // Expenses earned its place here when the claims module landed, headcount requests
-    // when theirs did, and salary changes when compensation did. The document types
-    // still absent have not, and this is what keeps them out.
+    // when theirs did, salary changes when compensation did, and exits when offboarding
+    // started its chain. The document types still absent have not, and this is what keeps
+    // them out.
     [SkippableFact]
     public async Task NothingIsSeededForModulesThatDoNotExist()
     {
@@ -184,6 +185,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
                 ApprovalDocumentTypes.ExpenseClaim,
                 ApprovalDocumentTypes.LeaveRequest,
                 ApprovalDocumentTypes.LoanRequest,
+                ApprovalDocumentTypes.OffboardingClearance,
                 ApprovalDocumentTypes.Onboarding,
                 ApprovalDocumentTypes.SalaryChange,
                 ApprovalDocumentTypes.WorkforceRequest,
@@ -245,8 +247,8 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
             await unfiltered.ApprovalTemplates.IgnoreQueryFilters().ToListAsync();
 
         // One per module that starts a chain — onboarding, expense claims,
-        // headcount requests, staff loans, leave and salary changes.
-        Assert.Equal(6, templates.Count);
+        // headcount requests, staff loans, leave, salary changes and exits.
+        Assert.Equal(7, templates.Count);
         Assert.All(templates, template => Assert.Equal(tenantId, template.TenantId));
 
         Assert.All(

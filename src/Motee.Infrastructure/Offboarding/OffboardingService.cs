@@ -72,6 +72,11 @@ internal sealed class OffboardingService(
                 // has no SQL translation. Array.Empty rather than a collection
                 // expression, which an expression tree cannot contain.
                 AvailableActions = Array.Empty<OffboardingAction>(),
+                ApprovalInstanceId = record.ApprovalInstanceId,
+                ApprovalStatus = dbContext.ApprovalInstances
+                    .Where(instance => instance.Id == record.ApprovalInstanceId)
+                    .Select(instance => (ApprovalStatus?)instance.Status)
+                    .FirstOrDefault(),
                 ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
                 InitiatedAt = record.InitiatedAt,
             })
@@ -81,7 +86,8 @@ internal sealed class OffboardingService(
         {
             Items = [.. items.Select(item => item with
             {
-                AvailableActions = OffboardingLifecycle.AvailableFrom(item.Status),
+                AvailableActions = OffboardingLifecycle.AvailableFrom(
+                    item.Status, Running(item.ApprovalStatus)),
             })],
             Page = query.Page,
             PageSize = query.PageSize,
@@ -478,16 +484,20 @@ internal sealed class OffboardingService(
             return false;
         }
 
-        ApprovalStatus? status = await dbContext.ApprovalInstances
+        return Running(await dbContext.ApprovalInstances
             .AsNoTracking()
             .Where(instance => instance.Id == instanceId)
             .Select(instance => (ApprovalStatus?)instance.Status)
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken));
+    }
 
-        return status is ApprovalStatus.Draft
+    // Draft, InProgress and Returned all mean nobody has finished deciding. Null is a
+    // record with no chain, or one whose instance the engine has since pruned — neither
+    // is anybody waiting, so the module's own buttons answer for it.
+    private static bool Running(ApprovalStatus? status) =>
+        status is ApprovalStatus.Draft
             or ApprovalStatus.InProgress
             or ApprovalStatus.Returned;
-    }
 
     // Only a chain that is still running, so a settled one keeps its decision: cancelling
     // an approval that has already been answered would erase who answered it.
@@ -804,6 +814,14 @@ internal sealed class OffboardingService(
                 .FirstOrDefaultAsync(cancellationToken)
             : null;
 
+        ApprovalStatus? approval = record.ApprovalInstanceId is Guid approvalId
+            ? await dbContext.ApprovalInstances
+                .AsNoTracking()
+                .Where(instance => instance.Id == approvalId)
+                .Select(instance => (ApprovalStatus?)instance.Status)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
         return new OffboardingDto
         {
             Id = record.Id,
@@ -819,7 +837,8 @@ internal sealed class OffboardingService(
             LastWorkingDate = record.LastWorkingDate,
             Notes = record.Notes,
             Clearance = clearance,
-            AvailableActions = OffboardingLifecycle.AvailableFrom(record.Status),
+            AvailableActions = OffboardingLifecycle.AvailableFrom(
+                record.Status, Running(approval)),
             InitiatedByUserId = record.InitiatedByUserId,
             InitiatedAt = record.InitiatedAt,
             DecidedByUserId = record.DecidedByUserId,
@@ -830,13 +849,7 @@ internal sealed class OffboardingService(
             // Read live rather than mirrored onto the record. A screen asking "is this
             // still being decided" is asking about the chain, and a copy here would be
             // one more thing that can disagree with the engine.
-            ApprovalStatus = record.ApprovalInstanceId is Guid approvalId
-                ? await dbContext.ApprovalInstances
-                    .AsNoTracking()
-                    .Where(instance => instance.Id == approvalId)
-                    .Select(instance => (ApprovalStatus?)instance.Status)
-                    .FirstOrDefaultAsync(cancellationToken)
-                : null,
+            ApprovalStatus = approval,
             CompletedAt = record.CompletedAt,
             ReactivatedAt = record.ReactivatedAt,
             SystemAccessRevokedAt = record.SystemAccessRevokedAt,

@@ -189,7 +189,16 @@ public sealed record OffboardingListItemDto
 
     // What the interface may offer from here, straight from the lifecycle. Sent so the
     // client never has to keep its own copy of the rules in step with the backend's.
+    //
+    // Already narrowed for a chain: a row a chain is deciding does not offer Approve or
+    // Disapprove, because the service refuses them.
     public required IReadOnlyList<OffboardingAction> AvailableActions { get; init; }
+
+    // The chain deciding this exit, on the list as well as the detail, so a row can link
+    // to it without a call per row.
+    public Guid? ApprovalInstanceId { get; init; }
+
+    public Domain.Approvals.ApprovalStatus? ApprovalStatus { get; init; }
 
     // On the list as well as the detail, because the leavers report charts the share
     // who would recommend and a report should not have to fetch each record to do it.
