@@ -436,6 +436,21 @@ internal sealed class AttendanceService(
                 candidate => candidate.EmployeeId == employeeId && candidate.Date == today,
                 cancellationToken);
 
+        // A night shift belongs to the day it began. Somebody who clocked in at ten and
+        // is closing it at two in the morning has no record for today, and creating one
+        // told them they had not clocked in while the shift they were trying to close
+        // sat open on yesterday's row.
+        //
+        // Clocking in is excluded on purpose: that starts a shift, and starting one
+        // today should never attach to yesterday.
+        if (action != ClockAction.ClockIn
+            && record is null or { ClockInAt: null }
+            && await OpenShiftAsync(employeeId, today, now, cancellationToken)
+                is AttendanceRecord open)
+        {
+            record = open;
+        }
+
         if (record is null)
         {
             record = new AttendanceRecord
@@ -465,6 +480,38 @@ internal sealed class AttendanceService(
 
         return AttendanceResult.Ok((await DescribeAsync([record], cancellationToken))[0]);
     }
+
+    // Yesterday's shift, if it is still running and has not been running so long that it
+    // is plainly a forgotten clock-out.
+    //
+    // Sixteen hours, flat, rather than derived from the work schedule. A cap somebody
+    // can state is a cap they can reason about when a punch is refused; one computed
+    // from a pattern means the same action succeeds for one person and fails for the
+    // next with nothing on screen to explain it. It is comfortably longer than any real
+    // shift and comfortably shorter than a day left open by mistake.
+    private async Task<AttendanceRecord?> OpenShiftAsync(
+        Guid employeeId,
+        DateOnly today,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        DateOnly yesterday = today.AddDays(-1);
+
+        AttendanceRecord? open = await dbContext.AttendanceRecords
+            .FirstOrDefaultAsync(
+                candidate => candidate.EmployeeId == employeeId
+                    && candidate.Date == yesterday
+                    && candidate.ClockInAt != null
+                    && candidate.ClockOutAt == null,
+                cancellationToken);
+
+        return open?.ClockInAt is DateTimeOffset started
+            && now - started <= MaxShiftLength
+                ? open
+                : null;
+    }
+
+    private static readonly TimeSpan MaxShiftLength = TimeSpan.FromHours(16);
 
     // Every day in the range, punched or not.
     //

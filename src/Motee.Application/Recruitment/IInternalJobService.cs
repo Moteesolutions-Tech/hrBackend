@@ -103,6 +103,11 @@ public sealed record InternalApplicationDto
 
     public required InternalApplicationStatus Status { get; init; }
 
+    // The candidate record this application created, which is where the hiring side
+    // actually works. Carried so the app can open the applicant from the application
+    // rather than matching on name and hoping.
+    public Guid? CandidateId { get; init; }
+
     public string? Statement { get; init; }
 
     public string? DecisionNote { get; init; }

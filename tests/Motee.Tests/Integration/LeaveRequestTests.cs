@@ -34,6 +34,8 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
     private Guid _tenantId;
     private Guid _employeeId;
+    private Guid _managerId;
+    private readonly Guid _managerUserId = Guid.NewGuid();
     private Guid _annualTypeId;
     private Guid _sickTypeId;
 
@@ -79,6 +81,51 @@ public class LeaveRequestTests(PostgresFixture fixture)
             seed.PublicHolidays.RemoveRange(seed.PublicHolidays);
 
             _employeeId = Guid.NewGuid();
+            _managerId = Guid.NewGuid();
+
+            // Somebody for the seeded chain's line-manager step to land on.
+            //
+            // Needed since an optional step with nobody to do it is skipped rather than
+            // handed to the owner: without a manager, and with nobody holding HR Manager,
+            // both seeded steps skip and the booking is approved the moment it is made.
+            // That is the right answer for a company in that state and the wrong fixture
+            // for a test about a request somebody still has to decide — every amendment
+            // test here needs one that is Pending.
+            //
+            // SomebodyWhoReportsToNobodyStillGetsTheirLeaveToAnApprover clears this,
+            // because that case is the whole point of it.
+            seed.Employees.Add(new Employee
+            {
+                Id = _managerId,
+                TenantId = _tenantId,
+                FirstName = "Dupe",
+                LastName = "Ilesanmi",
+                Email = "dupe@acme.com",
+                Status = EmployeeStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+            {
+                Id = _managerUserId,
+                FirstName = "Dupe",
+                LastName = "Ilesanmi",
+                Email = "dupe@acme.com",
+                NormalizedEmail = "DUPE@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = _managerUserId,
+                TenantId = _tenantId,
+                EmployeeId = _managerId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
 
             seed.Employees.Add(new Employee
             {
@@ -89,6 +136,7 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 Email = "ben@acme.com",
                 Status = EmployeeStatus.Active,
                 StartDate = new DateOnly(2020, 1, 1),
+                ManagerId = _managerId,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
             });
@@ -199,15 +247,28 @@ public class LeaveRequestTests(PostgresFixture fixture)
     // The day-one case, and the one that decided the seeded chain's shape.
     //
     // This employee reports to nobody and nobody holds HR Manager — which is every
-    // employee of every company on its first afternoon. A required line-manager step
-    // would accept this booking and then block it for ever against a person who does not
-    // exist, so both seeded steps are optional: the manager step skips, and the HR step
-    // falls to the owner, who is the only person there to ask.
+    // employee of every company on its first afternoon. Both seeded steps are optional, so
+    // both are skipped and the booking is granted on submission. The owner used to catch
+    // the HR step instead, which made them the approver of every holiday in the company
+    // until somebody was appointed; "optional" is supposed to mean the step can be
+    // skipped, and handing it to somebody is not skipping it.
+    //
+    // Nothing irreversible happens when leave is granted, which is why this is the right
+    // trade for leave and not for the money chains — their Finance steps are required, so
+    // they still reach the owner.
     [SkippableFact]
-    public async Task SomebodyWhoReportsToNobodyStillGetsTheirLeaveToAnApprover()
+    public async Task SomebodyWhoReportsToNobodyHasTheirLeaveGrantedOnSubmission()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee subject = await seed.Employees.FirstAsync(item => item.Id == _employeeId);
+            subject.ManagerId = null;
+
+            await seed.SaveChangesAsync();
+        }
 
         DateOnly monday = NextMonday(SoonEnough());
 
@@ -215,10 +276,17 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
         Assert.True(booked.Succeeded, $"{booked.Outcome}: {booked.Reason}");
 
-        // Not stuck. Somebody can clear it today, which is the difference between a
-        // pending request and an abandoned one.
+        // Not stuck, and not waiting on anybody: there is nobody to wait for.
         Assert.False(booked.Request!.Approval!.IsBlocked);
-        Assert.NotNull(booked.Request.Approval.CurrentStep);
+        Assert.Null(booked.Request.Approval.CurrentStep);
+        Assert.Equal(ApprovalStatus.Approved, booked.Request.Approval.Status);
+
+        // And the booking itself says so. The approval settling at submission used to
+        // tell nobody — only DecideAsync notified the module that owns the subject — so
+        // the chain read Approved while the leave it was about stayed Pending for ever,
+        // with its days reserved against a balance nobody was ever going to release.
+        Assert.Equal(LeaveRequestStatus.Approved, booked.Request.Status);
+        Assert.NotNull(booked.Request.DecidedAt);
     }
 
     // The frontend charges people for bank holidays. This is the case that proves the
@@ -816,6 +884,15 @@ public class LeaveRequestTests(PostgresFixture fixture)
             await seed.SaveChangesAsync();
         }
 
+        // A second step goes to somebody else, not to the manager again.
+        //
+        // It used to be two line-manager steps, which both resolved to the same person —
+        // and a step whose only possible approver has already approved an earlier one now
+        // completes itself rather than asking them twice. So a chain built that way is
+        // finished by a single decision, and a test that needs one approval given and the
+        // request still waiting has to ask two different people.
+        Guid? reviewerLevelId = steps > 1 ? await ReviewerAsync() : null;
+
         ApprovalTemplateResult created = await Resolve<IApprovalTemplateService>(provider)
             .CreateAsync(new ApprovalTemplateRequest
             {
@@ -824,19 +901,98 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 IsDefault = true,
                 Steps =
                 [
-                    .. Enumerable.Range(1, steps).Select(step =>
-                        new ApprovalTemplateStepRequest
-                        {
-                            Label = $"Manager review {step}",
-                            Approver = ApproverResolver.LineManager,
-                            Required = true,
-                        }),
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "Manager review",
+                        Approver = ApproverResolver.LineManager,
+                        Required = true,
+                    },
+                    .. reviewerLevelId is Guid level
+                        ?
+                        [
+                            new ApprovalTemplateStepRequest
+                            {
+                                Label = "HR review",
+                                Approver = ApproverResolver.Role,
+                                RoleId = level,
+                                Required = true,
+                            },
+                        ]
+                        : Array.Empty<ApprovalTemplateStepRequest>(),
                 ],
             });
 
         Assert.True(created.Succeeded, created.Outcome.ToString());
 
         return managerUserId;
+    }
+
+    // Somebody other than the line manager who can answer a second step: one access
+    // level, held by one person who is nobody's manager here.
+    private async Task<Guid> ReviewerAsync()
+    {
+        Guid levelId = Guid.NewGuid();
+        Guid reviewerEmployeeId = Guid.NewGuid();
+        Guid reviewerUserId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.AccessLevels.Add(new AccessLevel
+        {
+            Id = levelId,
+            TenantId = _tenantId,
+            Name = "HR Review",
+            Status = AccessLevelStatus.Active,
+            Kind = AccessLevelKind.Custom,
+            Scope = DataScope.Everything,
+            Permissions = [],
+        });
+
+        seed.Employees.Add(new Employee
+        {
+            Id = reviewerEmployeeId,
+            TenantId = _tenantId,
+            FirstName = "Femi",
+            LastName = "Adeleke",
+            Email = "femi@acme.com",
+            Status = EmployeeStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+        {
+            Id = reviewerUserId,
+            FirstName = "Femi",
+            LastName = "Adeleke",
+            Email = "femi@acme.com",
+            NormalizedEmail = "FEMI@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = reviewerUserId,
+            TenantId = _tenantId,
+            EmployeeId = reviewerEmployeeId,
+            Status = Motee.Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.UserAccessLevels.Add(new UserAccessLevel
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = reviewerUserId,
+            AccessLevelId = levelId,
+            AssignedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return levelId;
     }
 
     [SkippableFact]
@@ -965,6 +1121,257 @@ public class LeaveRequestTests(PostgresFixture fixture)
         // One weekend falls inside a twelve-day range.
         Assert.Equal(2, quote.NonWorkingDays.Count);
         Assert.All(quote.NonWorkingDays, day => Assert.Equal("Weekend", day.Reason));
+    }
+
+    // Somebody contracted for Monday, Wednesday and Friday. A week off costs them three
+    // days, not five.
+    //
+    // Their allowance is already pro-rated to three fifths by the same schedule, so
+    // charging the full week took the part-time reduction twice and left them with about
+    // half the time off a full-timer gets from the same policy.
+    [SkippableFact]
+    public async Task APartTimerIsChargedOnlyForTheDaysTheyWork()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnAThreeDayWeekAsync();
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveQuoteDto quote = await Resolve<ILeaveRequestService>(provider)
+            .QuoteAsync(new LeaveQuoteRequest
+            {
+                EmployeeId = _employeeId,
+                LeaveTypeId = _annualTypeId,
+                StartDate = monday,
+                EndDate = monday.AddDays(4),
+            });
+
+        Assert.Equal(3m, quote.TotalDays);
+
+        // And it says why, in words that do not read as a mistake on their own screen.
+        Assert.Equal(2, quote.NonWorkingDays.Count);
+        Assert.All(
+            quote.NonWorkingDays,
+            day => Assert.Equal("Not a working day for you", day.Reason));
+    }
+
+    // The range is a working week and none of it is theirs.
+    [SkippableFact]
+    public async Task ARangeOutsideTheirPatternIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnAThreeDayWeekAsync();
+
+        DateOnly tuesday = NextMonday(SoonEnough()).AddDays(1);
+
+        LeaveRequestResult booked = await BookAsync(provider, tuesday, tuesday);
+
+        Assert.Equal(LeaveRequestOutcome.NoWorkingDays, booked.Outcome);
+    }
+
+    // ── the scheme's booking rules ──────────────────────────────────────────
+    //
+    // A leave scheme carries four of them — notice, the longest unbroken stretch,
+    // whether half days may be taken, and whether the balance may go below zero. All
+    // four were saved, returned in the scheme DTO and shown on the settings screen, and
+    // not one of them was ever read when a request was validated. A company set
+    // twenty-eight days' notice, saw twenty-eight on the screen, and leave booked
+    // tomorrow went through.
+    //
+    // Where the policy has the same setting, the scheme may only make an existing rule
+    // stricter — it cannot invent one the policy switched off. That matters most for
+    // sickness: a policy with no notice requirement means "you cannot give notice for
+    // this", and a scheme-wide twenty-eight days must not make being ill a planning
+    // exercise.
+
+    [SkippableFact]
+    public async Task TheSchemesNoticeIsEnforcedWhenItIsStricterThanThePolicys()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // The seeded annual policy asks for 14 days; the scheme asks for 28.
+        await OnASchemeAsync(provider, minNoticeDays: 28);
+
+        DateOnly inThreeWeeks = NextMonday(Pinned.AddDays(21));
+
+        LeaveRequestResult booked = await BookAsync(provider, inThreeWeeks, inThreeWeeks);
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
+        Assert.Contains("28", booked.Reason!, StringComparison.Ordinal);
+    }
+
+    // The policy's own figure still answers where the scheme is silent, so turning this
+    // on has not replaced one rule with the other.
+    [SkippableFact]
+    public async Task ASchemeSilentOnNoticeLeavesThePolicysInForce()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnASchemeAsync(provider, minNoticeDays: 0);
+
+        DateOnly tomorrow = Pinned.AddDays(1);
+
+        LeaveRequestResult booked = await BookAsync(provider, tomorrow, tomorrow);
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
+        Assert.Contains("14", booked.Reason!, StringComparison.Ordinal);
+    }
+
+    // The rule that protects backdated sickness. The sick policy asks for no notice,
+    // which is a statement that notice does not apply to it — so a scheme-wide figure
+    // must not reach it.
+    [SkippableFact]
+    public async Task TheSchemesNoticeDoesNotReachALeaveTypeThePolicyExempts()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnASchemeAsync(provider, minNoticeDays: 28);
+
+        // The Friday before. Pinned is a Monday, so "yesterday" is a weekend and would
+        // be refused for costing nothing, which is a different rule entirely.
+        DateOnly lastFriday = Pinned.AddDays(-3);
+
+        LeaveRequestResult booked = await BookAsync(
+            provider, lastFriday, lastFriday, typeId: _sickTypeId);
+
+        Assert.True(booked.Succeeded, booked.Outcome.ToString());
+    }
+
+    [SkippableFact]
+    public async Task TheSchemeCanForbidHalfDays()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnASchemeAsync(provider, allowHalfDays: false);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(
+            provider, monday, monday, halfDay: true);
+
+        Assert.Equal(LeaveRequestOutcome.InvalidDates, booked.Outcome);
+
+        Assert.Contains(
+            "half day", booked.Reason!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The one that relaxes rather than tightens: the scheme says the balance may go
+    // below zero, so asking for more than is left is a decision for the approver.
+    [SkippableFact]
+    public async Task TheSchemeCanAllowTheBalanceToGoNegative()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync(annualDays: 5m);
+
+        await OnASchemeAsync(provider, annualDays: 5m, allowNegativeBalance: true);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(11));
+
+        Assert.True(booked.Succeeded, $"{booked.Outcome}: {booked.Reason}");
+    }
+
+    // And without it, the same request is refused — so the test above is about the
+    // setting rather than about the balance check having gone missing.
+    [SkippableFact]
+    public async Task WithoutThatTheBalanceStillRefuses()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync(annualDays: 5m);
+
+        await OnASchemeAsync(provider, annualDays: 5m);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(11));
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientBalance, booked.Outcome);
+    }
+
+    // Enrols the fixture's employee on a scheme carrying the booking rules under test.
+    // Built through the service rather than by hand, so it is the same scheme a company
+    // could configure on the settings screen.
+    private async Task OnASchemeAsync(
+        ServiceProvider provider,
+        int minNoticeDays = 0,
+        int maxConsecutiveDays = 0,
+        bool allowHalfDays = true,
+        bool allowNegativeBalance = false,
+        decimal annualDays = 30m)
+    {
+        LeaveSchemeResult created = await Resolve<ILeaveSchemeService>(provider)
+            .CreateAsync(new LeaveSchemeRequest
+            {
+                Name = "Standard Leave Scheme",
+                Status = LeaveSchemeStatus.Active,
+                MinNoticeDays = minNoticeDays,
+                MaxConsecutiveDays = maxConsecutiveDays,
+                AllowHalfDays = allowHalfDays,
+                AllowNegativeBalance = allowNegativeBalance,
+                Entitlements =
+                [
+                    new LeaveSchemeEntitlement
+                    {
+                        LeaveTypeId = _annualTypeId,
+                        Amount = annualDays,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        LeaveSchemeResult assigned = await Resolve<ILeaveSchemeService>(provider)
+            .AssignAsync(new AssignLeaveSchemeRequest
+            {
+                EmployeeId = _employeeId,
+                SchemeId = created.Scheme!.Id,
+                EffectiveFrom = new DateOnly(2026, 1, 1),
+            });
+
+        Assert.True(assigned.Succeeded, assigned.Outcome.ToString());
+    }
+
+    // Puts the fixture's employee on a Monday/Wednesday/Friday schedule.
+    private async Task OnAThreeDayWeekAsync()
+    {
+        Guid scheduleId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.WorkSchedules.Add(new Domain.Attendance.WorkSchedule
+        {
+            Id = scheduleId,
+            TenantId = _tenantId,
+            Name = "Part-time",
+            Days = new Dictionary<DayOfWeek, Domain.Attendance.WorkingHours>
+            {
+                [DayOfWeek.Monday] = new(new TimeOnly(9, 0), new TimeOnly(17, 0)),
+                [DayOfWeek.Wednesday] = new(new TimeOnly(9, 0), new TimeOnly(17, 0)),
+                [DayOfWeek.Friday] = new(new TimeOnly(9, 0), new TimeOnly(17, 0)),
+            },
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        // Saved before the employee points at it: there is no navigation property for EF
+        // to order the two by, so one round trip writes the foreign key first.
+        await seed.SaveChangesAsync();
+
+        Employee employee = await seed.Employees.FirstAsync(
+            candidate => candidate.Id == _employeeId);
+
+        employee.WorkScheduleId = scheduleId;
+
+        await seed.SaveChangesAsync();
     }
 
     // ── where they can be reached ───────────────────────────────────────────

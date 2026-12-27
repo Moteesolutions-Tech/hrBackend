@@ -9,6 +9,7 @@ using Motee.Domain.Attendance;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Persistence;
+using Motee.Tests.Alerts;
 
 namespace Motee.Tests.Integration;
 
@@ -26,7 +27,7 @@ public class AttendanceServiceTests(PostgresFixture fixture)
     private Guid _departmentId;
     private Guid _employeeId;
 
-    private async Task<ServiceProvider> ArrangeAsync()
+    private async Task<ServiceProvider> ArrangeAsync(TimeProvider? clock = null)
     {
         await fixture.ResetAsync();
 
@@ -44,7 +45,10 @@ public class AttendanceServiceTests(PostgresFixture fixture)
 
         _tenantId = registration.TenantId;
 
-        ServiceProvider provider = fixture.BuildProvider();
+        ServiceProvider provider = clock is null
+            ? fixture.BuildProvider()
+            : fixture.BuildProvider(services => services.AddSingleton(clock));
+
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = _tenantId;
 
         _departmentId = (await Resolve<IDepartmentService>(provider)
@@ -548,5 +552,94 @@ public class AttendanceServiceTests(PostgresFixture fixture)
         await using MoteeDbContext context = fixture.CreateContext(_tenantId);
 
         return await context.AttendanceRecords.ToListAsync();
+    }
+
+    // ── the night shift ─────────────────────────────────────────────────────
+    //
+    // A clock move only ever looked at today's record. Somebody who started at ten at
+    // night and finished at two in the morning found a fresh, empty record waiting for
+    // them and was told they had not clocked in — with the shift they were trying to
+    // close still open on yesterday's row.
+    //
+    // The presence job already knew this, and says so in its own comment: a night shift
+    // that started before midnight is still filed under the day it began. The clock did
+    // not.
+
+    [SkippableFact]
+    public async Task ANightShiftClocksOutAfterMidnight()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        // 21:00 UTC is 22:00 in Lagos.
+        MovableClock clock = new(new DateTimeOffset(2026, 3, 2, 21, 0, 0, TimeSpan.Zero));
+
+        await using ServiceProvider provider = await ArrangeAsync(clock);
+
+        Assert.True((await Resolve<IAttendanceService>(provider)
+            .ClockInAsync(new ClockInRequest())).Succeeded);
+
+        // Four hours later: 01:00 UTC, so 02:00 on the 3rd in Lagos.
+        clock.Advance(TimeSpan.FromHours(4));
+
+        AttendanceResult out_ = await Resolve<IAttendanceService>(provider)
+            .ClockOutAsync(new ClockOutRequest());
+
+        Assert.True(out_.Succeeded, $"{out_.Outcome}: {out_.Reason}");
+
+        // One record, still filed under the day the shift began, now closed.
+        List<AttendanceRecord> records = await OneDayAsync();
+
+        AttendanceRecord only = Assert.Single(records);
+
+        Assert.Equal(new DateOnly(2026, 3, 2), only.Date);
+        Assert.NotNull(only.ClockOutAt);
+    }
+
+    // The cap. A shift left open for days is somebody who forgot, not somebody still at
+    // work, and reopening it on a later clock-out would file today's hours under a date
+    // nobody can account for. They start a fresh day instead.
+    [SkippableFact]
+    public async Task AShiftLeftOpenTooLongIsNotReopened()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        MovableClock clock = new(new DateTimeOffset(2026, 3, 2, 21, 0, 0, TimeSpan.Zero));
+
+        await using ServiceProvider provider = await ArrangeAsync(clock);
+
+        Assert.True((await Resolve<IAttendanceService>(provider)
+            .ClockInAsync(new ClockInRequest())).Succeeded);
+
+        // Eighteen hours later, which is past the window and into the next afternoon.
+        clock.Advance(TimeSpan.FromHours(18));
+
+        AttendanceResult out_ = await Resolve<IAttendanceService>(provider)
+            .ClockOutAsync(new ClockOutRequest());
+
+        Assert.Equal(AttendanceOutcome.NotAllowed, out_.Outcome);
+    }
+
+    // And the ordinary case is untouched: a shift that starts and ends on the same day
+    // finds its own record, not yesterday's.
+    [SkippableFact]
+    public async Task ADayShiftStillClocksOutAgainstItsOwnDay()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        MovableClock clock = new(new DateTimeOffset(2026, 3, 2, 8, 0, 0, TimeSpan.Zero));
+
+        await using ServiceProvider provider = await ArrangeAsync(clock);
+
+        Assert.True((await Resolve<IAttendanceService>(provider)
+            .ClockInAsync(new ClockInRequest())).Succeeded);
+
+        clock.Advance(TimeSpan.FromHours(8));
+
+        Assert.True((await Resolve<IAttendanceService>(provider)
+            .ClockOutAsync(new ClockOutRequest())).Succeeded);
+
+        AttendanceRecord only = Assert.Single(await OneDayAsync());
+
+        Assert.Equal(new DateOnly(2026, 3, 2), only.Date);
     }
 }

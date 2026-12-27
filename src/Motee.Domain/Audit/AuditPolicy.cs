@@ -79,6 +79,21 @@ public static class AuditPolicy
         "secret",
         "apikey",
         "signingkey",
+
+        // What a named person is paid: Employee.StartingSalary, Contract.Salary and
+        // CandidateOffer.Salary. Pay is gated by employee.pay, which HrManager,
+        // LineManager and Recruiter do not hold — and an employee change is filed in the
+        // trail under organization.employees, which they do. Without this, a salary was
+        // readable through a screen that is not supposed to be about pay.
+        //
+        // The same leak as SicknessRecord above, and answered the same way: the entry
+        // stays, because who changed somebody's pay and when is exactly what an auditor
+        // is there to see. Only the figure goes.
+        //
+        // Deliberately not SalaryMin or SalaryMax, which are a vacancy's published range
+        // for a role rather than anybody's pay, and are shown to candidates.
+        "salary",
+        "startingsalary",
     };
 
     // Entity type to permission module, so the screen filters by the same vocabulary

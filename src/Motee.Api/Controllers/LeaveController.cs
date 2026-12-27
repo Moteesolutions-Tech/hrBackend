@@ -165,7 +165,7 @@ public class LeaveController(
         LeaveRequestOutcome.NoPolicy => "No policy is configured for that kind of leave.",
         LeaveRequestOutcome.InvalidDates => "Those dates are not a valid range.",
         LeaveRequestOutcome.NoWorkingDays =>
-            "Every day in that range is a weekend or a company holiday.",
+            "You are not down to work on any day in that range.",
         LeaveRequestOutcome.InsufficientNotice => "That is shorter notice than the policy allows.",
         LeaveRequestOutcome.TooLong => "That is longer than the policy allows in one go.",
         LeaveRequestOutcome.InsufficientBalance => "There are not enough days left.",

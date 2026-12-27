@@ -164,6 +164,7 @@ internal sealed class VacancyService(
             RequiredSkills = [.. request.RequiredSkills ?? []],
             TargetStartDate = request.TargetStartDate,
             ExpiryDate = request.ExpiryDate,
+            OpenToInternalApplicants = request.OpenToInternalApplicants ?? false,
 
             // What the workforce request authorised, when there was one. Set
             // here rather than by the conversion writing to the row afterwards,
@@ -237,6 +238,16 @@ internal sealed class VacancyService(
         vacancy.RequiredSkills = [.. request.RequiredSkills ?? []];
         vacancy.TargetStartDate = request.TargetStartDate;
         vacancy.ExpiryDate = request.ExpiryDate;
+
+        // Left alone when the request does not mention it, unlike the fields above.
+        // Those are the role's description and an edit that omits one means to clear
+        // it; this one decides whether staff can see the role at all, and clearing it
+        // by omission would take a role off the board as a side effect of a title fix.
+        if (request.OpenToInternalApplicants is bool internalOpen)
+        {
+            vacancy.OpenToInternalApplicants = internalOpen;
+        }
+
         vacancy.Stages = [.. RecruitmentPipeline.StagesFor(
             request.Stages ?? vacancy.Stages)];
 
@@ -443,14 +454,27 @@ internal sealed class VacancyService(
             status => Vacancies.IsRecruiting(status),
             cancellationToken);
 
-    public Task<VacancyResult> ResumeAsync(
+    public async Task<VacancyResult> ResumeAsync(
         Guid id,
-        CancellationToken cancellationToken = default) =>
-        TransitionAsync(
+        CancellationToken cancellationToken = default)
+    {
+        // Resume lands on Open, which is where Publish lands, so it answers the same
+        // question about the closing date. Without this, taking a role off hold after
+        // its date had passed produced a vacancy reading Open and accepting nothing —
+        // the one state that makes the status look like it is lying. Move the date
+        // first, then resume.
+        if (await FindAsync(id, cancellationToken) is Vacancy vacancy
+            && Vacancies.HasExpired(vacancy, await TodayAsync(cancellationToken)))
+        {
+            return VacancyResult.Failed(VacancyOutcome.ExpiryBeforeToday);
+        }
+
+        return await TransitionAsync(
             id,
             VacancyStatus.Open,
             status => status == VacancyStatus.OnHold,
             cancellationToken);
+    }
 
     public Task<VacancyResult> CloseAsync(
         Guid id,
@@ -824,6 +848,8 @@ internal sealed class VacancyService(
                     // an expired one is not recruiting.
                     IsAcceptingApplications = Vacancies.IsRecruiting(status)
                         && !Vacancies.HasExpired(vacancy, today),
+
+                    OpenToInternalApplicants = vacancy.OpenToInternalApplicants,
 
                     Stages = [.. RecruitmentPipeline.StagesFor(vacancy.Stages)],
                     Pipeline = Counts(vacancy.Openings, hired, mine, theirOffers),

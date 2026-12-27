@@ -319,6 +319,50 @@ public class AuditTrailTests(PostgresFixture fixture)
         Assert.Contains("[redacted]", update.Changes, StringComparison.Ordinal);
     }
 
+    // Pay is gated by employee.pay, which HrManager, LineManager and Recruiter do not
+    // hold. The audit trail is gated by its own permission and files an employee change
+    // under organization.employees — so a salary written into the diff was readable by
+    // every one of them, through a screen that is not supposed to be about pay at all.
+    //
+    // The same shape as the SicknessRecord leak: the entry stays, because "somebody
+    // changed this person's salary, and who" is exactly what an auditor needs. Only the
+    // figure goes.
+    [SkippableFact]
+    public async Task ASalaryIsNeverWrittenIntoTheTrail()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid employeeId = await SeedEmployeeAsync();
+
+        using (IServiceScope scope = provider.CreateScope())
+        {
+            MoteeDbContext context = scope.ServiceProvider.GetRequiredService<MoteeDbContext>();
+
+            Employee employee = await context.Employees.FirstAsync(
+                candidate => candidate.Id == employeeId);
+
+            employee.StartingSalary = 4_500_000m;
+            employee.StartingSalaryCurrency = "NGN";
+
+            await context.SaveChangesAsync();
+        }
+
+        AuditEntry update = (await EntriesAsync())
+            .Last(entry => entry.EntityType == nameof(Employee));
+
+        // The change is on the record.
+        Assert.NotNull(update.Changes);
+
+        // The amount is not.
+        Assert.DoesNotContain("4500000", update.Changes, StringComparison.Ordinal);
+        Assert.Contains("[redacted]", update.Changes, StringComparison.Ordinal);
+
+        // The currency stays: it says nothing about what anybody earns, and losing it
+        // would make the entry harder to read for no gain.
+        Assert.Contains("NGN", update.Changes, StringComparison.Ordinal);
+    }
+
     private async Task<Guid> SeedEmployeeAsync()
     {
         Guid employeeId = Guid.NewGuid();

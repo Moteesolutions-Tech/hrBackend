@@ -93,7 +93,8 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
     private VacancyRequest Vacancy(
         int openings = 1,
         DateOnly? expiryDate = null,
-        IReadOnlyList<CandidateStage>? stages = null) => new()
+        IReadOnlyList<CandidateStage>? stages = null,
+        bool? openToInternalApplicants = null) => new()
         {
             PositionTitle = "Senior Engineer",
             DepartmentId = _departmentId,
@@ -107,6 +108,7 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
             JobDescription = "Build and run the platform.",
             RequiredSkills = ["C#", "Postgres"],
             ExpiryDate = expiryDate,
+            OpenToInternalApplicants = openToInternalApplicants,
             Stages = stages,
         };
 
@@ -185,6 +187,96 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         await vacancies.ResumeAsync(id);
 
         Assert.Equal(reference, (await vacancies.GetAsync(id))!.Reference);
+    }
+
+    // Resume lands on Open, the same place Publish lands, so it answers the same
+    // question about the closing date. Otherwise a role comes off hold reading Open
+    // and accepting nothing, which is the status appearing to lie.
+    [SkippableFact]
+    public async Task AVacancyPastItsClosingDateCannotComeOffHold()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
+        Guid id = await OpenAsync(provider, Vacancy(expiryDate: Today.AddDays(3)));
+
+        Assert.True((await vacancies.HoldAsync(id)).Succeeded);
+
+        _clock.Advance(TimeSpan.FromDays(5));
+
+        Assert.Equal(
+            VacancyOutcome.ExpiryBeforeToday, (await vacancies.ResumeAsync(id)).Outcome);
+
+        // And still on hold, rather than half-moved.
+        Assert.Equal(VacancyStatus.OnHold, (await vacancies.GetAsync(id))!.Status);
+    }
+
+    [SkippableFact]
+    public async Task AVacancyWithinItsClosingDateStillComesOffHold()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
+        Guid id = await OpenAsync(provider, Vacancy(expiryDate: Today.AddDays(30)));
+
+        Assert.True((await vacancies.HoldAsync(id)).Succeeded);
+        Assert.True((await vacancies.ResumeAsync(id)).Succeeded);
+    }
+
+    // The flag existed on the row and on no request or response, so nothing could set
+    // it and the internal jobs board was permanently empty.
+    [SkippableFact]
+    public async Task ARoleCanBeOpenedToInternalApplicants()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
+
+        VacancyResult created =
+            await vacancies.CreateAsync(Vacancy(openToInternalApplicants: true));
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+        Assert.True(created.Vacancy!.OpenToInternalApplicants);
+        Assert.True((await vacancies.GetAsync(created.Vacancy.Id))!
+            .OpenToInternalApplicants);
+    }
+
+    [SkippableFact]
+    public async Task ARoleIsNotOpenToInternalApplicantsUnlessAsked()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        VacancyResult created =
+            await Resolve<IVacancyService>(provider).CreateAsync(Vacancy());
+
+        Assert.False(created.Vacancy!.OpenToInternalApplicants);
+    }
+
+    // An edit that does not mention the flag leaves it alone. The fields beside it are
+    // the role's description, where omitting one means clearing it; this one decides
+    // whether staff see the role at all, and a title fix must not take it off the board.
+    [SkippableFact]
+    public async Task EditingARoleWithoutMentioningTheFlagLeavesItOnTheBoard()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IVacancyService vacancies = Resolve<IVacancyService>(provider);
+
+        Guid id = (await vacancies.CreateAsync(
+            Vacancy(openToInternalApplicants: true))).Vacancy!.Id;
+
+        Assert.True((await vacancies.UpdateAsync(id, Vacancy())).Succeeded);
+        Assert.True((await vacancies.GetAsync(id))!.OpenToInternalApplicants);
+
+        // And it can still be taken off deliberately.
+        Assert.True((await vacancies.UpdateAsync(
+            id, Vacancy(openToInternalApplicants: false))).Succeeded);
+        Assert.False((await vacancies.GetAsync(id))!.OpenToInternalApplicants);
     }
 
     [SkippableFact]

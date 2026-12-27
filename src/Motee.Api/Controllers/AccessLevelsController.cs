@@ -69,7 +69,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         return result.Succeeded
             ? CreatedEnvelope(result.AccessLevel!, "Access level created as a draft.")
-            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result));
     }
 
     [HttpPut("{id:guid}")]
@@ -84,7 +84,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         return result.Succeeded
             ? Ok(result.AccessLevel!, "Access level updated.")
-            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result));
     }
 
     // Activate, or withdraw. Deactivating takes effect at once for everyone holding
@@ -102,7 +102,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         return result.Succeeded
             ? Ok(result.AccessLevel!, $"Access level is now {request.Status}.")
-            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result));
     }
 
     [HttpDelete("{id:guid}")]
@@ -114,7 +114,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         return result.Succeeded
             ? Ok<object?>(null, "Access level deleted.")
-            : Failure<object?>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<object?>(StatusFor(result.Outcome), MessageFor(result));
     }
 
     // Someone can hold several. What they permit is unioned; how far they reach is
@@ -132,7 +132,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         return result.Succeeded
             ? Ok(result.AccessLevel!, "Access level assigned.")
-            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<AccessLevelDto>(StatusFor(result.Outcome), MessageFor(result));
     }
 
     [HttpDelete("{id:guid}/holders/{userId:guid}")]
@@ -147,7 +147,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         return result.Succeeded
             ? Ok<object?>(null, "Access level withdrawn.")
-            : Failure<object?>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<object?>(StatusFor(result.Outcome), MessageFor(result));
     }
 
     private static string StatusFor(AccessLevelOutcome outcome) => outcome switch
@@ -160,6 +160,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
         AccessLevelOutcome.DuplicateName
             or AccessLevelOutcome.NotAssignable
             or AccessLevelOutcome.InUse
+            or AccessLevelOutcome.UsedByChain
             or AccessLevelOutcome.AlreadyHeld
             or AccessLevelOutcome.NotHeld => MoteeStatusCodes.Conflict,
 
@@ -167,6 +168,12 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
 
         _ => MoteeStatusCodes.InternalServerError,
     };
+
+    // The outcome's standing message, unless the service wrote one for this particular
+    // refusal. Only UsedByChain does, and it has to: "an approval chain uses it" without
+    // saying which leaves somebody opening every chain to find out.
+    private static string MessageFor(AccessLevelResult result) =>
+        result.Reason ?? MessageFor(result.Outcome);
 
     private static string MessageFor(AccessLevelOutcome outcome) => outcome switch
     {

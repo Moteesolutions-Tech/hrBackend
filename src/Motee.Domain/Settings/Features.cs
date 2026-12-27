@@ -79,7 +79,11 @@ public static class FeatureCatalogue
         {
             Id = "payroll",
             Label = "Payroll",
-            Description = "Pay runs, payslips and compensation.",
+            // Compensation is deliberately not listed. A salary record is not a pay run,
+            // and naming it here tells a company that switching payroll off hides what
+            // people are paid — which this switch could not do even if it governed
+            // anything, since what guards pay is the employee.pay permission.
+            Description = "Pay runs and payslips.",
         },
         new()
         {

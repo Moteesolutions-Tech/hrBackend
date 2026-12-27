@@ -313,6 +313,18 @@ public static class ApprovalEventTypes
     // be accountable later.
     public const string Reresolved = "reresolved";
 
+    // The owner decided a request about themselves, because there was nobody else who
+    // could. Recorded beside the decision rather than folded into it: an auditor asking
+    // "who signed this off" has to be able to find the answer "they did, and here is why
+    // that was allowed", instead of discovering it by comparing names.
+    public const string DecidedOwn = "decided_own";
+
+    // A step completed without anybody clicking it, because the only person who could act
+    // had already approved an earlier step of the same request. The alternative was
+    // asking one person the same question twice, which a small company hits whenever the
+    // line manager is also the only HR Admin.
+    public const string AlreadyDecided = "already_decided";
+
     // A note without a decision: an approver asking for something, a submitter
     // answering. In the same history as the decisions rather than a store of its own,
     // because "they asked for a receipt, I sent one, they approved it" is one sequence

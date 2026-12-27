@@ -39,7 +39,30 @@ public sealed record ApprovalRoleDto
 
     // How many people could actually act. Zero is worth showing at the point of choosing:
     // a step handed to an empty level is one nobody will ever see.
+    //
+    // Counted the way the engine counts, so the number means what the screen says it
+    // does. It used to be every row in the assignment table, which included people who
+    // had left — a level reading "2 holders" that the chain treated as empty.
     public required int Holders { get; init; }
+}
+
+// Everything the chain builder needs to offer a choice the backend can honour.
+//
+// A declared type rather than an anonymous object, because the endpoint's documented
+// response said it returned a list of access levels and it never did — the frontend
+// built against the published shape and the role picker broke. An anonymous object
+// cannot be named in ProducesResponseType, so the two could not be made to agree.
+public sealed record ApprovalCatalogueDto
+{
+    public required IReadOnlyList<string> DocumentTypes { get; init; }
+
+    // The enum values, not their names. Serialising the names by hand produced
+    // "LineManager" while every other enum in the API arrives as "lineManager" — and
+    // integer values are refused on the way in, so the catalogue was advertising the one
+    // spelling a chain could not be saved with.
+    public required IReadOnlyList<ApproverResolver> Approvers { get; init; }
+
+    public required IReadOnlyList<ApprovalRoleDto> Roles { get; init; }
 }
 
 // Instances: one run of a chain against one thing. Started by whichever module needs an
@@ -216,6 +239,11 @@ public enum ApprovalOutcome
 
     // Not the person the current step is waiting on.
     NotTheApprover,
+
+    // The request is about the person trying to decide it. Separate from NotTheApprover
+    // because the two need opposite answers from whoever is reading: one is "wait", and
+    // this one is "ask a colleague", which "waiting on somebody else" would hide.
+    OwnRequest,
 
     // The chain insists on evidence and none was given. Refused at submission rather
     // than left for an approver to notice, because the person who can fix it is the one

@@ -207,8 +207,15 @@ internal sealed class ApprovalTemplateService(
     // Gaps and duplicates make "the next step" ambiguous, and the unique index would
     // reject the duplicate anyway — with an error nobody could act on.
     public async Task<IReadOnlyList<ApprovalRoleDto>> RolesAsync(
-        CancellationToken cancellationToken = default) =>
-        await dbContext.AccessLevels
+        CancellationToken cancellationToken = default)
+    {
+        // The same definition of "holder" the resolver and the queue use: an active level
+        // held by somebody who has not left. A bare count of the assignment table counted
+        // leavers, so the picker could show two people behind a level the chain would
+        // treat as empty — and the number is there precisely to warn about empty ones.
+        IQueryable<UserAccessLevel> eligible = Common.AccessLevelHolders.Eligible(dbContext);
+
+        return await dbContext.AccessLevels
             .AsNoTracking()
             .Where(level => level.Status == AccessLevelStatus.Active)
             .OrderBy(level => level.Name)
@@ -216,10 +223,10 @@ internal sealed class ApprovalTemplateService(
             {
                 Id = level.Id,
                 Name = level.Name,
-                Holders = dbContext.UserAccessLevels
-                    .Count(assignment => assignment.AccessLevelId == level.Id),
+                Holders = eligible.Count(assignment => assignment.AccessLevelId == level.Id),
             })
             .ToListAsync(cancellationToken);
+    }
 
     // Every Role step has to name a level that exists in this tenant. The tenant filter
     // does that second half on its own: an id from another company simply is not found,

@@ -10,6 +10,7 @@ using Motee.Domain.Employees;
 using Motee.Domain.Expenses;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Persistence;
+using Motee.Tests.Alerts;
 
 namespace Motee.Tests.Integration;
 
@@ -27,7 +28,9 @@ public class ExpenseClaimTests(PostgresFixture fixture)
     private Guid _employeeId;
     private Guid _managerId;
 
-    private async Task<ServiceProvider> ArrangeAsync(string country = "NG")
+    private async Task<ServiceProvider> ArrangeAsync(
+        string country = "NG",
+        TimeProvider? clock = null)
     {
         await fixture.ResetAsync();
 
@@ -45,7 +48,10 @@ public class ExpenseClaimTests(PostgresFixture fixture)
 
         _tenantId = registration.TenantId;
 
-        ServiceProvider provider = fixture.BuildProvider();
+        ServiceProvider provider = clock is null
+            ? fixture.BuildProvider()
+            : fixture.BuildProvider(services => services.AddSingleton(clock));
+
         provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = _tenantId;
 
         Guid departmentId = (await Resolve<IDepartmentService>(provider)
@@ -261,6 +267,45 @@ public class ExpenseClaimTests(PostgresFixture fixture)
             ExpenseOutcome.IncurredInTheFuture,
             (await Resolve<IExpenseClaimService>(provider)
                 .CreateAsync(Claim(incurredDaysAgo: -2))).Outcome);
+    }
+
+    // Lagos is an hour ahead of the server. Between midnight and one in the morning the
+    // company's date has turned over and UTC's has not — so a taxi taken that evening,
+    // claimed on the way home, was refused as money spent in the future.
+    //
+    // Wrong only on a boundary, which is what makes it the kind of bug nobody can
+    // reproduce when they are asked to.
+    [SkippableFact]
+    public async Task ATodayInLagosIsNotTheFutureWhenUtcSaysYesterday()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        // 23:30 UTC on the 2nd is 00:30 on the 3rd in Lagos.
+        MovableClock clock = new(new DateTimeOffset(2026, 3, 2, 23, 30, 0, TimeSpan.Zero));
+
+        await using ServiceProvider provider = await ArrangeAsync(clock: clock);
+
+        ExpenseResult filed = await Resolve<IExpenseClaimService>(provider)
+            .CreateAsync(Claim() with { IncurredOn = new DateOnly(2026, 3, 3) });
+
+        Assert.True(filed.Succeeded, $"{filed.Outcome}: {filed.Reason}");
+    }
+
+    // The rule still holds a day further out, so the fix moved the boundary rather than
+    // removing it.
+    [SkippableFact]
+    public async Task TomorrowInLagosIsStillTheFuture()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        MovableClock clock = new(new DateTimeOffset(2026, 3, 2, 23, 30, 0, TimeSpan.Zero));
+
+        await using ServiceProvider provider = await ArrangeAsync(clock: clock);
+
+        ExpenseResult filed = await Resolve<IExpenseClaimService>(provider)
+            .CreateAsync(Claim() with { IncurredOn = new DateOnly(2026, 3, 4) });
+
+        Assert.Equal(ExpenseOutcome.IncurredInTheFuture, filed.Outcome);
     }
 
     [SkippableFact]

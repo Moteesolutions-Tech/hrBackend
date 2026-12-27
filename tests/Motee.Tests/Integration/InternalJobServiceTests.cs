@@ -196,8 +196,8 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
     }
 
-    // And one flagged internal but no longer approved is not either. The flag alone
-    // would keep offering a vacancy that has been filled.
+    // And one flagged internal but not yet approved is not either. The flag alone
+    // would offer a role nobody has signed off.
     [SkippableFact]
     public async Task ARoleNoLongerApprovedIsNotOnTheBoard()
     {
@@ -206,6 +206,58 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         await VacancyAsync(status: VacancyStatus.Draft);
 
         Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+    }
+
+    // Advertising a role must not take it off the internal board. Approved alone was
+    // the original rule, and it left staff no route in the moment a role went external:
+    // applying externally means being a Candidate with an email rather than an employee.
+    [SkippableTheory]
+    [InlineData(VacancyStatus.Approved)]
+    [InlineData(VacancyStatus.Open)]
+    [InlineData(VacancyStatus.Interviewing)]
+    [InlineData(VacancyStatus.OfferStage)]
+    public async Task ARoleStaffMayApplyForIsOnTheBoard(VacancyStatus status)
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync(status: status);
+
+        Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+        Assert.True(
+            (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null)).Succeeded);
+    }
+
+    // Finished or abandoned, and neither is a role to apply for.
+    [SkippableTheory]
+    [InlineData(VacancyStatus.Draft)]
+    [InlineData(VacancyStatus.PendingApproval)]
+    [InlineData(VacancyStatus.Filled)]
+    [InlineData(VacancyStatus.Closed)]
+    [InlineData(VacancyStatus.Cancelled)]
+    [InlineData(VacancyStatus.OnHold)]
+    public async Task ARoleStaffMayNotApplyForIsNotOnTheBoard(VacancyStatus status)
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync(status: status);
+
+        Assert.Empty(await Jobs(provider).OpeningsAsync(_adaId));
+        Assert.Equal(
+            InternalApplicationRefusal.NotOpen,
+            (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null)).Refusal);
+    }
+
+    // The board narrows in the database and the rule decides in memory. Those are two
+    // expressions of one set, and this is what stops them drifting: a status added to
+    // the recruiting set later has to be added here too, or this fails rather than the
+    // role quietly vanishing from the board.
+    [SkippableFact]
+    public void EveryRecruitingStatusIsOpenToStaff()
+    {
+        Assert.All(
+            Enum.GetValues<VacancyStatus>().Where(Vacancies.IsRecruiting),
+            status => Assert.True(
+                InternalApplications.IsOpenToStaff(status), status.ToString()));
     }
 
     // A vacancy closes by its own date rather than by a status change, so the board
@@ -462,5 +514,155 @@ public class InternalJobServiceTests(PostgresFixture fixture)
 
         Assert.Null(
             await Jobs(provider).ForEmployeeAsync(Viewer.Everything, Guid.NewGuid()));
+    }
+
+    // ── staff reach the pipeline ────────────────────────────────────────────
+    //
+    // An internal application was a row in a table nothing else read. CandidateId sat
+    // on it and was never filled, four of the six statuses were unreachable because no
+    // code path set them, and the three decision columns were never written — so an
+    // employee applied, and there was no screen anybody could action it from and no
+    // state it could ever move to.
+    //
+    // Fixed by making staff candidates rather than by building a second pipeline beside
+    // the real one. One shortlist, one set of stages, one place HR works.
+
+    [SkippableFact]
+    public async Task ApplyingPutsTheEmployeeInTheApplicantsList()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, "I have run this team's on-call for a year.");
+
+        Assert.True(applied.Succeeded, applied.Outcome.ToString());
+        Assert.NotNull(applied.Application!.CandidateId);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Candidate candidate = await read.Candidates
+            .FirstAsync(row => row.Id == applied.Application.CandidateId);
+
+        Assert.Equal(vacancyId, candidate.VacancyId);
+        Assert.Equal(CandidateStage.Applicants, candidate.Stage);
+
+        // Where they came from, in the same field an external applicant uses.
+        Assert.Equal("internal", candidate.Source);
+
+        // Their own details, so HR is not looking at a blank row.
+        Assert.Equal("ada@acme.com", candidate.Email);
+    }
+
+    // The employee-facing status is a summary of the candidate's progress rather than a
+    // second source of truth, so moving the candidate moves it.
+    //
+    // Only as far as Interview here: the pipeline refuses Interviewed without a
+    // scorecard and Hired without an offer, by design. The whole mapping is covered in
+    // InternalApplicationStatusTests, where it is a pure function and needs no fixture.
+    [SkippableFact]
+    public async Task TheApplicationFollowsTheCandidate()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        Guid candidateId = (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null))
+            .Application!.CandidateId!.Value;
+
+        Assert.True((await Candidates(provider)
+            .MoveAsync(candidateId, CandidateStage.Interview)).Succeeded);
+
+        Assert.Equal(InternalApplicationStatus.UnderReview, await StatusAsync(_adaId));
+    }
+
+    [SkippableFact]
+    public async Task RejectingTheCandidateRejectsTheApplication()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        Guid candidateId = (await Jobs(provider).ApplyAsync(vacancyId, _adaId, null))
+            .Application!.CandidateId!.Value;
+
+        Assert.True((await Candidates(provider)
+            .RejectAsync(candidateId, "Stronger field this round.")).Succeeded);
+
+        Assert.Equal(InternalApplicationStatus.Rejected, await StatusAsync(_adaId));
+    }
+
+    // Withdrawing is the applicant's own decision and outranks the mirror. Somebody who
+    // pulled out must not be shown as rejected because HR tidied the shortlist after.
+    [SkippableFact]
+    public async Task WithdrawingSurvivesALaterRejection()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = applied.Application!.CandidateId!.Value;
+
+        Assert.True((await Jobs(provider)
+            .WithdrawAsync(applied.Application.Id, _adaId)).Succeeded);
+
+        await Candidates(provider).RejectAsync(candidateId, "Withdrew.");
+
+        Assert.Equal(InternalApplicationStatus.Withdrawn, await StatusAsync(_adaId));
+    }
+
+    // Somebody who already applied through the public form is one person, not two rows
+    // on the same shortlist.
+    [SkippableFact]
+    public async Task AnExistingCandidateOnThatVacancyIsReused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        Guid existing = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Candidates.Add(new Candidate
+            {
+                Id = existing,
+                TenantId = _tenantId,
+                VacancyId = vacancyId,
+                FirstName = "Ada",
+                LastName = "Okafor",
+                Email = "ada@acme.com",
+                Source = "careers-page",
+                AppliedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.Equal(existing, applied.Application!.CandidateId);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(
+            1,
+            await read.Candidates.CountAsync(row => row.VacancyId == vacancyId));
+    }
+
+    private static ICandidateService Candidates(ServiceProvider provider) =>
+        provider.CreateScope().ServiceProvider.GetRequiredService<ICandidateService>();
+
+    private async Task<InternalApplicationStatus> StatusAsync(Guid employeeId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.InternalApplications
+            .FirstAsync(row => row.EmployeeId == employeeId)).Status;
     }
 }

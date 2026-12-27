@@ -174,8 +174,11 @@ public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
         VacancyOutcome.JobDescriptionSourceMismatch =>
             "Say where the job description came from, and attach the matching template "
             + "or file.",
+        // Worded for publish and resume both, since either one lands the vacancy on
+        // Open and so asks the same question about the closing date.
         VacancyOutcome.ExpiryBeforeToday =>
-            "The closing date has already passed. Move it before publishing.",
+            "The closing date has already passed. Move it before the role goes back "
+            + "on the market.",
         VacancyOutcome.NotInThatState => "The vacancy is not in a state for that.",
         VacancyOutcome.NotApproved =>
             "This role has to be signed off before it can be advertised. Send it for "

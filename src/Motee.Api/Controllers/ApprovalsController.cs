@@ -188,7 +188,8 @@ public class ApprovalsController(IApprovalService approvals) : ApiControllerBase
     private static string StatusFor(ApprovalOutcome outcome) => outcome switch
     {
         ApprovalOutcome.NotFound or ApprovalOutcome.TemplateNotFound => MoteeStatusCodes.NotFound,
-        ApprovalOutcome.NotTheApprover => MoteeStatusCodes.Forbidden,
+        ApprovalOutcome.NotTheApprover or ApprovalOutcome.OwnRequest =>
+            MoteeStatusCodes.Forbidden,
         ApprovalOutcome.NotAllowed or ApprovalOutcome.Unstartable => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
@@ -203,6 +204,8 @@ public class ApprovalsController(IApprovalService approvals) : ApiControllerBase
         // already decided and deciding out of turn, and the caller can act on neither
         // without being told which.
         ApprovalOutcome.NotTheApprover => "This step is waiting on somebody else.",
+        ApprovalOutcome.OwnRequest =>
+            "This request is about you, so somebody else has to decide it.",
         ApprovalOutcome.NotAllowed => "That is not possible for this approval in its current state.",
         ApprovalOutcome.Unstartable => "That approval chain has no steps to run.",
         _ => "Could not update the approval.",

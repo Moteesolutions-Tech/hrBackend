@@ -82,6 +82,59 @@ public static class InternalApplications
             or InternalApplicationStatus.UnderReview
             or InternalApplicationStatus.Shortlisted;
 
+    // What an applicant is told, given where their candidate record has got to.
+    //
+    // The candidate is the truth and this is a summary of it. Deliberately coarser:
+    // staff see where they stand, not the hiring team's working. Offer and Interviewed
+    // both read as shortlisted because the internal vocabulary has no offer state, and
+    // inventing one would mean two funnels to keep in step.
+    //
+    // Withdrawn is not produced here at all — see Mirrors below. It is the applicant's
+    // own act and no movement on the hiring side may overwrite it.
+    public static InternalApplicationStatus StatusFor(
+        CandidateStage stage,
+        CandidateStatus status) =>
+        status == CandidateStatus.Rejected
+            ? InternalApplicationStatus.Rejected
+            : stage switch
+            {
+                CandidateStage.Applicants => InternalApplicationStatus.Submitted,
+                CandidateStage.Interview => InternalApplicationStatus.UnderReview,
+                CandidateStage.Interviewed or CandidateStage.Offer =>
+                    InternalApplicationStatus.Shortlisted,
+                CandidateStage.Hired => InternalApplicationStatus.Appointed,
+                _ => InternalApplicationStatus.Submitted,
+            };
+
+    // Whether the hiring side's view may be written over this application at all.
+    //
+    // A withdrawal is the applicant's decision and outranks everything after it: HR
+    // tidying a shortlist a week later must not turn "I pulled out" into "they turned
+    // me down", which is a different thing to have on your record.
+    public static bool Mirrors(InternalApplicationStatus current) =>
+        current != InternalApplicationStatus.Withdrawn;
+
+    // The statuses a role is open to staff in: approved but not yet advertised, plus
+    // every recruiting state.
+    //
+    // Held as data rather than as a pattern match so a database query can narrow on the
+    // same set. The board and the apply rule disagreeing is the failure to avoid here —
+    // a board offering a button that the apply route then refuses.
+    //
+    // Approved alone was the original rule, and it emptied the board the moment a role
+    // was advertised. That left staff no route in at all: applying externally means
+    // being a Candidate with an email address rather than an employee.
+    public static readonly IReadOnlyList<VacancyStatus> StatusesOpenToStaff =
+    [
+        VacancyStatus.Approved,
+        VacancyStatus.Open,
+        VacancyStatus.Interviewing,
+        VacancyStatus.OfferStage,
+    ];
+
+    public static bool IsOpenToStaff(VacancyStatus status) =>
+        StatusesOpenToStaff.Contains(status);
+
     // Whether a vacancy may be applied for. All three parts matter: a role can be
     // flagged for internal applicants and since closed, and showing it would invite
     // applications to a vacancy that has been filled.
@@ -92,7 +145,7 @@ public static class InternalApplications
     // accepted after a closing date that already refused external candidates.
     public static bool AcceptsInternalApplications(Vacancy vacancy, DateOnly today) =>
         vacancy.OpenToInternalApplicants
-        && vacancy.Status == VacancyStatus.Approved
+        && IsOpenToStaff(vacancy.Status)
         && !Vacancies.HasExpired(vacancy, today);
 
     public static InternalApplicationRefusal CanWithdraw(

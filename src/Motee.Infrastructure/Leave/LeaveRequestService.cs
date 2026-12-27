@@ -14,6 +14,8 @@ internal sealed class LeaveRequestService(
     IApprovalService approvals,
     ILeaveBalanceService balances,
     LeaveYearResolver leaveYears,
+    LeaveSchemeResolver schemes,
+    Common.TenantDay tenantDay,
     HolidayLookup holidays,
     LeaveNotices notices,
     IRequestContext requestContext,
@@ -131,6 +133,11 @@ internal sealed class LeaveRequestService(
             },
             cancellationToken);
 
+        // Whether this method is the one that decided the booking, rather than the chain.
+        // Only that case needs the decision notice raised from here: a chain that settled
+        // at submission has already told the observer, which raised it.
+        bool approvedWithoutAChain = false;
+
         if (chain.Succeeded)
         {
             booking.ApprovalInstanceId = chain.Approval!.Id;
@@ -143,6 +150,7 @@ internal sealed class LeaveRequestService(
             // owns filling up silently.
             booking.Status = LeaveRequestStatus.Approved;
             booking.DecidedAt = now;
+            approvedWithoutAChain = true;
         }
         else
         {
@@ -162,11 +170,12 @@ internal sealed class LeaveRequestService(
 
         await notices.OnRequestedAsync(booking, cancellationToken);
 
-        // A company with no chain configured has its leave approved on submission, in
-        // the branch above. The observer only fires for a chain that settles, so
-        // without this the one case where the answer is immediate is the one case
-        // nobody is told about.
-        if (booking.Status == LeaveRequestStatus.Approved)
+        // A company with no chain configured has its leave approved on submission, in the
+        // branch above, and there is no observer to raise the notice because there is no
+        // chain. A chain that approved itself at submission — every step optional and
+        // nobody to do any of them — goes through the observer instead, so testing the
+        // status here rather than which branch set it would send that one twice.
+        if (approvedWithoutAChain)
         {
             await notices.OnDecidedAsync(booking, cancellationToken);
         }
@@ -417,11 +426,51 @@ internal sealed class LeaveRequestService(
             .Select(employee => employee.DepartmentId)
             .FirstOrDefaultAsync(cancellationToken);
 
+    // For asking WorkingDays about the pattern alone. Holidays are reported separately
+    // below, each under its own name, so folding them in here would list a bank holiday
+    // twice.
+    private static readonly HashSet<DateOnly> EmptyHolidays = [];
+
+    // The week this employee is contracted to, or null when no schedule is recorded.
+    //
+    // Their allowance is already pro-rated against this same schedule — the scheme
+    // resolver reads Days.Count for it — so costing a request against a flat Monday to
+    // Friday charges a part-timer the reduction twice: once on what they are given, and
+    // again on every day they ask for.
+    //
+    // Deliberately not filtered on IsActive, to match the allowance side. A schedule
+    // switched off is still the pattern somebody is on until they are moved to another,
+    // and disagreeing with the entitlement calculation is worse than either answer.
+    private async Task<IReadOnlySet<DayOfWeek>?> PatternOfAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        Guid? scheduleId = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.Id == employeeId)
+            .Select(employee => employee.WorkScheduleId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (scheduleId is not Guid id)
+        {
+            return null;
+        }
+
+        Domain.Attendance.WorkSchedule? schedule = await dbContext.WorkSchedules
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        return schedule is null ? null : schedule.Days.Keys.ToHashSet();
+    }
+
     private async Task<Validation> ValidateAsync(
         LeaveQuoteRequest request,
         CancellationToken cancellationToken)
     {
-        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+        // The company's date, not the server's. Notice is counted from it and so is
+        // "this is backdated", and an hour's offset either side of midnight moved both
+        // by a day.
+        DateOnly today = await tenantDay.TodayAsync(cancellationToken);
         LeaveYear year = await leaveYears.ForAsync(request.StartDate, cancellationToken);
 
         List<LeaveRequestOutcome> problems = [];
@@ -436,6 +485,19 @@ internal sealed class LeaveRequestService(
         {
             return Validation.Rejected(year, LeaveRequestOutcome.InvalidDates,
                 "A half day can only be taken on a single date.");
+        }
+
+        // The scheme covering this person, for the four booking rules it carries. Asked
+        // for today rather than the start date: "how much notice do you owe" is a fact
+        // about them now, and a scheme change dated between the two would otherwise
+        // judge the request by terms they are not yet on.
+        LeaveScheme? scheme = (await schemes.ForAsync([request.EmployeeId], today, cancellationToken))
+            .SchemeOf(request.EmployeeId);
+
+        if (request.IsHalfDay && scheme is { AllowHalfDays: false })
+        {
+            return Validation.Rejected(year, LeaveRequestOutcome.InvalidDates,
+                "Your leave scheme does not allow half day leave.");
         }
 
         LeavePolicy? policy = await dbContext.LeavePolicies
@@ -468,20 +530,24 @@ internal sealed class LeaveRequestService(
 
         HashSet<DateOnly> holidayDates = [.. named.Select(holiday => holiday.Date)];
 
+        IReadOnlySet<DayOfWeek>? pattern = await PatternOfAsync(
+            request.EmployeeId, cancellationToken);
+
         decimal totalDays = WorkingDays.ForRequest(
             request.StartDate,
             request.EndDate,
             request.IsHalfDay,
             holidayDates,
-            policy.ExcludePublicHolidays);
+            policy.ExcludePublicHolidays,
+            pattern);
 
         List<LeaveNonWorkingDayDto> nonWorking = NonWorkingDays(
-            request.StartDate, request.EndDate, named, policy.ExcludePublicHolidays);
+            request.StartDate, request.EndDate, named, policy.ExcludePublicHolidays, pattern);
 
         if (totalDays <= 0m)
         {
             return Validation.Rejected(year, LeaveRequestOutcome.NoWorkingDays,
-                "Every day in that range is a weekend or a company holiday.",
+                "You are not down to work on any day in that range.",
                 nonWorking);
         }
 
@@ -490,22 +556,38 @@ internal sealed class LeaveRequestService(
         // Notice is measured from today to the first day off, and only for leave in the
         // future. Backdating sick leave is ordinary — somebody was ill last week and is
         // recording it now — and a notice rule would make that impossible.
-        if (policy.MinNoticeDays > 0 && request.StartDate > today)
+        // The scheme may only make a rule the policy already has stricter. A policy
+        // asking for no notice is a statement that notice does not apply to this kind of
+        // leave — sickness, compassionate — and a scheme-wide figure must not turn being
+        // ill into something to plan twenty-eight days ahead.
+        int minNotice = policy.MinNoticeDays > 0
+            ? Math.Max(policy.MinNoticeDays, scheme?.MinNoticeDays ?? 0)
+            : 0;
+
+        if (minNotice > 0 && request.StartDate > today)
         {
             int notice = request.StartDate.DayNumber - today.DayNumber;
 
-            if (notice < policy.MinNoticeDays)
+            if (notice < minNotice)
             {
                 problems.Add(LeaveRequestOutcome.InsufficientNotice);
-                message = $"This leave needs {policy.MinNoticeDays} days' notice; "
+                message = $"This leave needs {minNotice} days' notice; "
                     + $"you have given {notice}.";
             }
         }
 
-        if (policy.MaxConsecutiveDays > 0 && totalDays > policy.MaxConsecutiveDays)
+        // Same rule as notice: the scheme tightens a limit that exists and never creates
+        // one. A policy with no maximum is unlimited on purpose — long-term sickness is
+        // the case that matters — and a scheme-wide cap of twenty-eight days must not
+        // start refusing somebody's fourth month off sick.
+        int maxConsecutive = policy.MaxConsecutiveDays > 0 && scheme is { MaxConsecutiveDays: > 0 }
+            ? Math.Min(policy.MaxConsecutiveDays, scheme.MaxConsecutiveDays)
+            : policy.MaxConsecutiveDays;
+
+        if (maxConsecutive > 0 && totalDays > maxConsecutive)
         {
             problems.Add(LeaveRequestOutcome.TooLong);
-            message ??= $"This leave allows at most {policy.MaxConsecutiveDays} days at a time.";
+            message ??= $"This leave allows at most {maxConsecutive} days at a time.";
         }
 
         // Checked before the balance, because a blackout is about the dates rather than
@@ -571,7 +653,13 @@ internal sealed class LeaveRequestService(
         // Unpaid leave has no entitlement to run down, so a balance check would refuse
         // every request. The limit there is what a manager will agree to, which is what
         // the approval chain is for.
-        if (policy.DaysPerYear > 0m && totalDays > available)
+        // The one scheme rule that relaxes rather than tightens, and the only one with no
+        // policy equivalent to defer to. A company that has turned it on has decided a
+        // negative balance is theirs to allow, so how far somebody may go into next
+        // year's allowance becomes a question for the approver.
+        bool allowNegative = scheme is { AllowNegativeBalance: true };
+
+        if (policy.DaysPerYear > 0m && totalDays > available && !allowNegative)
         {
             problems.Add(LeaveRequestOutcome.InsufficientBalance);
             message ??= $"You have {available} days left and asked for {totalDays}.";
@@ -594,15 +682,30 @@ internal sealed class LeaveRequestService(
         DateOnly start,
         DateOnly end,
         IReadOnlyList<(DateOnly Date, string Name)> holidays,
-        bool excludeHolidays)
+        bool excludeHolidays,
+        IReadOnlySet<DayOfWeek>? pattern = null)
     {
         List<LeaveNonWorkingDayDto> days = [];
 
         for (DateOnly day = start; day <= end; day = day.AddDays(1))
         {
-            if (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            // Asked of WorkingDays rather than decided here, so the breakdown and the
+            // figure it explains cannot disagree about which days were free.
+            if (!WorkingDays.IsWorkingDay(day, EmptyHolidays, false, pattern))
             {
-                days.Add(new LeaveNonWorkingDayDto { Date = day, Reason = "Weekend" });
+                days.Add(new LeaveNonWorkingDayDto
+                {
+                    Date = day,
+
+                    // "Weekend" is still the honest word for most people. Somebody on a
+                    // three-day week is not having a four-day weekend, and saying so
+                    // would read as a mistake on their own screen.
+                    Reason = pattern is { Count: > 0 }
+                        && day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+                            ? "Not a working day for you"
+                            : "Weekend",
+                });
+
                 continue;
             }
 

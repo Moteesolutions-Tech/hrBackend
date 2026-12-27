@@ -32,6 +32,8 @@ public class EmployeesController(
 
     private const string MedicalModule = "employee.medical";
 
+    private const string PayModule = "employee.pay";
+
     // The filing module, not this one: what is on somebody's file is a documents
     // question asked from a profile, and whoever cannot see filing at all should not
     // reach it by way of an employee id.
@@ -39,6 +41,9 @@ public class EmployeesController(
 
     private const string MedicalDenied =
         "You do not have permission to record medical details for an employee.";
+
+    private const string PayDenied =
+        "You do not have permission to record what an employee is paid.";
 
     // A guard against a runaway upload, not a business limit. Each row is a separate
     // round trip, so a very large file would hold the request open for minutes.
@@ -423,6 +428,11 @@ public class EmployeesController(
                 string.Join(" ", validation.Errors.Select(error => error.ErrorMessage)));
         }
 
+        if (request.StartingSalary is not null && !await CanWritePayAsync(cancellationToken))
+        {
+            return Failure<object>(MoteeStatusCodes.Forbidden, PayDenied);
+        }
+
         // The same rule as the manual form: an invitation is somebody being taken on,
         // and the invite screen asks for a manager for exactly this reason.
         if (request.ManagerId is null && await employees.NeedsManagerAsync(cancellationToken))
@@ -583,10 +593,21 @@ public class EmployeesController(
             : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
     }
 
+    // Pay rides inside the invite form the same way the medical block rides inside the
+    // employee form, and for the same reason the endpoint's own permission cannot
+    // express it: HrManager, LineManager and Recruiter all hold organization.employees
+    // and none of them holds employee.pay, so inviting somebody was a way to set a
+    // salary without the permission that exists for exactly that.
+    private async Task<bool> CanWritePayAsync(CancellationToken cancellationToken) =>
+        await HoldsAsync(PayModule, cancellationToken);
+
     // The medical block rides inside the employee form, so the endpoint's own
     // permission cannot express it: someone may create employees without being
     // allowed to record health data. Resolved the same way the handler does.
-    private async Task<bool> CanWriteMedicalAsync(CancellationToken cancellationToken)
+    private Task<bool> CanWriteMedicalAsync(CancellationToken cancellationToken) =>
+        HoldsAsync(MedicalModule, cancellationToken);
+
+    private async Task<bool> HoldsAsync(string module, CancellationToken cancellationToken)
     {
         if (!Guid.TryParse(User.FindFirst(MoteeClaimTypes.Subject)?.Value, out Guid userId))
         {
@@ -599,7 +620,7 @@ public class EmployeesController(
         // role claim here instead is what silently denied this to everyone once
         // permissions moved into access levels.
         return held.IsOwner
-            || AccessDecision.Resolve(held.Permissions, MedicalModule, PermissionAction.Edit)
+            || AccessDecision.Resolve(held.Permissions, module, PermissionAction.Edit)
                 .Kind != DataScopeKind.None;
     }
 
