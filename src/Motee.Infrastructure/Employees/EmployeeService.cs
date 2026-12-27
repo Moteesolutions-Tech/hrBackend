@@ -22,6 +22,7 @@ internal sealed class EmployeeService(
     Application.Onboarding.IOnboardingDay day,
     Authorization.EmployeeReach reach,
     Application.Compensation.ICompensationService compensation,
+    Common.AccountDoor accounts,
     TimeProvider timeProvider) : IEmployeeService
 {
     public async Task<PagedResult<EmployeeListItemDto>> ListAsync(
@@ -612,6 +613,28 @@ internal sealed class EmployeeService(
 
         employee.Status = status;
         employee.UpdatedAt = now;
+
+        // The account follows the employment.
+        //
+        // Nothing in the authentication path reads this row, so without these two calls
+        // marking somebody Deleted changed HR's record of them and left their password
+        // working. Both ends matter: somebody taken back on and still locked out has no
+        // way to tell why, and no screen that explains it.
+        //
+        // Before the save, so the employee row and the door it controls land together.
+        if (status is EmployeeStatus.Deleted or EmployeeStatus.Inactive)
+        {
+            await accounts.CloseAsync(
+                id,
+                status == EmployeeStatus.Deleted
+                    ? "Employee record deleted."
+                    : "No longer employed here.",
+                cancellationToken);
+        }
+        else if (status == EmployeeStatus.Active)
+        {
+            await accounts.ReopenAsync(id, cancellationToken);
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
 

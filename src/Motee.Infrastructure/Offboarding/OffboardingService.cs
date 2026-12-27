@@ -15,7 +15,7 @@ internal sealed class OffboardingService(
     MoteeDbContext dbContext,
     IRequestContext requestContext,
     ICurrentEmployee currentEmployee,
-    IRefreshTokenService refreshTokens,
+    Common.AccountDoor accounts,
     IWorkflowTrigger workflows,
     TimeProvider timeProvider) : IOffboardingService
 {
@@ -367,8 +367,8 @@ internal sealed class OffboardingService(
                 // And the door closes. Outside the lifecycle guard above on purpose: an
                 // employee row that cannot move to Inactive is a reason to look at the
                 // record, never a reason to leave a leaver able to sign in.
-                await CloseAccountAsync(
-                    record.EmployeeId, "Left the company.", now, cancellationToken);
+                await accounts.CloseAsync(
+                    record.EmployeeId, "Left the company.", cancellationToken);
 
                 break;
 
@@ -387,7 +387,7 @@ internal sealed class OffboardingService(
 
                 // If access was already cut, it comes back — otherwise withdrawing a
                 // resignation leaves somebody employed and locked out.
-                await ReopenAccountAsync(record.EmployeeId, now, cancellationToken);
+                await accounts.ReopenAsync(record.EmployeeId, cancellationToken);
 
                 break;
 
@@ -474,10 +474,9 @@ internal sealed class OffboardingService(
 
         DateTimeOffset revokedAt = timeProvider.GetUtcNow();
 
-        await CloseAccountAsync(
+        await accounts.CloseAsync(
             record.EmployeeId,
             "System access revoked during exit.",
-            revokedAt,
             cancellationToken);
 
         record.SystemAccessRevokedAt = revokedAt;
@@ -728,65 +727,6 @@ internal sealed class OffboardingService(
 
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
-
-    // The membership is the door. Suspending it is what actually stops a leaver getting
-    // back in: the login path reads membership status and never looks at the employee
-    // row, so marking somebody Inactive on its own leaves their password working.
-    //
-    // Found through employee_id, whose unique index makes it a single answer, and the
-    // row carries its own tenant — so the sessions that go are this company's, while the
-    // same address keeps working at its other employer.
-    private async Task CloseAccountAsync(
-        Guid employeeId,
-        string reason,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        if (await MembershipAsync(employeeId, cancellationToken) is not TenantMembership membership)
-        {
-            return;
-        }
-
-        membership.Status = MembershipStatus.Suspended;
-        membership.StatusReason = reason;
-        membership.StatusChangedByUserId = CurrentUser();
-        membership.StatusChangedAt = now;
-
-        // Their refresh tokens go with it. The access token they are holding still works
-        // until it expires — fifteen minutes — because the alternative is checking a
-        // revocation list on every request for the sake of one rare event.
-        await refreshTokens.RevokeForTenantAsync(
-            membership.UserId, membership.TenantId, cancellationToken);
-    }
-
-    // Only from Suspended, which is the state this module sets. A membership Locked for
-    // a reason of its own — an investigation — is not offboarding's to lift, so somebody
-    // who withdraws their notice mid-investigation stays locked until an administrator
-    // says otherwise.
-    private async Task ReopenAccountAsync(
-        Guid employeeId,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        if (await MembershipAsync(employeeId, cancellationToken)
-            is not { Status: MembershipStatus.Suspended } membership)
-        {
-            return;
-        }
-
-        membership.Status = MembershipStatus.Active;
-        membership.StatusReason = null;
-        membership.StatusChangedByUserId = CurrentUser();
-        membership.StatusChangedAt = now;
-    }
-
-    private Task<TenantMembership?> MembershipAsync(
-        Guid employeeId,
-        CancellationToken cancellationToken) =>
-        dbContext.TenantMemberships
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(
-                membership => membership.EmployeeId == employeeId, cancellationToken);
 
     private static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

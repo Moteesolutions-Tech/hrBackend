@@ -95,6 +95,11 @@ public static class DependencyInjection
         // company it was asked about, and a request serves one company.
         services.AddScoped<Common.TenantDay>();
 
+        // Opening and shutting somebody's way in, as one answer rather than one per
+        // module. Offboarding had the only correct version and kept it private, so
+        // deleting an employee closed nothing.
+        services.AddScoped<Common.AccountDoor>();
+
         // Keeps a staff applicant's own view level with the candidate record the
         // hiring team is working.
         services.AddScoped<Recruitment.InternalApplicationMirror>();
