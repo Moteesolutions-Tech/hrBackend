@@ -34,6 +34,14 @@ internal sealed class OffboardingRecordConfiguration : IEntityTypeConfiguration<
         builder.HasIndex(record => new { record.TenantId, record.Status })
             .HasDatabaseName("ix_offboarding_tenant_status");
 
+        // No foreign key to the approval instance, matching onboarding and sickness: the
+        // link is one-way, a module knows its approval and the engine knows nothing of
+        // its modules, and a constraint here would be the engine's schema depending on
+        // offboarding's. Indexed because the observer arrives holding the approval and
+        // has to find the record from it.
+        builder.HasIndex(record => record.ApprovalInstanceId)
+            .HasDatabaseName("ix_offboarding_approval");
+
         // One live exit per person. A filtered unique index rather than a check in code
         // alone, because two clicks a second apart both pass the check and the second
         // insert is what has to fail.

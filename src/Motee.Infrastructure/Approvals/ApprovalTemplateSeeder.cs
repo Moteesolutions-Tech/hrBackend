@@ -32,6 +32,66 @@ internal sealed class ApprovalTemplateSeeder(MoteeDbContext dbContext, TimeProvi
         SeedLoanRequest(tenantId, now, financeAccessLevelId, hrAccessLevelId);
         SeedLeaveRequest(tenantId, now, hrManagerAccessLevelId);
         SeedSalaryChange(tenantId, now, financeAccessLevelId, hrAccessLevelId);
+        SeedOffboardingClearance(tenantId, now, hrAccessLevelId);
+    }
+
+    // The line manager, then HR Admin.
+    //
+    // Two steps, and deliberately shorter than the salary chain: a resignation has
+    // already happened. Nobody is deciding whether the person may leave — they are
+    // deciding whether the company accepts the date and is ready to start the exit work,
+    // which is a question for the person they report to and then for HR.
+    //
+    // HR Admin rather than HR Manager, matching the money chains, because an exit touches
+    // final pay and the access that goes with it.
+    //
+    // Unlike the salary chain, OffboardingService does not refuse an exit when this
+    // resolves to nobody — it falls back to the single approval the module has always
+    // had. A raise can wait for a chain to be configured; a resignation cannot, because
+    // it is a fact that has already occurred and refusing to record it helps nobody.
+    private void SeedOffboardingClearance(
+        Guid tenantId,
+        DateTimeOffset now,
+        Guid? hrAccessLevelId)
+    {
+        Guid templateId = Guid.NewGuid();
+
+        dbContext.ApprovalTemplates.Add(new ApprovalTemplate
+        {
+            Id = templateId,
+            TenantId = tenantId,
+            DocumentType = ApprovalDocumentTypes.OffboardingClearance,
+            Name = "Standard exit approval",
+            Description = "The line manager accepts the notice, then HR approves the exit.",
+            IsDefault = true,
+            IsSystem = false,
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+
+        // Optional, like every positional step here: a leaver who reports to nobody is
+        // ordinary, and a required step would leave their exit waiting on a person who
+        // does not exist while their last day arrives anyway.
+        Add(
+            templateId,
+            tenantId,
+            0,
+            "Line manager approval",
+            ApproverResolver.LineManager,
+            required: false);
+
+        if (hrAccessLevelId is Guid hr)
+        {
+            Add(
+                templateId,
+                tenantId,
+                1,
+                "HR approval",
+                ApproverResolver.Role,
+                required: true,
+                roleId: hr);
+        }
     }
 
     // The line manager, then HR, then Finance.

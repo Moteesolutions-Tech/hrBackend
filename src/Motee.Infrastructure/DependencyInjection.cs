@@ -298,6 +298,12 @@ public static class DependencyInjection
             Application.Approvals.IApprovalObserver, Onboarding.OnboardingApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Compensation.SalaryApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Offboarding.OffboardingApprovalObserver>();
+
+        // Starting the exit workflow, which both routes to the same decision need: the
+        // module's own approve button and the last step of a chain.
+        services.AddScoped<Offboarding.ExitWorkflow>();
         services.AddScoped<Application.Platform.IPlatformService, Platform.PlatformService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
         services.AddScoped<IAssetService, AssetService>();
