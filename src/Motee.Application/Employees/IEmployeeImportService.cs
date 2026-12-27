@@ -83,6 +83,31 @@ public sealed record EmployeeImportRow
 
     public string? Grade { get; init; }
 
+    // What each person is on. Gated on employee.pay like the other two intake doors,
+    // and a file carrying any of these is refused outright without it rather than
+    // imported with the figures stripped: two hundred rows coming back "200 imported"
+    // having quietly dropped every salary is worse than a refusal, because nothing
+    // tells anybody to look.
+    public decimal? StartingSalary { get; init; }
+
+    public string? Currency { get; init; }
+
+    public Domain.Compensation.SalaryPeriod? SalaryPeriod { get; init; }
+
+    // When this salary began, where that is not the day they joined.
+    //
+    // An import is mostly existing staff, and for them the two dates are routinely
+    // different: somebody who joined in 2022 and was last raised in January 2026 has a
+    // current salary that started in 2026. Dating it from 2022 would put four years of
+    // pay history on a figure they were not on, which is worse than having no history
+    // at all — it reads as fact.
+    //
+    // Blank falls back to StartDate, so no row carries two answers. A row with a salary
+    // and neither date is refused by name rather than dated from today: a migrated
+    // employee's pay almost certainly did not begin on the day the file was uploaded,
+    // and guessing is how a company ends up with a history nobody can trust.
+    public DateOnly? SalaryEffectiveDate { get; init; }
+
     // One piece of kit per row, matching the onboarding template. Anything more goes
     // through the assets module.
     public string? AssetTag { get; init; }

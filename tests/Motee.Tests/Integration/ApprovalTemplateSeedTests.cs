@@ -109,13 +109,67 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
         Assert.All(template.Steps, step => Assert.False(step.Required));
     }
 
+    // Modelled on the headcount chain rather than the expense one: an expense claim is
+    // spending that has already happened, and a salary is a cost the company takes on
+    // indefinitely. Three steps because three different questions are being asked —
+    // whether the person has earned it, whether the policy allows it, and whether the
+    // budget carries it.
+    [SkippableFact]
+    public async Task ASalaryChangeGoesToTheLineManagerThenHrThenFinance()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto template = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.SalaryChange));
+
+        Assert.True(template.IsDefault);
+        Assert.True(template.IsActive);
+        Assert.Equal(3, template.Steps.Count);
+
+        // Optional, for the reason every positional step here is: somebody who reports
+        // to nobody yet would otherwise have their raise stranded behind a person who
+        // does not exist.
+        Assert.Equal(ApproverResolver.LineManager, template.Steps[0].Approver);
+        Assert.False(template.Steps[0].Required);
+
+        // Both required, and both naming a level rather than a person. Required because
+        // this is money the company commits to indefinitely, and a step that could be
+        // skipped for want of a configured person is a raise nobody checked.
+        Assert.All(template.Steps.Skip(1), step =>
+        {
+            Assert.Equal(ApproverResolver.Role, step.Approver);
+            Assert.NotNull(step.RoleId);
+            Assert.True(step.Required);
+        });
+
+        // Which levels, not merely that there are some.
+        //
+        // This is the assertion that matters, and asserting only RoleId != null is what
+        // let the first version of this chain route its HR step to HR Manager — a level
+        // that does not hold employee.pay, so the person asked to check a salary against
+        // the pay policy could not open a screen that shows pay. HR Admin does hold it,
+        // and is who the loan chain — the other money chain — already asks.
+        await using MoteeDbContext read = fixture.CreateContext();
+
+        Dictionary<Guid, string?> slugs = await read.AccessLevels
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .ToDictionaryAsync(level => level.Id, level => level.TemplateSlug);
+
+        Assert.Equal(
+            ["hrAdmin", "finance"],
+            template.Steps.Skip(1).Select(step => slugs[step.RoleId!.Value]));
+    }
+
     // A screen full of templates for job vacancies and contracts — neither of which
     // the product does — teaches people the screen lies. A category gets a default when
     // the module that starts it exists, and gains one the day that module ships.
     //
-    // Expenses earned its place here when the claims module landed, and headcount
-    // requests when theirs did. The seven document types still absent have not, and
-    // this is what keeps them out.
+    // Expenses earned its place here when the claims module landed, headcount requests
+    // when theirs did, and salary changes when compensation did. The document types
+    // still absent have not, and this is what keeps them out.
     [SkippableFact]
     public async Task NothingIsSeededForModulesThatDoNotExist()
     {
@@ -131,6 +185,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
                 ApprovalDocumentTypes.LeaveRequest,
                 ApprovalDocumentTypes.LoanRequest,
                 ApprovalDocumentTypes.Onboarding,
+                ApprovalDocumentTypes.SalaryChange,
                 ApprovalDocumentTypes.WorkforceRequest,
             ],
             all.Select(template => template.DocumentType)
@@ -190,8 +245,8 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
             await unfiltered.ApprovalTemplates.IgnoreQueryFilters().ToListAsync();
 
         // One per module that starts a chain — onboarding, expense claims,
-        // headcount requests, staff loans and leave.
-        Assert.Equal(5, templates.Count);
+        // headcount requests, staff loans, leave and salary changes.
+        Assert.Equal(6, templates.Count);
         Assert.All(templates, template => Assert.Equal(tenantId, template.TenantId));
 
         Assert.All(

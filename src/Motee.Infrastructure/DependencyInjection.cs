@@ -131,6 +131,9 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Expenses.IExpenseClaimService, Expenses.ExpenseClaimService>();
         services.AddScoped<
+            Application.Compensation.ICompensationService,
+            Compensation.CompensationService>();
+        services.AddScoped<
             Application.Documents.IDocumentService, Documents.DocumentService>();
         services.AddScoped<
             Application.Contracts.IContractService, Contracts.ContractService>();
@@ -288,6 +291,8 @@ public static class DependencyInjection
             Application.Approvals.IApprovalObserver, Recruitment.VacancyApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Onboarding.OnboardingApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Compensation.SalaryApprovalObserver>();
         services.AddScoped<Application.Platform.IPlatformService, Platform.PlatformService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
         services.AddScoped<IAssetService, AssetService>();

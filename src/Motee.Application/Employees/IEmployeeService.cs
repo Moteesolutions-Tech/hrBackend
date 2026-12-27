@@ -206,6 +206,30 @@ public sealed record EmployeeRequest : SelfProfileRequest
     public IReadOnlyList<AssetRequest>? Assets { get; init; }
 
     public EmployeeStatus Status { get; init; } = EmployeeStatus.Pending;
+
+    // What they are being hired on.
+    //
+    // All three optional and all three ignored unless the caller holds employee.pay,
+    // which EmployeesController checks: this form is also the one a recruiter fills
+    // in, and the salary box on it is drawn for them only when they may use it.
+    //
+    // The invitation path has carried these since recruitment started handing over
+    // accepted offers; this is the other door into an employee record, and HR typing
+    // somebody in by hand had nowhere to put the figure at all.
+    public decimal? StartingSalary { get; init; }
+
+    public string? Currency { get; init; }
+
+    public Domain.Compensation.SalaryPeriod SalaryPeriod { get; init; } =
+        Domain.Compensation.SalaryPeriod.Yearly;
+
+    // When the figure above began, where that is not StartDate.
+    //
+    // Only the import sends one, and only for existing staff — somebody who joined in
+    // 2022 and was last raised in 2026 has a current salary that did not start when
+    // they did. Null falls back to StartDate, so the ordinary case carries one date and
+    // one answer.
+    public DateOnly? SalaryEffectiveDate { get; init; }
 }
 
 public sealed record EmployeeResult

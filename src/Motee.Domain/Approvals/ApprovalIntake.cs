@@ -2,13 +2,13 @@ namespace Motee.Domain.Approvals;
 
 // Raising a request of a type that has no module of its own.
 //
-// Six of the eleven built-in document types were decorative: a tenant could save a
-// chain against "promotion_request" and nothing would ever start one. Intake is what
-// makes them work, and the reason it can is that for these types the approval *is* the
+// Six of the built-in document types were decorative: a tenant could save a chain
+// against "promotion_request" and nothing would ever start one. Intake is what makes
+// them work, and the reason it can is that for these types the approval *is* the
 // record. There is no promotion row waiting to be approved — the request, its fields and
 // its decision are the whole thing.
 //
-// Which is also why the other five are refused. A module-driven type is one where
+// Which is also why the rest are refused. A module-driven type is one where
 // something creates the record first and then asks for a decision on it: leave reserves
 // days against a balance, an expense claim takes a reference, a loan computes a
 // repayment schedule. Raising one of those through a generic form would produce an
@@ -65,6 +65,7 @@ public static class ApprovalIntake
         ApprovalDocumentTypes.Onboarding,
         ApprovalDocumentTypes.WorkforceRequest,
         ApprovalDocumentTypes.SicknessAbsence,
+        ApprovalDocumentTypes.SalaryChange,
     ];
 
     public static bool IsModuleDriven(string? documentType) =>

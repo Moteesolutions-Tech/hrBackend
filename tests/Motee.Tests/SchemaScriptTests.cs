@@ -188,7 +188,8 @@ public partial class SchemaScriptTests
                 // is a free-text status column or a word that is not an enum at all, and
                 // guessing about those would make this test noise.
                 if (!known.Contains(value)
-                    && known.Any(name => name.Equals(value, StringComparison.OrdinalIgnoreCase)))
+                    && known.Any(name => name.Equals(value, StringComparison.OrdinalIgnoreCase))
+                    && !IsSlug(sql, match.Index))
                 {
                     offenders.Add($"{Path.GetFileName(file)}: '{value}'");
                 }
@@ -206,6 +207,21 @@ public partial class SchemaScriptTests
     // nothing nearby says which column it lands in.
     [GeneratedRegex(@"'(?<value>[A-Za-z]{2,40})'")]
     private static partial Regex QuotedStatus();
+
+    // A value compared against a *_slug column, which is the one place a camelCased
+    // enum name is correct rather than mis-cased.
+    //
+    // Role.ToSlug lowercases the first character — Role.HrManager becomes 'hrManager' —
+    // so a slug matched against access_levels.template_slug looks to the check above
+    // exactly like the mistake it exists to catch. Narrowed to the column rather than
+    // to the values, because the check is worth keeping sharp everywhere else: a status
+    // written in the wrong case matches no row and fails silently.
+    private static bool IsSlug(string sql, int at)
+    {
+        int lineStart = sql.LastIndexOf('\n', Math.Min(at, sql.Length - 1)) + 1;
+
+        return sql[lineStart..at].Contains("_slug", StringComparison.Ordinal);
+    }
 
     [Fact]
     public void EveryTableAndColumnIsSnakeCase()
