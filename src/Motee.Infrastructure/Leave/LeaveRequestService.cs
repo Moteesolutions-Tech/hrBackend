@@ -211,6 +211,21 @@ internal sealed class LeaveRequestService(
             return LeaveRequestResult.Failed(refusal);
         }
 
+        // Checked here and not in CancelAsync, which HR reaches too. The date rule is
+        // about who is cancelling rather than about the booking: an employee handing
+        // themselves back a week they have already spent away is the thing being
+        // stopped, and HR correcting the same record is ordinary work.
+        DateOnly start = await dbContext.LeaveRequests
+            .AsNoTracking()
+            .Where(request => request.Id == id)
+            .Select(request => request.StartDate)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (start <= await tenantDay.TodayAsync(cancellationToken))
+        {
+            return LeaveRequestResult.Failed(LeaveRequestOutcome.AlreadyStarted);
+        }
+
         return await CancelAsync(id, reason, cancellationToken);
     }
 
@@ -553,9 +568,8 @@ internal sealed class LeaveRequestService(
 
         string? message = null;
 
-        // Notice is measured from today to the first day off, and only for leave in the
-        // future. Backdating sick leave is ordinary — somebody was ill last week and is
-        // recording it now — and a notice rule would make that impossible.
+        // Notice is measured from today to the first day off.
+        //
         // The scheme may only make a rule the policy already has stricter. A policy
         // asking for no notice is a statement that notice does not apply to this kind of
         // leave — sickness, compassionate — and a scheme-wide figure must not turn being
@@ -564,15 +578,26 @@ internal sealed class LeaveRequestService(
             ? Math.Max(policy.MinNoticeDays, scheme?.MinNoticeDays ?? 0)
             : 0;
 
-        if (minNotice > 0 && request.StartDate > today)
+        // Every date is measured, including today and dates already past. This used to
+        // be guarded by StartDate > today, which exempted the first day from the rule
+        // entirely: a fortnight's notice was satisfied by asking on the morning, and a
+        // backdated request escaped it altogether. What protects backdated sickness is
+        // the policy's own zero above, which is the rule saying so — not a date guard
+        // that silently exempts every policy that does ask for notice.
+        if (minNotice > 0)
         {
             int notice = request.StartDate.DayNumber - today.DayNumber;
 
             if (notice < minNotice)
             {
                 problems.Add(LeaveRequestOutcome.InsufficientNotice);
-                message = $"This leave needs {minNotice} days' notice; "
-                    + $"you have given {notice}.";
+
+                // A start date in the past has not been given short notice; it has been
+                // given none, and saying "you have given -3" reads as a bug.
+                message = notice < 0
+                    ? $"This leave needs {minNotice} days' notice and has already started."
+                    : $"This leave needs {minNotice} days' notice; "
+                        + $"you have given {notice}.";
             }
         }
 

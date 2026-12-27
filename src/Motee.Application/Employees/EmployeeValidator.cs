@@ -134,5 +134,13 @@ public sealed class MedicalValidator : AbstractValidator<MedicalRequest>
         RuleFor(request => request.Medications).MaximumLength(1000);
         RuleFor(request => request.DietaryRequirements).MaximumLength(1000);
         RuleFor(request => request.AccessibilityNeeds).MaximumLength(1000);
+
+        // Shorter than the free-text fields above, and each matching its column: these
+        // three are a name, a phone number and a practice, not notes. Without them a
+        // long value passed validation and died on the column instead, which reaches
+        // the caller as a server error rather than as something they can fix.
+        RuleFor(request => request.DoctorName).MaximumLength(200);
+        RuleFor(request => request.DoctorPhone).MaximumLength(40);
+        RuleFor(request => request.DoctorPractice).MaximumLength(200);
     }
 }

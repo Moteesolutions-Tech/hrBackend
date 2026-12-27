@@ -456,11 +456,35 @@ public class CompensationServiceTests(PostgresFixture fixture)
         Assert.Equal(CompensationOutcome.AmountNotPositive, asked.Outcome);
     }
 
-    // "Starting" is the figure they were hired on, written once at intake. One raised
-    // through the approval path would land after changes that already happened and
-    // leave the record claiming they started twice, on different money.
+    // The one door left for somebody already on the system.
+    //
+    // There is deliberately no backfill, so everybody who joined before any of this
+    // existed has no history at all — and intake is the only other place a starting
+    // salary is written. Without this, HR opens an existing employee's pay screen,
+    // sees nothing recorded, and has no way at all to put it right.
     [SkippableFact]
-    public async Task AStartingSalaryCannotBeRaisedForApproval()
+    public async Task AStartingSalaryCanBeRaisedForSomebodyWithNoneRecorded()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SalaryChangeResult asked = await Resolve<ICompensationService>(provider)
+            .RequestAsync(
+                _employeeId,
+                Raise(changeType: SalaryChangeType.Starting, startsInDays: -365),
+                Viewer.Everything);
+
+        Assert.True(asked.Succeeded, asked.Outcome.ToString());
+        Assert.Equal(SalaryChangeType.Starting, asked.Change!.ChangeType);
+
+        // Nothing came before it, which is the whole reason it was allowed.
+        Assert.Null(asked.Change.PreviousAmount);
+    }
+
+    // "Starting" is the figure they were hired on, and only ever the first entry. One
+    // raised against a record that already has history would land after changes that
+    // already happened and leave it claiming they started twice, on different money.
+    [SkippableFact]
+    public async Task AStartingSalaryCannotBeRaisedOverHistoryThatExists()
     {
         await using ServiceProvider provider = await ArrangeAsync();
         await StartingAsync(provider);

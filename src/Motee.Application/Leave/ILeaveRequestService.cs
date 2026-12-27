@@ -122,6 +122,14 @@ public enum LeaveRequestOutcome
     // Already decided, or already withdrawn.
     NotCancellable,
 
+    // The first day off has arrived, so there is nothing left to call off. Cancelling
+    // restores the days, and leave that has been taken must not come back as balance.
+    //
+    // Only an employee cancelling their own hits this. HR keeps the power for the whole
+    // of it: somebody recalled from holiday, or an absence reclassified as sickness, is
+    // a record being corrected rather than a balance being rewritten.
+    AlreadyStarted,
+
     // Not waiting any more, so there is nothing to amend. Approved leave is changed by
     // cancelling and rebooking, which leaves a record that it changed.
     NotAmendable,

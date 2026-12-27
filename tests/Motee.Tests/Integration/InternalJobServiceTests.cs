@@ -615,6 +615,83 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Assert.Equal(InternalApplicationStatus.Withdrawn, await StatusAsync(_adaId));
     }
 
+    // Re-applying after pulling out is a second application against the same shortlist
+    // row, because the candidate is deliberately reused. The mirror then had two to
+    // choose from and no rule for choosing: landing on the old withdrawn one it saw a
+    // withdrawal it must not overwrite and returned having written nothing, so the live
+    // application sat at "Submitted" however far the hiring team moved them.
+    [SkippableFact]
+    public async Task TheMirrorFollowsTheLiveApplicationAfterAReapply()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        Assert.True((await Jobs(provider)
+            .WithdrawAsync(first.Application.Id, _adaId)).Succeeded);
+
+        InternalApplicationResult again = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.True((await Candidates(provider)
+            .MoveAsync(candidateId, CandidateStage.Interview)).Succeeded);
+
+        Assert.Equal(
+            InternalApplicationStatus.UnderReview,
+            await StatusOfAsync(again.Application!.Id));
+
+        // And the withdrawal is still a withdrawal. It is a fact about what they did,
+        // not a slot to be reused by the next round.
+        Assert.Equal(
+            InternalApplicationStatus.Withdrawn,
+            await StatusOfAsync(first.Application.Id));
+    }
+
+    // Re-applying after a refusal is accepted and then goes nowhere, which is worth
+    // pinning until it is decided rather than leaving as a surprise.
+    //
+    // The shortlist row is reused, and a rejected candidate does not move — restoring
+    // one is a separate, deliberate act by design. So the second application is live,
+    // sits against a rejected candidate, and the hiring team cannot advance it without
+    // first putting the candidate back. Nothing tells them that.
+    //
+    // Whether applying again should restore the candidate is a decision about what HR
+    // sees on the board, not something to infer here.
+    [SkippableFact]
+    public async Task ReapplyingAfterARefusalLeavesTheCandidateRejected()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        Assert.True((await Candidates(provider)
+            .RejectAsync(candidateId, "Stronger field this round.")).Succeeded);
+
+        InternalApplicationResult again = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.True(again.Succeeded, again.Refusal.ToString());
+
+        // Accepted, and the same shortlist row as before.
+        Assert.Equal(candidateId, again.Application!.CandidateId);
+
+        // Which cannot be moved on, so the new application cannot progress.
+        Assert.Equal(
+            MoveRefusal.Rejected,
+            (await Candidates(provider)
+                .MoveAsync(candidateId, CandidateStage.Interview)).Refusal);
+    }
+
     // Somebody who already applied through the public form is one person, not two rows
     // on the same shortlist.
     [SkippableFact]
@@ -664,5 +741,14 @@ public class InternalJobServiceTests(PostgresFixture fixture)
 
         return (await read.InternalApplications
             .FirstAsync(row => row.EmployeeId == employeeId)).Status;
+    }
+
+    // By application rather than by person, for the cases that deliberately have two.
+    private async Task<InternalApplicationStatus> StatusOfAsync(Guid applicationId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.InternalApplications
+            .FirstAsync(row => row.Id == applicationId)).Status;
     }
 }

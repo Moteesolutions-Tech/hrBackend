@@ -23,9 +23,24 @@ internal sealed class InternalApplicationMirror(
     // land together.
     public async Task ReflectAsync(Candidate candidate, CancellationToken cancellationToken)
     {
-        InternalApplication? application = await dbContext.InternalApplications
-            .FirstOrDefaultAsync(
-                row => row.CandidateId == candidate.Id, cancellationToken);
+        // One shortlist row can carry more than one application: re-applying after
+        // pulling out or being turned down reuses the candidate on purpose, so somebody
+        // may have a closed application and a live one against the same vacancy.
+        //
+        // The live one is what this is about, and it is chosen by being live rather than
+        // by being newest — two applications submitted on the same day carry the same
+        // timestamp, so a date alone does not order them. Picking arbitrarily was the
+        // bug: on the closed row the mirror either refused to write, leaving the live
+        // application frozen at "Submitted", or wrote the new stage onto a rejection and
+        // put somebody back in a running they were out of.
+        List<InternalApplication> applications = await dbContext.InternalApplications
+            .Where(row => row.CandidateId == candidate.Id)
+            .ToListAsync(cancellationToken);
+
+        InternalApplication? application = applications
+            .OrderByDescending(row => InternalApplications.IsOpen(row.Status))
+            .ThenByDescending(row => row.SubmittedAt)
+            .FirstOrDefault();
 
         if (application is null || !InternalApplications.Mirrors(application.Status))
         {

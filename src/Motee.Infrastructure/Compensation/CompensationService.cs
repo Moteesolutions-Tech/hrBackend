@@ -188,20 +188,24 @@ internal sealed class CompensationService(
             return SalaryChangeResult.Failed(CompensationOutcome.CurrencyMissing);
         }
 
-        // A starting salary is not something anybody approves. It is written once, at
-        // intake, and only as the first entry — one raised here would land after
-        // changes that already happened and claim they started twice.
-        if (request.ChangeType == SalaryChangeType.Starting)
-        {
-            return SalaryChangeResult.Failed(CompensationOutcome.NotAStartingSalary);
-        }
-
         if (!await ReachesAsync(employeeId, viewer, cancellationToken))
         {
             return SalaryChangeResult.Failed(CompensationOutcome.NoEmployeeRecord);
         }
 
         SalaryChange[] existing = await ChangesAsync(employeeId, cancellationToken);
+
+        // A starting salary is the first entry or it is nothing.
+        //
+        // Against a record that already has history it would land behind changes that
+        // already happened and claim their pay started twice. Against one with none it
+        // is the only route there is: intake writes the other, and everybody already on
+        // the system when this was built came in before it, with no backfill. Refusing
+        // it there left HR looking at an empty pay screen with nothing they could do.
+        if (request.ChangeType == SalaryChangeType.Starting && existing.Length > 0)
+        {
+            return SalaryChangeResult.Failed(CompensationOutcome.NotAStartingSalary);
+        }
 
         if (existing.Any(change =>
             change.Status == SalaryChangeStatus.PendingApproval))
