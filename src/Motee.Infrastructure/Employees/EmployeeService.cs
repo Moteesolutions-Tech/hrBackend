@@ -21,6 +21,7 @@ internal sealed class EmployeeService(
     Application.Onboarding.IOnboardingService onboarding,
     Application.Onboarding.IOnboardingDay day,
     Authorization.EmployeeReach reach,
+    Application.Compensation.ICompensationService compensation,
     TimeProvider timeProvider) : IEmployeeService
 {
     public async Task<PagedResult<EmployeeListItemDto>> ListAsync(
@@ -457,6 +458,26 @@ internal sealed class EmployeeService(
         }
 
         await LinkExistingUserAsync(employee, cancellationToken);
+
+        // The opening figure, where HR typed one in. After the save, because the pay
+        // row has a foreign key to the employee — and the hire stands whatever happens
+        // here, which is why the result is not checked: a refused salary must not
+        // unmake a person who has already been onboarded and sent their pack.
+        if (request.StartingSalary is decimal opening)
+        {
+            await compensation.RecordStartingAsync(
+                employee.Id,
+                opening,
+                request.Currency,
+                request.SalaryPeriod,
+
+                // Their own start date unless the caller says the salary began later.
+                // Only the import does, and only for staff who already worked here.
+                request.SalaryEffectiveDate
+                    ?? employee.StartDate
+                    ?? DateOnly.FromDateTime(now.UtcDateTime),
+                cancellationToken);
+        }
 
         return EmployeeResult.Ok((await GetAsync(employee.Id, cancellationToken))!);
     }

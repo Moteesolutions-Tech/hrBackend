@@ -87,6 +87,23 @@ internal sealed class EmployeeImportService(
                 continue;
             }
 
+            // A salary needs a day it began on, and neither column has one.
+            //
+            // Refused by name rather than dated from today. A file of existing staff is
+            // the main thing imported, and for them a salary that the record claims
+            // started the morning the file was uploaded is simply false — it would read
+            // as fact to everyone who saw it afterwards, with nothing to mark it as a
+            // guess. One row named here costs a correction; a silent default costs
+            // trust in the whole history.
+            if (row.StartingSalary is not null
+                && row.SalaryEffectiveDate is null
+                && row.StartDate is null)
+            {
+                errors.Add(Error(rowNumber, row, UndatedSalary));
+
+                continue;
+            }
+
             EmployeeResult result = await employees.CreateAsync(
                 ToRequest(row, departmentId, managerId, kind),
                 OnboardingMethod.Bulk,
@@ -221,6 +238,14 @@ internal sealed class EmployeeImportService(
                 ? EmployeeStatus.Pending
                 : EmployeeStatus.Active),
         Assets = AssetsFor(row),
+
+        // Straight through to CreateAsync, which writes the first entry in their pay
+        // history. A file with a salary column and no period reads as a year's pay, the
+        // same default the manual form and the invitation arrive at.
+        StartingSalary = row.StartingSalary,
+        Currency = row.Currency,
+        SalaryPeriod = row.SalaryPeriod ?? Domain.Compensation.SalaryPeriod.Yearly,
+        SalaryEffectiveDate = row.SalaryEffectiveDate,
     };
 
     private static IReadOnlyList<AssetRequest>? AssetsFor(EmployeeImportRow row) =>
@@ -236,6 +261,12 @@ internal sealed class EmployeeImportService(
                     AssignedDate = row.AssetAssignedDate ?? row.StartDate,
                 },
             ];
+
+    // Names both columns, because either one fixes it and the person reading this is
+    // looking at a spreadsheet rather than at the API.
+    private const string UndatedSalary =
+        "This row has a salary but no date for it. Fill in either the start date or "
+        + "the salary effective date.";
 
     private static EmployeeImportError Error(int row, EmployeeImportRow source, string message) =>
         new() { Row = row, Email = source.Email, Message = message };

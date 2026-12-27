@@ -174,6 +174,9 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<SicknessSchemeEnrolment> SicknessSchemeEnrolments =>
         Set<SicknessSchemeEnrolment>();
 
+    public DbSet<Domain.Compensation.SalaryChange> SalaryChanges =>
+        Set<Domain.Compensation.SalaryChange>();
+
     public DbSet<HeadcountPlan> HeadcountPlans => Set<HeadcountPlan>();
 
     public DbSet<DiversityDeclaration> DiversityDeclarations => Set<DiversityDeclaration>();

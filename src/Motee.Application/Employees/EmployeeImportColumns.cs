@@ -52,6 +52,28 @@ public static class EmployeeImportColumns
         Column("workMode", false, "onsite", "remote, hybrid or onsite."),
         Column("grade", false, "L3", ""),
 
+        // Pay. Needs the employee.pay permission, and a file carrying any of these is
+        // refused outright without it rather than imported with the figures stripped —
+        // "200 imported" having silently dropped every salary is worse than a refusal,
+        // because nothing tells anybody to look.
+        Column("startingSalary", false, "450000",
+            "Needs the pay permission. Leave blank to record no salary."),
+
+        Column("currency", false, "NGN",
+            "ISO code. Defaults to the company's own currency."),
+
+        Column("salaryPeriod", false, "monthly",
+            "yearly or monthly. Defaults to yearly — a figure with no period beside it "
+            + "is read as a year's pay."),
+
+        // Existing staff routinely have two different dates: somebody who joined in
+        // 2022 and was last raised in January 2026 is on a salary that started in 2026,
+        // and dating it from 2022 would put four years of pay history on a figure they
+        // were never on.
+        Column("salaryEffectiveDate", false, "2026-01-01",
+            "yyyy-mm-dd. When this salary began, if that is not the start date. "
+            + "A salary needs one of the two dates."),
+
         // One asset per row, which is what the onboarding template collected. More
         // than one goes through the assets module.
         Column("assetTag", false, "AST-0142", "Leave blank if no kit is being issued."),

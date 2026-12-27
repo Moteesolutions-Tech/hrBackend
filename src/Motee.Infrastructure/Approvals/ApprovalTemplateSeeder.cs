@@ -31,6 +31,85 @@ internal sealed class ApprovalTemplateSeeder(MoteeDbContext dbContext, TimeProvi
         SeedWorkforceRequest(tenantId, now, financeAccessLevelId);
         SeedLoanRequest(tenantId, now, financeAccessLevelId, hrAccessLevelId);
         SeedLeaveRequest(tenantId, now, hrManagerAccessLevelId);
+        SeedSalaryChange(tenantId, now, financeAccessLevelId, hrAccessLevelId);
+    }
+
+    // The line manager, then HR, then Finance.
+    //
+    // Modelled on the headcount chain rather than the expense one, for the reason
+    // written there: an expense claim is spending that has already happened, and a
+    // salary is a cost the company takes on indefinitely. Three steps because three
+    // different questions are being asked — whether the person has earned it, whether
+    // the policy allows it, and whether the budget carries it.
+    //
+    // CompensationService refuses a change outright when this resolves to nobody,
+    // which is the expense-claim reading rather than the leave one: nothing is waiting
+    // on the request except somebody's pay, and a change left pending for ever would
+    // show on their record as a raise in progress that no one can finish.
+    // HR Admin rather than HR Manager, unlike the leave chain. Two reasons, and they
+    // agree: this is a money chain, so it follows the loan chain, which asks HR Admin
+    // too — and employee.pay is held by HR Admin, Finance, Executive and Auditor, not by
+    // HR Manager. Routing the pay-policy step to a level that cannot open a pay screen
+    // would ask somebody to approve a figure the product will not show them.
+    private void SeedSalaryChange(
+        Guid tenantId,
+        DateTimeOffset now,
+        Guid? financeAccessLevelId,
+        Guid? hrAccessLevelId)
+    {
+        Guid templateId = Guid.NewGuid();
+
+        dbContext.ApprovalTemplates.Add(new ApprovalTemplate
+        {
+            Id = templateId,
+            TenantId = tenantId,
+            DocumentType = ApprovalDocumentTypes.SalaryChange,
+            Name = "Standard salary change",
+            Description = "The line manager puts the case, HR checks it against the "
+                + "pay policy, then Finance signs off the cost.",
+            IsDefault = true,
+            IsSystem = false,
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+
+        // Optional, like every line-manager step here: somebody who reports to nobody
+        // yet is ordinary in a young company, and a required step would strand their
+        // raise behind a person who does not exist.
+        Add(
+            templateId,
+            tenantId,
+            0,
+            "Line manager approval",
+            ApproverResolver.LineManager,
+            required: false);
+
+        int sequence = 1;
+
+        if (hrAccessLevelId is Guid hr)
+        {
+            Add(
+                templateId,
+                tenantId,
+                sequence++,
+                "HR review",
+                ApproverResolver.Role,
+                required: true,
+                roleId: hr);
+        }
+
+        if (financeAccessLevelId is Guid finance)
+        {
+            Add(
+                templateId,
+                tenantId,
+                sequence,
+                "Budget sign-off",
+                ApproverResolver.Role,
+                required: true,
+                roleId: finance);
+        }
     }
 
     // The line manager, then HR.

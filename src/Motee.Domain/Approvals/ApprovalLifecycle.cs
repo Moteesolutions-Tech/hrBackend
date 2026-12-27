@@ -26,11 +26,17 @@ public static class ApprovalDocumentTypes
     // granting permission, and a company with no chain configured accepts it outright.
     public const string SicknessAbsence = "sickness_absence";
 
+    // A change to what somebody is paid. Distinct from PromotionRequest, which is an
+    // intake form that changes nothing: its "Proposed salary" field is a number on a
+    // request, with no salary record for an approval to land on. This one has a row
+    // behind it, which is why it is module-driven and that one is not.
+    public const string SalaryChange = "salary_change";
+
     public static readonly IReadOnlyList<string> BuiltIn =
     [
         WorkforceRequest, LeaveRequest, JobRequisition, Contract, Onboarding,
         OffboardingClearance, PromotionRequest, TrainingRequest, AssetRequest, ExpenseClaim,
-        LoanRequest, SicknessAbsence,
+        LoanRequest, SicknessAbsence, SalaryChange,
     ];
 }
 

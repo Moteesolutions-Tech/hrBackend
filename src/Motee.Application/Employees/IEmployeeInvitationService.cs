@@ -1,5 +1,6 @@
 using Motee.Application.Auth;
 using Motee.Application.Onboarding;
+using Motee.Domain.Compensation;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Onboarding;
@@ -124,6 +125,18 @@ public sealed record InviteRequest
     public decimal? StartingSalary { get; init; }
 
     public string? Currency { get; init; }
+
+    // Whether the figure above is a year's pay or a month's.
+    //
+    // Was missing, and the amount was stored without it. "450,000" is a perfectly
+    // ordinary monthly salary in Nigeria and a perfectly ordinary annual one in the
+    // UK, so a figure with no period beside it is a number nobody can act on — and
+    // the reports column that reads pay is headed "Annual Salary".
+    //
+    // Defaulted rather than required, because an invitation that came from an offer
+    // made before this existed has no answer, and refusing it would break hiring. The
+    // default matches the invite form's own, which arrives at Yearly.
+    public SalaryPeriod SalaryPeriod { get; init; } = SalaryPeriod.Yearly;
 
     // The CV, the cover letter and the signed offer, by reference.
     //

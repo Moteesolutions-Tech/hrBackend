@@ -185,6 +185,13 @@ public class EmployeesController(
             return Failure<EmployeeDto>(MoteeStatusCodes.Forbidden, MedicalDenied);
         }
 
+        // The same gate the invite path has. This form is also a recruiter's, and
+        // organization.employees — which they hold — is not permission to set pay.
+        if (request.StartingSalary is not null && !await CanWritePayAsync(cancellationToken))
+        {
+            return Failure<EmployeeDto>(MoteeStatusCodes.Forbidden, PayDenied);
+        }
+
         // Nobody is typed in without saying who they report to, once there is anybody to
         // report to — see IEmployeeService.NeedsManagerAsync. The company's first
         // employees are the exception, and the owner stands in for them.
@@ -552,6 +559,16 @@ public class EmployeesController(
             return Failure<EmployeeImportResult>(
                 MoteeStatusCodes.InvalidRequest,
                 $"Upload at most {MaxImportRows:N0} rows at a time.");
+        }
+
+        // The same gate the manual form and the invitation have. Refused outright
+        // rather than imported with the salaries stripped: a file of two hundred people
+        // that comes back "200 imported" having dropped every figure in it is worse
+        // than one that comes back refused, because nothing says to look.
+        if (request.Rows.Any(row => row.StartingSalary is not null)
+            && !await CanWritePayAsync(cancellationToken))
+        {
+            return Failure<EmployeeImportResult>(MoteeStatusCodes.Forbidden, PayDenied);
         }
 
         EmployeeImportResult result = await import.ImportAsync(

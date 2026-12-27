@@ -21,6 +21,8 @@ public class ApprovalIntakeTests
     [InlineData("loan_request")]
     [InlineData("onboarding")]
     [InlineData("workforce_request")]
+    [InlineData("sickness_absence")]
+    [InlineData("salary_change")]
     public void AModuleDrivenTypeCannotBeRaisedFromIntake(string documentType) =>
         Assert.True(ApprovalIntake.IsModuleDriven(documentType));
 

@@ -35,6 +35,7 @@ internal sealed class EmployeeInvitationService(
     IOtpService otp,
     IRequestContext requestContext,
     ICurrentTenant currentTenant,
+    Application.Compensation.ICompensationService compensation,
     TimeProvider timeProvider) : IEmployeeInvitationService
 {
     private const int TokenBytes = 32;
@@ -123,6 +124,21 @@ internal sealed class EmployeeInvitationService(
 
                 await dbContext.SaveChangesAsync(cancellationToken);
             }
+        }
+
+        // And as the first entry in their pay history, which is what anything actually
+        // reads. The column above stays written — it is on every existing row and this
+        // is not the place to migrate it — but it has no period beside it and nothing
+        // has ever read it back.
+        if (request.StartingSalary is decimal opening)
+        {
+            await compensation.RecordStartingAsync(
+                created.Employee!.Id,
+                opening,
+                request.Currency,
+                request.SalaryPeriod,
+                request.StartDate ?? DateOnly.FromDateTime(now.UtcDateTime),
+                cancellationToken);
         }
 
         await FileDocumentsAsync(created.Employee!.Id, request.Documents, now, cancellationToken);
