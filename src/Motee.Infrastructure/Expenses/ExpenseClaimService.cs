@@ -19,6 +19,7 @@ internal sealed class ExpenseClaimService(
     ICurrentEmployee currentEmployee,
     ICurrentTenant currentTenant,
     Authorization.EmployeeReach reach,
+    Common.TenantDay tenantDay,
     TimeProvider timeProvider) : IExpenseClaimService
 {
     private const string SubjectType = "expense_claim";
@@ -76,7 +77,7 @@ internal sealed class ExpenseClaimService(
             return ExpenseResult.Failed(ExpenseOutcome.EmployeeNotFound);
         }
 
-        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+        DateOnly today = await tenantDay.TodayAsync(cancellationToken);
 
         if (Validate(request, today) is ExpenseOutcome problem)
         {
@@ -130,7 +131,7 @@ internal sealed class ExpenseClaimService(
                 "This claim is no longer a draft. Withdraw it first if it needs changing.");
         }
 
-        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+        DateOnly today = await tenantDay.TodayAsync(cancellationToken);
 
         if (Validate(request, today) is ExpenseOutcome problem)
         {

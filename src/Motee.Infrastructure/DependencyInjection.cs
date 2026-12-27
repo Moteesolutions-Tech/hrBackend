@@ -91,6 +91,10 @@ public static class DependencyInjection
         services.AddScoped<Leave.LeaveYearResolver>();
         services.AddScoped<Leave.LeaveSchemeResolver>();
 
+        // "Today, where the company is." Scoped because it remembers the zone for the
+        // company it was asked about, and a request serves one company.
+        services.AddScoped<Common.TenantDay>();
+
         // Shared by the request service and the approval observer: a request is
         // submitted in one place and decided in another.
         services.AddScoped<Leave.LeaveNotices>();

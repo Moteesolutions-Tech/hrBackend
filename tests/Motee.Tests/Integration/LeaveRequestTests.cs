@@ -1173,6 +1173,173 @@ public class LeaveRequestTests(PostgresFixture fixture)
         Assert.Equal(LeaveRequestOutcome.NoWorkingDays, booked.Outcome);
     }
 
+    // ── the scheme's booking rules ──────────────────────────────────────────
+    //
+    // A leave scheme carries four of them — notice, the longest unbroken stretch,
+    // whether half days may be taken, and whether the balance may go below zero. All
+    // four were saved, returned in the scheme DTO and shown on the settings screen, and
+    // not one of them was ever read when a request was validated. A company set
+    // twenty-eight days' notice, saw twenty-eight on the screen, and leave booked
+    // tomorrow went through.
+    //
+    // Where the policy has the same setting, the scheme may only make an existing rule
+    // stricter — it cannot invent one the policy switched off. That matters most for
+    // sickness: a policy with no notice requirement means "you cannot give notice for
+    // this", and a scheme-wide twenty-eight days must not make being ill a planning
+    // exercise.
+
+    [SkippableFact]
+    public async Task TheSchemesNoticeIsEnforcedWhenItIsStricterThanThePolicys()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // The seeded annual policy asks for 14 days; the scheme asks for 28.
+        await OnASchemeAsync(provider, minNoticeDays: 28);
+
+        DateOnly inThreeWeeks = NextMonday(Pinned.AddDays(21));
+
+        LeaveRequestResult booked = await BookAsync(provider, inThreeWeeks, inThreeWeeks);
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
+        Assert.Contains("28", booked.Reason!, StringComparison.Ordinal);
+    }
+
+    // The policy's own figure still answers where the scheme is silent, so turning this
+    // on has not replaced one rule with the other.
+    [SkippableFact]
+    public async Task ASchemeSilentOnNoticeLeavesThePolicysInForce()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnASchemeAsync(provider, minNoticeDays: 0);
+
+        DateOnly tomorrow = Pinned.AddDays(1);
+
+        LeaveRequestResult booked = await BookAsync(provider, tomorrow, tomorrow);
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
+        Assert.Contains("14", booked.Reason!, StringComparison.Ordinal);
+    }
+
+    // The rule that protects backdated sickness. The sick policy asks for no notice,
+    // which is a statement that notice does not apply to it — so a scheme-wide figure
+    // must not reach it.
+    [SkippableFact]
+    public async Task TheSchemesNoticeDoesNotReachALeaveTypeThePolicyExempts()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnASchemeAsync(provider, minNoticeDays: 28);
+
+        // The Friday before. Pinned is a Monday, so "yesterday" is a weekend and would
+        // be refused for costing nothing, which is a different rule entirely.
+        DateOnly lastFriday = Pinned.AddDays(-3);
+
+        LeaveRequestResult booked = await BookAsync(
+            provider, lastFriday, lastFriday, typeId: _sickTypeId);
+
+        Assert.True(booked.Succeeded, booked.Outcome.ToString());
+    }
+
+    [SkippableFact]
+    public async Task TheSchemeCanForbidHalfDays()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OnASchemeAsync(provider, allowHalfDays: false);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(
+            provider, monday, monday, halfDay: true);
+
+        Assert.Equal(LeaveRequestOutcome.InvalidDates, booked.Outcome);
+
+        Assert.Contains(
+            "half day", booked.Reason!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The one that relaxes rather than tightens: the scheme says the balance may go
+    // below zero, so asking for more than is left is a decision for the approver.
+    [SkippableFact]
+    public async Task TheSchemeCanAllowTheBalanceToGoNegative()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync(annualDays: 5m);
+
+        await OnASchemeAsync(provider, annualDays: 5m, allowNegativeBalance: true);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(11));
+
+        Assert.True(booked.Succeeded, $"{booked.Outcome}: {booked.Reason}");
+    }
+
+    // And without it, the same request is refused — so the test above is about the
+    // setting rather than about the balance check having gone missing.
+    [SkippableFact]
+    public async Task WithoutThatTheBalanceStillRefuses()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync(annualDays: 5m);
+
+        await OnASchemeAsync(provider, annualDays: 5m);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(11));
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientBalance, booked.Outcome);
+    }
+
+    // Enrols the fixture's employee on a scheme carrying the booking rules under test.
+    // Built through the service rather than by hand, so it is the same scheme a company
+    // could configure on the settings screen.
+    private async Task OnASchemeAsync(
+        ServiceProvider provider,
+        int minNoticeDays = 0,
+        int maxConsecutiveDays = 0,
+        bool allowHalfDays = true,
+        bool allowNegativeBalance = false,
+        decimal annualDays = 30m)
+    {
+        LeaveSchemeResult created = await Resolve<ILeaveSchemeService>(provider)
+            .CreateAsync(new LeaveSchemeRequest
+            {
+                Name = "Standard Leave Scheme",
+                Status = LeaveSchemeStatus.Active,
+                MinNoticeDays = minNoticeDays,
+                MaxConsecutiveDays = maxConsecutiveDays,
+                AllowHalfDays = allowHalfDays,
+                AllowNegativeBalance = allowNegativeBalance,
+                Entitlements =
+                [
+                    new LeaveSchemeEntitlement
+                    {
+                        LeaveTypeId = _annualTypeId,
+                        Amount = annualDays,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        LeaveSchemeResult assigned = await Resolve<ILeaveSchemeService>(provider)
+            .AssignAsync(new AssignLeaveSchemeRequest
+            {
+                EmployeeId = _employeeId,
+                SchemeId = created.Scheme!.Id,
+                EffectiveFrom = new DateOnly(2026, 1, 1),
+            });
+
+        Assert.True(assigned.Succeeded, assigned.Outcome.ToString());
+    }
+
     // Puts the fixture's employee on a Monday/Wednesday/Friday schedule.
     private async Task OnAThreeDayWeekAsync()
     {
