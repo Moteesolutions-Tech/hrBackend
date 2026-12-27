@@ -65,7 +65,16 @@ public interface IPerformanceReviewService
         int rating,
         CancellationToken cancellationToken = default);
 
-    Task<ReviewOutcome> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+    // Puts a review away rather than erasing it. What DELETE does now.
+    //
+    // A completed review is the evidence behind somebody's rating — both halves, the
+    // manager's number and HR's calibration — and it used to go on one click with
+    // nothing to undo it.
+    Task<ReviewOutcome> ArchiveAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // Brings one back. HR Admin or the account owner only: archiving is an ordinary
+    // delete-permission act, and undoing somebody else's is not.
+    Task<ReviewOutcome> RestoreAsync(Guid id, CancellationToken cancellationToken = default);
 }
 
 public sealed record SelfAssessmentDto
@@ -130,6 +139,10 @@ public sealed record PerformanceReviewDto
 
     public DateTimeOffset? CompletedAt { get; init; }
 
+    // Set only on an archived review, so one list can show both and the archive can
+    // say when each row left.
+    public DateTimeOffset? ArchivedAt { get; init; }
+
     public required DateTimeOffset CreatedAt { get; init; }
 }
 
@@ -189,6 +202,10 @@ public sealed record ReviewQuery : PagedQuery
     public string? Period { get; init; }
 
     public bool? OverdueOnly { get; init; }
+
+    // Archived reviews are out of the way and hidden unless asked for. See
+    // ArchiveFilter for why this is one field rather than two flags.
+    public ArchiveFilter Archived { get; init; } = ArchiveFilter.Exclude;
 }
 
 public enum ReviewOutcome
@@ -220,6 +237,17 @@ public enum ReviewOutcome
     NotCompleted,
 
     PeriodRequired,
+
+    // Already put away. Archiving twice would move the date and lose when it actually
+    // left the list.
+    AlreadyArchived,
+
+    // Not archived, so there is nothing to bring back.
+    NotArchived,
+
+    // Restoring is HR Admin's, or the owner's. Archiving is not — anybody who may
+    // delete may archive, which is the point.
+    NotPermitted,
 }
 
 public sealed record ReviewResult

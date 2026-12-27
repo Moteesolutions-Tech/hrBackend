@@ -858,6 +858,7 @@ internal sealed class CalendarService(
         List<PerformanceReview> reviews = await dbContext.PerformanceReviews
             .AsNoTracking()
             .Where(review => review.Status != ReviewStatus.Completed
+                && review.ArchivedAt == null
                 && review.DueDate >= query.From
                 && review.DueDate <= query.To
                 && (review.EmployeeId == self || review.ReviewerId == self))

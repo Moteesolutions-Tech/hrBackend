@@ -94,6 +94,11 @@ internal sealed class LeaveSchemeService(
             return LeaveSchemeResult.Failed(LeaveSchemeOutcome.NotFound);
         }
 
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, scheme)))
+        {
+            return LeaveSchemeResult.Failed(LeaveSchemeOutcome.StaleVersion);
+        }
+
         // An archived scheme is history. Editing one would restate the terms people
         // were on at the time, which is the thing archiving exists to prevent.
         if (scheme.Status == LeaveSchemeStatus.Archived
@@ -453,6 +458,20 @@ internal sealed class LeaveSchemeService(
             .Select(group => new { SchemeId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.SchemeId, row => row.Count, cancellationToken);
 
+        // Asked for here rather than read off the entity, because the list and the
+        // single read come back untracked and a shadow property has nowhere to live on
+        // an untracked instance. Read after a save, so the DTO a save returns already
+        // carries the version the next save has to match.
+        Dictionary<Guid, string> versions = await dbContext.LeaveSchemes
+            .AsNoTracking()
+            .Where(scheme => ids.Contains(scheme.Id))
+            .Select(scheme => new
+            {
+                scheme.Id,
+                Version = EF.Property<uint>(scheme, "xmin").ToString(),
+            })
+            .ToDictionaryAsync(row => row.Id, row => row.Version, cancellationToken);
+
         return
         [
             .. schemes.Select(scheme => new LeaveSchemeDto
@@ -501,6 +520,7 @@ internal sealed class LeaveSchemeService(
                 EnrolledCount = enrolled.GetValueOrDefault(scheme.Id),
                 CreatedAt = scheme.CreatedAt,
                 UpdatedAt = scheme.UpdatedAt == scheme.CreatedAt ? null : scheme.UpdatedAt,
+                RowVersion = versions.GetValueOrDefault(scheme.Id),
             }),
         ];
     }

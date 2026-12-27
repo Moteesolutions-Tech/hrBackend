@@ -230,6 +230,27 @@ public class Vacancy : ITenantScoped
     // queue nobody owns, the same rule leave follows.
     public Guid? ApprovalInstanceId { get; set; }
 
+    // What the advert says in public, as distinct from what the vacancy records. Null
+    // until somebody writes one: a vacancy can be approved and filled internally without
+    // ever being advertised.
+    public JobAdvert? Advert { get; set; }
+
+    // The questions an applicant is asked, in the order HR put them. Empty is ordinary —
+    // the standard details are always asked, and a company that adds nothing of its own
+    // gets name, email, phone and a CV.
+    public List<ApplicationFormField> ApplicationForm { get; set; } = [];
+
+    // The careers link. Random, URL-safe, and stored in clear rather than hashed,
+    // unlike an invitation token — this one is printed on LinkedIn and handed around, so
+    // it is not a secret and the endpoint has to find a vacancy by it.
+    //
+    // It is still unguessable, because a draft vacancy must not be findable by walking
+    // ids. Replacing it is what the reset endpoint does, and replacing it breaks every
+    // copy already shared, which is the whole point of having one.
+    //
+    // Null until the link is first asked for.
+    public string? PublicToken { get; set; }
+
     public Guid? CreatedByUserId { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }

@@ -16,6 +16,11 @@ public enum MoveRefusal
     // act, so nobody is quietly resurrected by a drag of a card.
     Rejected,
 
+    // Nor do candidates who pulled out. Separate from Rejected because the message
+    // differs: "you turned them down" and "they went elsewhere" send the hiring team
+    // to different places, and only one of them is a decision they can reverse.
+    Withdrawn,
+
     // The target stage is switched off for this role.
     StageNotEnabled,
 
@@ -99,8 +104,9 @@ public static class RecruitmentPipeline
         CandidateStage to)
     {
         // Scoring the interview of somebody since turned down is a record worth
-        // keeping. Moving them is not, and it is not why the action fails.
-        if (candidate.Status == CandidateStatus.Rejected)
+        // keeping. Moving them is not, and it is not why the action fails. Somebody who
+        // pulled out is the same: the record stands, the movement does not.
+        if (Candidates.IsOutOfTheRunning(candidate.Status))
         {
             return false;
         }
@@ -161,6 +167,11 @@ public static class RecruitmentPipeline
         if (candidate.Status == CandidateStatus.Rejected)
         {
             return MoveRefusal.Rejected;
+        }
+
+        if (candidate.Status == CandidateStatus.Withdrawn)
+        {
+            return MoveRefusal.Withdrawn;
         }
 
         if (!stages.Contains(to))

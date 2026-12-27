@@ -133,6 +133,10 @@ public enum EmployeeOutcome
     // done the one thing that stops them being the only administrator, and letting
     // that fall on the floor would leave them believing it was handled.
     UnknownAccessLevel,
+
+    // Somebody else saved this record after the form was opened. Applying it would
+    // silently throw their change away, which is the whole reason the version exists.
+    StaleVersion,
 }
 
 public sealed record EmployeeQuery : PagedQuery
@@ -238,6 +242,13 @@ public sealed record EmployeeRequest : SelfProfileRequest
     // they did. Null falls back to StartDate, so the ordinary case carries one date and
     // one answer.
     public DateOnly? SalaryEffectiveDate { get; init; }
+
+    // The version the form was opened at, from the DTO. Optional: a form that does not
+    // send one is still saved, which is what lets the screens adopt this one at a time.
+    //
+    // Covers the medical block too, because that block is saved through this form and
+    // the save touches the employee row either way.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record EmployeeResult
@@ -355,6 +366,10 @@ public sealed record EmployeeListItemDto
     // When an account was first attached to this record here. Null until one is, and
     // the fact that decides Activated.
     public DateTimeOffset? ActivatedAt { get; init; }
+
+    // On the row as well as the record, because a form opened from a directory row
+    // without loading the profile again would otherwise have no version to send.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record EmployeeDto
@@ -473,4 +488,9 @@ public sealed record EmployeeDto
     public required DateTimeOffset CreatedAt { get; init; }
 
     public required DateTimeOffset UpdatedAt { get; init; }
+
+    // Which version of this record you are looking at. Send it back on a save and a
+    // save against a version that has moved on is refused rather than silently
+    // overwriting whoever got there first. Opaque: compare it, do not read it.
+    public string? RowVersion { get; init; }
 }

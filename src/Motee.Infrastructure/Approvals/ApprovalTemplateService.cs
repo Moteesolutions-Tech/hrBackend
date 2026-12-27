@@ -23,16 +23,24 @@ internal sealed class ApprovalTemplateService(
             matching = matching.Where(template => template.DocumentType == documentType);
         }
 
-        List<ApprovalTemplate> templates = await matching
+        // The row version comes back beside the entity rather than off the change
+        // tracker: these reads are AsNoTracking, so there is no entry to read a shadow
+        // property from.
+        var templates = await matching
             .OrderBy(template => template.DocumentType)
             .ThenBy(template => template.Name)
+            .Select(template => new
+            {
+                Template = template,
+                RowVersion = EF.Property<uint>(template, "xmin"),
+            })
             .ToListAsync(cancellationToken);
 
         List<ApprovalTemplateDto> results = [];
 
-        foreach (ApprovalTemplate template in templates)
+        foreach (var row in templates)
         {
-            results.Add(await ProjectAsync(template, cancellationToken));
+            results.Add(await ProjectAsync(row.Template, row.RowVersion, cancellationToken));
         }
 
         return results;
@@ -42,11 +50,19 @@ internal sealed class ApprovalTemplateService(
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        ApprovalTemplate? template = await dbContext.ApprovalTemplates
+        var found = await dbContext.ApprovalTemplates
             .AsNoTracking()
-            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+            .Where(candidate => candidate.Id == id)
+            .Select(candidate => new
+            {
+                Template = candidate,
+                RowVersion = EF.Property<uint>(candidate, "xmin"),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        return template is null ? null : await ProjectAsync(template, cancellationToken);
+        return found is null
+            ? null
+            : await ProjectAsync(found.Template, found.RowVersion, cancellationToken);
     }
 
     public async Task<ApprovalTemplateResult> CreateAsync(
@@ -121,6 +137,11 @@ internal sealed class ApprovalTemplateService(
         if (template.IsSystem)
         {
             return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.SystemTemplate);
+        }
+
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, template)))
+        {
+            return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.StaleVersion);
         }
 
         if (request.Steps.Count == 0)
@@ -320,6 +341,7 @@ internal sealed class ApprovalTemplateService(
 
     private async Task<ApprovalTemplateDto> ProjectAsync(
         ApprovalTemplate template,
+        uint rowVersion,
         CancellationToken cancellationToken)
     {
         List<ApprovalTemplateStepDto> steps = await dbContext.ApprovalTemplateSteps
@@ -363,6 +385,7 @@ internal sealed class ApprovalTemplateService(
             Steps = steps,
             RunningInstances = running,
             UpdatedAt = template.UpdatedAt,
+            RowVersion = RowVersions.Format(rowVersion),
         };
     }
 

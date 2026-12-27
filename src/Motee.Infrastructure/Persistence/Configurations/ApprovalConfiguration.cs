@@ -14,6 +14,8 @@ internal sealed class ApprovalTemplateConfiguration : IEntityTypeConfiguration<A
         builder.ToTable("approval_templates");
         builder.HasKey(template => template.Id);
 
+        RowVersions.Track(builder);
+
         // Owned rather than a table of its own: three columns describing this template,
         // with no meaning apart from it and never queried on their own.
         builder.OwnsOne(template => template.Attachments, attachments =>

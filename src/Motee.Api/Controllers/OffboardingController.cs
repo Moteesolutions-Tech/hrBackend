@@ -162,6 +162,7 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         OffboardingOutcome.NotAllowed
             or OffboardingOutcome.AwaitingApproval => MoteeStatusCodes.Conflict,
         OffboardingOutcome.ReasonRequired => MoteeStatusCodes.InvalidRequest,
+        OffboardingOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -186,6 +187,7 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         OffboardingOutcome.AwaitingApproval =>
             "An approval chain is deciding this exit, so it cannot be approved or turned "
             + "down here. The decision is made in the approval.",
+        OffboardingOutcome.StaleVersion => StaleRecord,
         _ => "Could not update the offboarding record.",
     };
 }

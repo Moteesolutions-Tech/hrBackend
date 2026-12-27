@@ -22,7 +22,9 @@ internal sealed class EmployeeService(
     Application.Onboarding.IOnboardingDay day,
     Authorization.EmployeeReach reach,
     Application.Compensation.ICompensationService compensation,
+    Application.Organisation.IBranchMoveService branchMoves,
     Common.AccountDoor accounts,
+    Application.Approvals.IApprovalService approvals,
     TimeProvider timeProvider) : IEmployeeService
 {
     public async Task<PagedResult<EmployeeListItemDto>> ListAsync(
@@ -292,6 +294,7 @@ internal sealed class EmployeeService(
                         && invitation.ConsumedAt == null
                         && invitation.RevokedAt == null)
                     .Max(invitation => (DateTimeOffset?)invitation.ExpiresAt),
+                RowVersion = EF.Property<uint>(employee, "xmin").ToString(),
             });
 
     public async Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
@@ -460,6 +463,11 @@ internal sealed class EmployeeService(
 
         await LinkExistingUserAsync(employee, cancellationToken);
 
+        // The branch they were hired into, as the first entry in their posting history.
+        // Does nothing when the company has no branches set up, which is why the result
+        // is not checked: a hire does not fail over a site record.
+        await branchMoves.RecordInitialAsync(employee.Id, cancellationToken);
+
         // The opening figure, where HR typed one in. After the save, because the pay
         // row has a foreign key to the employee — and the hire stands whatever happens
         // here, which is why the result is not checked: a refused salary must not
@@ -544,6 +552,13 @@ internal sealed class EmployeeService(
         if (employee is null)
         {
             return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Before the validation, so a stale form is told it is stale rather than told
+        // about a clash with a value somebody else has already changed.
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, employee)))
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.StaleVersion);
         }
 
         EmployeeOutcome? problem = await ValidateAsync(request, id, cancellationToken);
@@ -677,6 +692,18 @@ internal sealed class EmployeeService(
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Anything waiting on them is now waiting on nobody. Same reasoning as the exit
+        // path, and the same ordering — whether somebody can still act is read from the
+        // membership in the database, so the close above has to be committed first.
+        //
+        // Deleting and deactivating both count: an exit is the usual way somebody stops
+        // being able to act, but it is not the only one, and a chain stranded by a
+        // deletion is stranded exactly as hard.
+        if (status is EmployeeStatus.Deleted or EmployeeStatus.Inactive)
+        {
+            await approvals.ReresolveAroundAsync(id, cancellationToken);
+        }
 
         return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
     }
@@ -939,6 +966,13 @@ internal sealed class EmployeeService(
                 DoctorName = medical.DoctorName,
                 DoctorPhone = medical.DoctorPhone,
                 DoctorPractice = medical.DoctorPractice,
+
+                // The employee's version, not this row's: the medical block is saved
+                // through the employee form, so that is the token the save checks.
+                RowVersion = dbContext.Employees
+                    .Where(employee => employee.Id == medical.EmployeeId)
+                    .Select(employee => EF.Property<uint>(employee, "xmin").ToString())
+                    .FirstOrDefault(),
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -1111,6 +1145,7 @@ internal sealed class EmployeeService(
                 .Max(invitation => (DateTimeOffset?)invitation.ExpiresAt),
             CreatedAt = employee.CreatedAt,
             UpdatedAt = employee.UpdatedAt,
+            RowVersion = EF.Property<uint>(employee, "xmin").ToString(),
         });
 
     private static string EscapeLike(string value) => value

@@ -30,6 +30,14 @@ public static class ClientRoutes
 
     public const string Submissions = "/hr-action-center/submissions";
 
+    // One approval. Both portals render the same detail component under a
+    // different base path, which is why there are two of these and why a notice
+    // has to pick — see ApprovalNotices. Sending a line manager to the console
+    // route is a screen the console refuses them; sending an HR admin to the
+    // employee route drops them outside the register they work from.
+    public static string Submission(Guid approvalId) =>
+        $"{Submissions}/{approvalId}";
+
     // The grievance and disciplinary list. Not under hr-action-center, which is
     // where it reads as though it should be.
     public const string EmployeeRelations = "/admin/grievance";
@@ -51,6 +59,11 @@ public static class ClientRoutes
     public const string MyLeave = "/time-off/request";
 
     public const string MyTraining = "/growth/training";
+
+    // The self-service half of Submission above. /employee/approvals/{id} also
+    // answers, and redirects here — so this is the one to send people to.
+    public static string MySubmission(Guid approvalId) =>
+        $"/employee/submissions/{approvalId}";
 
     public static string Employee(Guid employeeId) =>
         $"{Employees}/{employeeId}";

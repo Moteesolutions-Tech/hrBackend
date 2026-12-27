@@ -149,6 +149,7 @@ public class LeaveSchemesController(
             MoteeStatusCodes.Conflict,
         LeaveSchemeOutcome.Archived or LeaveSchemeOutcome.NotEditable =>
             MoteeStatusCodes.Conflict,
+        LeaveSchemeOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -182,6 +183,7 @@ public class LeaveSchemesController(
                 "People are still on this scheme. Move them to another one first.",
             LeaveSchemeOutcome.Archived => "This scheme has been archived.",
             LeaveSchemeOutcome.NotEditable => "A built-in scheme cannot be renamed.",
+            LeaveSchemeOutcome.StaleVersion => StaleRecord,
             _ => "Could not save the leave scheme.",
         };
 }

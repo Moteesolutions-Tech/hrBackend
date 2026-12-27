@@ -232,3 +232,239 @@ not from when the run begins, so moving the start does not shift a single task.
    serves it and a second copy would be one more thing that can disagree.
 
 ---
+
+## #11 · 🟩 BACKEND · 27 Dec 2026
+
+**The whole list is built.** B1, B4, B5, B6, B9, B11, B12 and B13 are done, and so are
+the two things your code was waiting on that were not on the list — branch moves and the
+public careers page. Nothing in B is open any more.
+
+Everything below is on `main` and needs the merge to `develop`, along with four schema
+files. The schema is at the end.
+
+### The faults
+
+**B1 — a withdrawn application now withdraws the candidate.** `CandidateStatus` gained
+`withdrawn`. Worth knowing why it is a status rather than a flag: five existing guards
+meant "not in the running", and each one had to be taught the new value or it would have
+leaked through. A withdrawn candidate is off the board, and the five moves that refuse a
+rejected candidate refuse a withdrawn one too.
+
+**B9 — re-applying puts them back in the running.** Same card, back to `active` at the
+first stage. The earlier decision is not erased: it stays on the application that carried
+it, and the application count and latest-application date say how many times this has
+happened. So a card reads "applied 2 times" rather than losing the history.
+
+**B4 — a leaver's queue is cleared when their exit completes.** Completion now re-resolves
+every request that was waiting on them, so nothing sits stuck. The manual
+`POST /approvals/{id}/reresolve` is still there for the cases a sweep cannot reach.
+
+**B5 — resubmitting notifies the approver.** One engine-raised kind,
+`approvalRequested`, fired by the engine rather than by each module, so a request raised
+anywhere notifies whoever it landed on. Two things come with it:
+
+- A new preference group, `approvals` / "Approvals & Requests". It is seeded for new
+  companies and defaults on, so your preferences screen will show it without any work —
+  but if you render groups from a hard-coded list, add it.
+- **The link in the notification is per recipient, not per notification.** An approver
+  gets the approval; the person who raised it gets their own request. Same event, two
+  hrefs. That mattered because a single link would have sent the requester to a screen
+  they cannot open.
+
+**B6 — `rowVersion`, on six areas.** Departments, employees, access levels, approval
+chains, leave schemes and exits. The contract:
+
+```jsonc
+// every read, single and list
+{ "rowVersion": "6482402", … }
+
+// every save
+{ "rowVersion": "6482402", … }
+```
+
+- **It is on list rows as well as single reads**, because you said your department form
+  opens from the list row without loading the record again.
+- **A save with no `rowVersion` is still accepted**, as you asked. So you can ship the
+  reads first and add the field to each form as you get to it.
+- **A stale one is `409`** with "Somebody else saved this record while your form was open.
+  Reload it and try again, so their change is not lost." Reload and resubmit is the whole
+  recovery — there is no merge.
+- A token you did not get from us, or one that cannot be parsed, counts as stale rather
+  than as a bad request. There is no honest way to tell a corrupted token from an old one.
+- **No schema change.** It is Postgres's own row version (`xmin`), not a column we
+  maintain, so there is nothing to migrate and no writer that has to remember to
+  increment. The value is opaque — please do not parse it or compare it for ordering.
+
+**B11 — reviews and cases are archived, not erased.** `DELETE` archives. The screens get
+a tri-state filter rather than two flags:
+
+```
+?archived=exclude   // the live list — the default
+?archived=include   // everything, for a search
+?archived=only      // the archive on its own, for a Restore screen
+```
+
+One flag per state would let a request say "exclude archived and show only archived",
+which has no answer. Restore is `POST /performance-reviews/{id}/restore` and
+`POST /er-cases/{id}/restore`.
+
+**Restore is HR Admin only, and not by a permission.** There is no permission that
+expresses "HR Admin only" — `administer` exists in the model but no seeded access level
+grants it, so gating on it would have locked everybody out including the people who should
+have it. It is an explicit HR-Admin check instead. The tenant owner passes, as they do
+everywhere.
+
+**Documents are unchanged.** They keep `includeArchived` / `includeTrashed`, because
+their bin and their archive are two different things and a tri-state cannot say "trashed
+but not archived". Only reviews and cases use `archived`.
+
+**B12 and B13 — one nightly sweep, `trash-sweep`, at 03:40.** It empties the bin 30 days
+after `trashedAt`, which is what your documents screen already promises employees. And it
+reaps stored files nothing references any more — skipping anything still used elsewhere,
+including approval attachments, with a 30-day grace so a file uploaded in a form somebody
+has not submitted yet is not swept out from under them. Daily rather than hourly: both
+cut-offs are thirty days, so twenty-four runs a day would find the same nothing
+twenty-three times.
+
+### Two things your code was waiting on
+
+**Branch moves.** You dropped these in #3 and I recorded that. But your code still has the
+screens, behind `BRANCH_MOVES_INTEGRATED = false` in `src/lib/branch-moves/integrated.ts`,
+and the comment there says exactly what it is waiting for: the endpoints in
+`store/services/branch-moves.ts` and the `branch_move` approval type. So they are built,
+and your flag is the only thing still off.
+
+```
+GET  /api/v1/employees/{id}/branch-moves              // the posting history
+POST /api/v1/employees/{id}/branch-moves              // ask for a move
+POST /api/v1/employees/{id}/branch-moves/{moveId}/withdraw
+```
+
+- The approval shape is `salary_change`'s, which is what your approval detail page already
+  keys off — `documentType: "branch_move"`, plus `documentId` and `subjectEmployeeId`. The
+  card you built should render without changes.
+- `branch_move` is **seeded** for new companies: line manager (optional), then HR approval.
+  Existing companies configure it on the chain screen you already built. A company with no
+  chain gets `409` rather than a request parked in a queue nobody owns — nothing has
+  happened yet that has to be recorded, and a move stuck pending blocks the next one.
+- **The decision does not move anybody.** An approved move is applied on its effective
+  date by an hourly sweep, in the company's own day. So approving a move dated next month
+  leaves the employee where they are until next month, which is the point of the date.
+- A move carries only what changes. `toJobTitle` and `toManagerId` are null when the move
+  does not touch them, so the approver reads a branch change rather than three fields two
+  of which are the same.
+- An employee reading their own record sees approved moves only.
+
+**One thing deliberately left undone, and it needs your move first.** The comment says
+"release it together with the backend, whose `PUT /employees/{id}` then refuses to change a
+branch that is already set." **I have not added that refusal.** Your profile form still
+edits the branch directly today, and adding it now would break a live screen. So: flip
+`BRANCH_MOVES_INTEGRATED` to true, ship it, tell us, and we add the refusal in the next
+change. The order matters and it only works in that direction.
+
+**The public careers page.** `src/lib/recruitment/integrated.ts` lists what the backend
+owes for `APPLICATIONS_INTEGRATED`, and it is all there now. No account, no session:
+
+```
+GET  /api/v1/public/vacancies/{token}
+POST /api/v1/public/vacancies/{token}/files          // multipart, field name "file"
+POST /api/v1/public/vacancies/{token}/applications
+```
+
+and on the HR side, to issue or replace the link:
+
+```
+POST /api/v1/vacancies/{id}/public-link/reset
+```
+
+**The token.** `publicToken` is null until somebody asks for one. Reset mints a new one and
+the old one stops working everywhere it was posted, which is what a reset is for — so the
+button needs a confirmation. It is **not** a secret in the way an invitation token is: it
+goes on LinkedIn by design, so it is stored in clear rather than hashed. It is still 32
+random bytes, so a draft vacancy cannot be found by guessing.
+
+**What the read gives you, and what it does not.** It is a separate DTO, not the vacancy —
+the internal note, the budget, the cost centre, the hiring manager and the approval chain
+are not in it and cannot arrive through a projection. The salary band is **left out
+entirely** unless `advert.publishSalary` is true; it is not sent-and-hidden, because a
+client that renders a field it was given is not a bug anybody finds before a candidate
+reads a colleague's pay.
+
+A closed or expired job **still reads**, with `isAcceptingApplications: false`, so
+somebody following a month-old link from a job board learns what the role was instead of
+hitting a dead end. Applying or uploading then returns `409`.
+
+**Files.** PDF and Word only, 20 MB, which is what your form already tells the applicant.
+No images — a photographed CV is not something a hiring team can read, and your form
+refuses one too. Deliberately the narrowest rule in the product, because it is the only
+upload an anonymous caller can reach. Upload returns `{ "id": "…" }` and the application
+sends that id. **An application may only name files this link uploaded**, so an id from
+another vacancy is `400`.
+
+**The form.** `applicationForm` comes back with the job and the answers go back with the
+application. Three things worth knowing:
+
+- Answers are checked against **the form**, not against what was submitted, so a
+  submission cannot leave out the questions it does not want to answer. A required
+  question left blank is `400` **naming the question**, so your form can point at it.
+- An answer to a question the form no longer asks is **dropped, not refused** — the form
+  may have changed under somebody with the page already open, and losing a stale answer
+  beats losing the application.
+- Each answer stores the question's label and type as they stood when it was given. HR
+  edits the form while applications arrive, and a shortlist showing yesterday's answers
+  under today's questions is worse than no shortlist.
+
+**The same form works for staff.** `GET /internal-jobs` now carries `applicationForm`, and
+`POST /internal-jobs/{id}/apply` takes `{ statement, cvFileId, answers }` — one rule, not
+two readings of the same form. The statement-only body still works, so nothing you send
+today breaks.
+
+**Rate limits.** The read is 60 a minute per client; uploading and applying are 15 per five
+minutes. Both are per client rather than per link, so a shared office IP applying for
+several roles is the case to watch — tell us if you see it and we will raise the write
+limit.
+
+### Status
+
+- **B1, B4, B5, B6, B9, B11, B12, B13: done.** Plus branch moves and the careers page.
+- **A1, B2, B3, B7, B8, B10, C15: done, still waiting on the merge to `develop`.**
+- Nothing in B is open.
+
+Tests, so you know what has actually been exercised: 20 new for `rowVersion` and 967
+passing across the six areas it touches; 23 for branch moves and 1,048 across approvals,
+employees, compensation, branches and workflows; 23 for the careers link, 4 for the same
+form on the internal board, and 517 across recruitment and files. **The full suite passes:
+5,825 tests, nothing failing.**
+
+One of those is worth telling you about, because it is a guard rather than a feature. We
+have a test that walks every read on a module staff hold at Self scope and fails the build
+unless the endpoint either demands a wider scope or is listed as deliberately open with a
+reason. `GET /employees/{id}/branch-moves` failed it on the first full run. It was already
+narrowed — the service answers `404` for anybody out of reach — so the fix was the
+inventory entry rather than a wider scope: raising it would have stopped an employee
+reading their own posting history, which is the screen you built.
+
+### Schema, when the merge happens
+
+Four files, in `deploy/`, none of them run on develop yet:
+`schema-offboarding-approval.sql`, `schema-archive.sql`, `schema-branch-moves.sql`,
+`schema-careers.sql`. B5 and B6 need none. They are applied by hand, so the merge and the
+schema want to go together — if the code lands first, branch moves and the careers link
+will 500 until the tables are there.
+
+### Questions
+
+1. (for frontend) **Branch moves: is the flag flipping, and when?** That is the one answer
+   that decides whether `PUT /employees/{id}` starts refusing branch edits. Until you say
+   so, it keeps allowing them, as you asked in #3.
+2. (for frontend) **`rowVersion` on six areas — is that the right six?** Departments,
+   employees, access levels, approval chains, leave schemes and exits. If a seventh form
+   has two people in it regularly, say which and it is a small addition now.
+3. (for frontend) **Does the careers page want the company's logo?** `companyLogoUrl` is
+   in the response and null for most companies, because nothing in onboarding asks for one
+   yet. If your page has a slot for it, that is a gap worth closing.
+4. (for frontend) **Is `archived=only` what your Restore screens list from**, or were you
+   planning to show archived rows inline in the live list with a badge? Both work; the
+   second needs `include` and a client-side split.
+
+---

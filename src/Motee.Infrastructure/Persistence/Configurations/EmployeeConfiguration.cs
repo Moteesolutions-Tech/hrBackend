@@ -15,6 +15,8 @@ internal sealed class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
 
         builder.HasKey(employee => employee.Id);
 
+        RowVersions.Track(builder);
+
         builder.Property(employee => employee.EmployeeNumber).HasMaxLength(50);
         builder.Property(employee => employee.FirstName).HasMaxLength(100).IsRequired();
         builder.Property(employee => employee.MiddleName).HasMaxLength(100);

@@ -56,5 +56,13 @@ internal sealed class PerformanceReviewConfiguration : IEntityTypeConfiguration<
 
         // The overdue filter, which is a date comparison rather than a status.
         builder.HasIndex(review => new { review.TenantId, review.DueDate });
+
+        // The archive, ordered by when each review left the list. Partial, because
+        // every other read here wants the live list and would gain nothing from
+        // carrying a row per archived review through the index.
+        builder
+            .HasIndex(review => new { review.TenantId, review.ArchivedAt })
+            .HasFilter("archived_at IS NOT NULL")
+            .HasDatabaseName("ix_performance_reviews_archived");
     }
 }

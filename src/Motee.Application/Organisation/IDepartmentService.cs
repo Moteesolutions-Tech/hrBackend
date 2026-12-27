@@ -24,6 +24,10 @@ public enum DepartmentOutcome
 
     // Deleting would orphan people. The tenant deactivates instead.
     HasEmployees,
+
+    // Somebody else saved this record after the form was opened. Applying it would
+    // silently throw their change away, which is the whole reason the version exists.
+    StaleVersion,
 }
 
 public sealed record DepartmentRequest
@@ -45,6 +49,10 @@ public sealed record DepartmentRequest
     public decimal? BudgetMonthly { get; init; }
 
     public DepartmentStatus Status { get; init; } = DepartmentStatus.Active;
+
+    // The version the form was opened at, from the DTO. Optional: a form that does not
+    // send one is still saved, which is what lets the screens adopt this one at a time.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record DepartmentResult
@@ -93,4 +101,12 @@ public sealed record DepartmentDto
     public required DateTimeOffset CreatedAt { get; init; }
 
     public DateTimeOffset? UpdatedAt { get; init; }
+
+    // Which version of this row you are looking at. Send it back on a save and a save
+    // against a version that has moved on is refused rather than silently overwriting
+    // whoever got there first. Opaque: compare it, do not read it.
+    //
+    // On the list as well as the single read, because the department form opens from a
+    // list row without loading the record again.
+    public string? RowVersion { get; init; }
 }

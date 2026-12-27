@@ -223,9 +223,15 @@ public class EmployeesController(
         // needs somewhere to write the first time too.
         MedicalDto? medical = await employees.GetMedicalAsync(id, cancellationToken);
 
-        return await employees.GetAsync(id, cancellationToken) is null
-            ? Failure<MedicalDto>(MoteeStatusCodes.NotFound, "Employee not found.")
-            : Ok(medical ?? new MedicalDto());
+        if (await employees.GetAsync(id, cancellationToken) is not EmployeeDto employee)
+        {
+            return Failure<MedicalDto>(MoteeStatusCodes.NotFound, "Employee not found.");
+        }
+
+        // The employee's version either way, including on the empty block: the first
+        // save of a medical block still goes through the employee form, and a form with
+        // no token to send is a form this cannot protect.
+        return Ok((medical ?? new MedicalDto()) with { RowVersion = employee.RowVersion });
     }
 
     // The guarantors somebody named when they joined.
@@ -693,7 +699,8 @@ public class EmployeesController(
             or EmployeeOutcome.SecondaryReportingNotAllowed
             or EmployeeOutcome.UnknownAccessLevel => MoteeStatusCodes.InvalidRequest,
         EmployeeOutcome.InvalidStatusChange
-            or EmployeeOutcome.NotDeleted => MoteeStatusCodes.Conflict,
+            or EmployeeOutcome.NotDeleted
+            or EmployeeOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -729,6 +736,7 @@ public class EmployeesController(
         // somebody deactivated this morning is still in a stale dropdown.
         EmployeeOutcome.UnknownAccessLevel =>
             "That access level does not exist, or is not active and cannot be granted.",
+        EmployeeOutcome.StaleVersion => StaleRecord,
         _ => "Could not save the employee.",
     };
 }

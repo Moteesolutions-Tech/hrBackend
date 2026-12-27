@@ -336,6 +336,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<Branch> Branches => Set<Branch>();
 
+    public DbSet<BranchMove> BranchMoves => Set<BranchMove>();
+
     public DbSet<ExportJob> ExportJobs => Set<ExportJob>();
 
     public DbSet<StoredFile> StoredFiles => Set<StoredFile>();

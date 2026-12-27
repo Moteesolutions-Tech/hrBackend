@@ -130,6 +130,12 @@ public sealed record CandidateDto
 
     public Guid? CoverLetterFileId { get; init; }
 
+    // What they answered on the company's own questions, each with the question as it
+    // stood when they answered it. Read-only here: an answer is what the applicant said,
+    // and the hiring team editing it would make the shortlist a record of what HR wished
+    // they had said.
+    public IReadOnlyList<Domain.Recruitment.ApplicationAnswer> Answers { get; init; } = [];
+
     public Guid? OwnerEmployeeId { get; init; }
 
     public string? OwnerName { get; init; }

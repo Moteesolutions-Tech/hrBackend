@@ -86,6 +86,7 @@ public static class DependencyInjection
         services.AddScoped<Application.Approvals.IApprovalDelegationService, Approvals.ApprovalDelegationService>();
         services.AddScoped<Approvals.ApprovalTemplateSeeder>();
         services.AddScoped<Approvals.ApprovalAttachmentLinker>();
+        services.AddScoped<Approvals.ApprovalNotices>();
         services.AddScoped<Leave.LeaveSeeder>();
         services.AddScoped<Attendance.WorkScheduleSeeder>();
         services.AddScoped<Leave.LeaveYearResolver>();
@@ -138,6 +139,9 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Compensation.ICompensationService,
             Compensation.CompensationService>();
+        services.AddScoped<
+            Application.Organisation.IBranchMoveService,
+            Organisation.BranchMoveService>();
         services.AddScoped<
             Application.Documents.IDocumentService, Documents.DocumentService>();
         services.AddScoped<
@@ -279,6 +283,8 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Recruitment.ICandidateService, Recruitment.CandidateService>();
         services.AddScoped<
+            Application.Recruitment.IPublicVacancyService, Recruitment.PublicVacancyService>();
+        services.AddScoped<
             Application.Recruitment.IInterviewService, Recruitment.InterviewService>();
         services.AddScoped<
             Application.Recruitment.IRecruitmentSettingsService,
@@ -300,6 +306,8 @@ public static class DependencyInjection
             Application.Approvals.IApprovalObserver, Compensation.SalaryApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Offboarding.OffboardingApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Organisation.BranchMoveApprovalObserver>();
 
         // Starting the exit workflow, which both routes to the same decision need: the
         // module's own approve button and the last step of a chain.
@@ -319,6 +327,7 @@ public static class DependencyInjection
         // The one copy of "which employees does this scope reach", used by every
         // register that narrows.
         services.AddScoped<Authorization.EmployeeReach>();
+        services.AddScoped<Authorization.HrAdmins>();
 
         services.AddScoped<Reports.ReportRowProviders>();
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();

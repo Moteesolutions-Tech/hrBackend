@@ -102,6 +102,9 @@ internal sealed class InternalJobService(
                     MyStatus = mine.TryGetValue(row.Id, out InternalApplicationStatus status)
                         ? status
                         : null,
+                    ApplicationForm = row.ApplicationForm.Count > 0
+                        ? [.. row.ApplicationForm]
+                        : null,
                 }),
         ];
     }
@@ -109,9 +112,11 @@ internal sealed class InternalJobService(
     public async Task<InternalApplicationResult> ApplyAsync(
         Guid vacancyId,
         Guid employeeId,
-        string? statement,
+        InternalApplicationRequest? request = null,
         CancellationToken cancellationToken = default)
     {
+        InternalApplicationRequest asked = request ?? new InternalApplicationRequest();
+
         Vacancy? vacancy = await dbContext.Vacancies
             .AsNoTracking()
             .FirstOrDefaultAsync(row => row.Id == vacancyId, cancellationToken);
@@ -156,6 +161,34 @@ internal sealed class InternalJobService(
                 InternalApplicationRefusal.AlreadyApplied);
         }
 
+        // The same questions an outside applicant answers, checked the same way. A CV a
+        // colleague attached is theirs, uploaded with their own session — unlike the
+        // public path there is no link to check it against, so the name is read off the
+        // file for the answer that quotes it and nothing else is asserted about it.
+        Dictionary<Guid, string> fileNames = asked.CvFileId is Guid cv
+            ? await dbContext.StoredFiles
+                .AsNoTracking()
+                .Where(file => file.Id == cv)
+                .Select(file => new { file.Id, file.FileName })
+                .ToDictionaryAsync(row => row.Id, row => row.FileName, cancellationToken)
+            : [];
+
+        if (ApplicationForms.Build(
+            vacancy.ApplicationForm,
+            [.. asked.Answers.Select(answer => new SubmittedAnswer
+            {
+                FieldId = answer.FieldId,
+                Values = answer.Values is { Count: > 0 } many
+                    ? many
+                    : answer.Value is string one ? [one] : [],
+            })],
+            fileNames,
+            out string? refusal) is not List<ApplicationAnswer> answers)
+        {
+            return InternalApplicationResult.Refused(
+                InternalApplicationRefusal.AnswerRefused, refusal);
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         InternalApplication row = new()
@@ -164,8 +197,9 @@ internal sealed class InternalJobService(
             EmployeeId = employeeId,
             VacancyId = vacancyId,
             Status = InternalApplicationStatus.Submitted,
-            Statement = Trimmed(statement),
-            CandidateId = await CandidateForAsync(applicant, vacancyId, now, cancellationToken),
+            Statement = Trimmed(asked.Statement),
+            CandidateId = await CandidateForAsync(
+                applicant, vacancyId, asked.CvFileId, answers, now, cancellationToken),
             SubmittedAt = now,
             CreatedAt = now,
             UpdatedAt = now,
@@ -240,6 +274,14 @@ internal sealed class InternalJobService(
         application.Status = InternalApplicationStatus.Withdrawn;
         application.UpdatedAt = timeProvider.GetUtcNow();
 
+        // And the hiring side is told.
+        //
+        // Mirroring ran one way only: the board wrote onto the application and nothing
+        // wrote back. So pulling out changed what the employee saw and nothing the hiring
+        // team saw — the candidate stayed on the shortlist as Active, and interviews went
+        // on being arranged for somebody who had already gone.
+        await WithdrawCandidateAsync(application, cancellationToken);
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return InternalApplicationResult.Ok(
@@ -256,9 +298,56 @@ internal sealed class InternalJobService(
     // Reuses a candidate already on this vacancy with the same address: somebody who
     // applied through the public form before deciding to flag themselves internally is
     // one person, and two rows would put them on the shortlist twice.
+    // Takes the candidate off the shortlist when their application is withdrawn.
+    //
+    // Only when nothing else of theirs is live. One shortlist row can carry more than one
+    // application — re-applying after pulling out reuses the candidate on purpose — so
+    // withdrawing the older of two would otherwise remove somebody who has a live
+    // application on the same vacancy.
+    //
+    // A candidate already out of the running is left alone. Somebody the hiring team
+    // rejected and who then withdrew is a rejection, and overwriting that would lose
+    // whose decision ended it.
+    private async Task WithdrawCandidateAsync(
+        InternalApplication application,
+        CancellationToken cancellationToken)
+    {
+        if (application.CandidateId is not Guid candidateId)
+        {
+            return;
+        }
+
+        bool stillRunning = await dbContext.InternalApplications
+            .AnyAsync(
+                row => row.CandidateId == candidateId
+                    && row.Id != application.Id
+                    && (row.Status == InternalApplicationStatus.Submitted
+                        || row.Status == InternalApplicationStatus.UnderReview
+                        || row.Status == InternalApplicationStatus.Shortlisted),
+                cancellationToken);
+
+        if (stillRunning)
+        {
+            return;
+        }
+
+        Candidate? candidate = await dbContext.Candidates
+            .FirstOrDefaultAsync(row => row.Id == candidateId, cancellationToken);
+
+        if (candidate is null || Candidates.IsOutOfTheRunning(candidate.Status))
+        {
+            return;
+        }
+
+        candidate.Status = CandidateStatus.Withdrawn;
+        candidate.UpdatedAt = timeProvider.GetUtcNow();
+    }
+
     private async Task<Guid> CandidateForAsync(
         Employee applicant,
         Guid vacancyId,
+        Guid? cvFileId,
+        List<ApplicationAnswer> answers,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -270,6 +359,40 @@ internal sealed class InternalJobService(
 
         if (existing is not null)
         {
+            // Back in the running, at the first stage.
+            //
+            // Reusing the row is deliberate — one person, one shortlist card — but it
+            // meant a re-application landed on a card the hiring team had already closed.
+            // Pulling out and applying again left the candidate Withdrawn, so the new
+            // application was invisible on the board and the mirror could not write to it;
+            // after a rejection it left them Rejected, which refuses every move.
+            //
+            // The earlier decision is not erased. It is on the application that carried
+            // it, which keeps its own status, and the count and date below say how many
+            // times this has happened.
+            if (Candidates.IsOutOfTheRunning(existing.Status))
+            {
+                existing.Status = CandidateStatus.Active;
+                existing.Stage = CandidateStage.Applicants;
+                existing.UpdatedAt = now;
+            }
+
+            // This application's answers replace the last one's. The card is one person,
+            // and what they say the second time is what they are being read on — the
+            // earlier application keeps its own status, which is where the history of
+            // having applied before lives.
+            if (answers.Count > 0)
+            {
+                existing.Answers = answers;
+                existing.UpdatedAt = now;
+            }
+
+            if (cvFileId is Guid replacement)
+            {
+                existing.CvFileId = replacement;
+                existing.UpdatedAt = now;
+            }
+
             return existing.Id;
         }
 
@@ -286,6 +409,8 @@ internal sealed class InternalJobService(
             // apart from the market.
             Source = "internal",
             Stage = CandidateStage.Applicants,
+            CvFileId = cvFileId,
+            Answers = answers,
             AppliedAt = now,
             UpdatedAt = now,
         };
@@ -304,6 +429,9 @@ internal sealed class InternalJobService(
             .Where(row => row.Id == application.VacancyId)
             .Select(row => new { row.PositionTitle, row.Reference, row.DepartmentId })
             .FirstOrDefaultAsync(cancellationToken);
+
+        (int Count, DateTimeOffset? Latest) history =
+            await HistoryAsync(application, cancellationToken);
 
         string? department = vacancy?.DepartmentId is Guid departmentId
             ? await dbContext.Departments
@@ -328,7 +456,31 @@ internal sealed class InternalJobService(
             DecidedAt = application.DecidedAt,
             SubmittedAt = application.SubmittedAt,
             IsOpen = InternalApplications.IsOpen(application.Status),
+            ApplicationCount = history.Count,
+            LatestApplicationAt = history.Latest,
         };
+    }
+
+    // Counted on the pair, not on the candidate: a candidate can exist without an
+    // internal application behind it at all, and "how many times have they applied to
+    // this role" is a question about the person and the vacancy.
+    private async Task<(int Count, DateTimeOffset? Latest)> HistoryAsync(
+        InternalApplication application,
+        CancellationToken cancellationToken)
+    {
+        List<DateTimeOffset> submissions = await dbContext.InternalApplications
+            .AsNoTracking()
+            .Where(row => row.EmployeeId == application.EmployeeId
+                && row.VacancyId == application.VacancyId)
+            .Select(row => row.SubmittedAt)
+            .ToListAsync(cancellationToken);
+
+        return submissions.Count == 0
+
+            // The row being described is always one of them, so an empty list means the
+            // caller holds an application that has not been saved yet.
+            ? (1, application.SubmittedAt)
+            : (submissions.Count, submissions.Max());
     }
 
     private static string? Trimmed(string? value) =>

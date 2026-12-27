@@ -1,10 +1,13 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
 using Motee.Domain.Authorization;
+using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Application.Performance;
 using Motee.Domain.Employees;
+using Motee.Domain.Identity;
 using Motee.Domain.Organisation;
 using Motee.Domain.Performance;
 using Motee.Infrastructure.Persistence;
@@ -405,5 +408,184 @@ public class PerformanceReviewTests(PostgresFixture fixture)
                 Period = "   ",
                 DueDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30),
             })).Outcome);
+    }
+
+    // ── the archive ─────────────────────────────────────────────────────────
+    //
+    // Deleting used to erase the row, whatever state it was in. A completed review is
+    // the evidence behind somebody's rating — both halves, the manager's number and
+    // HR's calibration — and it went on one click with nothing to undo it. The
+    // calibrated rating is deliberately kept beside the manager's so nobody has to
+    // guess why a four became a three; erasing the whole record while carefully
+    // preserving one number inside it was the same mistake twice.
+
+    [SkippableFact]
+    public async Task DeletingAReviewPutsItAwayRatherThanErasingIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+        Guid id = await CompletedAsync(provider);
+
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.ArchiveAsync(id));
+
+        // Still there, and still says what it said.
+        PerformanceReviewDto? kept = await reviews.GetAsync(id, Viewer.Everything);
+
+        Assert.NotNull(kept);
+        Assert.NotNull(kept.ArchivedAt);
+        Assert.Equal(3, kept.ManagerRating);
+        Assert.Equal(ReviewStatus.Completed, kept.Status);
+    }
+
+    [SkippableFact]
+    public async Task AnArchivedReviewLeavesTheNormalList()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+
+        Guid kept = await OpenAsync(provider);
+        Guid gone = await OpenAsync(provider, _managerId);
+
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.ArchiveAsync(gone));
+
+        PagedResult<PerformanceReviewDto> listed = await reviews.ListAsync(
+            new ReviewQuery(), Viewer.Everything);
+
+        Assert.Equal(kept, Assert.Single(listed.Items).Id);
+        Assert.Equal(1, listed.TotalItems);
+    }
+
+    [SkippableFact]
+    public async Task TheArchiveIsThereToBeAskedFor()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+
+        await OpenAsync(provider);
+        Guid gone = await OpenAsync(provider, _managerId);
+
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.ArchiveAsync(gone));
+
+        PagedResult<PerformanceReviewDto> archive = await reviews.ListAsync(
+            new ReviewQuery { Archived = ArchiveFilter.Only }, Viewer.Everything);
+
+        Assert.Equal(gone, Assert.Single(archive.Items).Id);
+
+        PagedResult<PerformanceReviewDto> both = await reviews.ListAsync(
+            new ReviewQuery { Archived = ArchiveFilter.Include }, Viewer.Everything);
+
+        Assert.Equal(2, both.TotalItems);
+    }
+
+    // The employee's own list has no archive filter and should not: what they are
+    // being asked to write is the live cycle, and HR putting an old one away is
+    // precisely the act of saying it is no longer that.
+    [SkippableFact]
+    public async Task AnArchivedReviewIsNotInTheEmployeesOwnList()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+        Guid id = await OpenAsync(provider);
+
+        Assert.Single(await reviews.MineAsync());
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.ArchiveAsync(id));
+        Assert.Empty(await reviews.MineAsync());
+    }
+
+    // Archiving is an ordinary delete-permission act; undoing somebody else's is not.
+    [SkippableFact]
+    public async Task OnlyAnHrAdminBringsAReviewBack()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+        Guid id = await OpenAsync(provider);
+
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.ArchiveAsync(id));
+
+        // The acting account is an employee with no access level.
+        Assert.Equal(ReviewOutcome.NotPermitted, await reviews.RestoreAsync(id));
+
+        await HoldsHrAdminAsync(provider);
+
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.RestoreAsync(id));
+        Assert.Null((await reviews.GetAsync(id, Viewer.Everything))!.ArchivedAt);
+        Assert.Single((await reviews.ListAsync(new ReviewQuery(), Viewer.Everything)).Items);
+    }
+
+    [SkippableFact]
+    public async Task RestoringAReviewThatIsNotArchivedIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+        Guid id = await OpenAsync(provider);
+
+        await HoldsHrAdminAsync(provider);
+
+        Assert.Equal(ReviewOutcome.NotArchived, await reviews.RestoreAsync(id));
+    }
+
+    // Archiving twice would move the date and lose when it actually left the list.
+    [SkippableFact]
+    public async Task ArchivingTwiceIsRefusedRatherThanMovingTheDate()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+        Guid id = await OpenAsync(provider);
+
+        Assert.Equal(ReviewOutcome.Succeeded, await reviews.ArchiveAsync(id));
+        Assert.Equal(ReviewOutcome.AlreadyArchived, await reviews.ArchiveAsync(id));
+    }
+
+    // Signed off, with a rating on it. The state the old delete was worst at losing.
+    private async Task<Guid> CompletedAsync(ServiceProvider provider)
+    {
+        IPerformanceReviewService reviews = Resolve<IPerformanceReviewService>(provider);
+        Guid id = await OpenAsync(provider);
+
+        await reviews.RecordManagerReviewAsync(
+            id, new ManagerReviewRequest { ManagerRating = 3, Strengths = "Steady." });
+
+        Assert.True((await reviews.CompleteAsync(id)).Succeeded);
+
+        return id;
+    }
+
+    // Puts the acting account behind the level seeded as HR Admin.
+    private async Task HoldsHrAdminAsync(ServiceProvider provider)
+    {
+        Guid userId = Guid.Parse(
+            provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId!);
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid levelId = await seed.AccessLevels
+            .Where(level => level.TemplateSlug == Roles.ToSlug(Role.HrAdmin))
+            .Select(level => level.Id)
+            .FirstAsync();
+
+        seed.UserAccessLevels.Add(new UserAccessLevel
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = userId,
+            AccessLevelId = levelId,
+            AssignedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
     }
 }

@@ -924,6 +924,7 @@ internal sealed class CandidateService(
                     LinkedIn = candidate.LinkedIn,
                     CvFileId = candidate.CvFileId,
                     CoverLetterFileId = candidate.CoverLetterFileId,
+                    Answers = [.. candidate.Answers],
                     OwnerEmployeeId = candidate.OwnerEmployeeId,
                     OwnerName = candidate.OwnerEmployeeId is Guid owner
                         ? owners.GetValueOrDefault(owner)

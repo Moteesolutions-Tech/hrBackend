@@ -162,7 +162,8 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
             or AccessLevelOutcome.InUse
             or AccessLevelOutcome.UsedByChain
             or AccessLevelOutcome.AlreadyHeld
-            or AccessLevelOutcome.NotHeld => MoteeStatusCodes.Conflict,
+            or AccessLevelOutcome.NotHeld
+            or AccessLevelOutcome.StaleVersion => MoteeStatusCodes.Conflict,
 
         AccessLevelOutcome.UnknownModule => MoteeStatusCodes.InvalidRequest,
 
@@ -187,6 +188,7 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
             "People still hold that access level. Withdraw it from them, or deactivate it instead.",
         AccessLevelOutcome.AlreadyHeld => "They already hold that access level.",
         AccessLevelOutcome.NotHeld => "They do not hold that access level.",
+        AccessLevelOutcome.StaleVersion => StaleRecord,
         _ => "Could not complete the request.",
     };
 }

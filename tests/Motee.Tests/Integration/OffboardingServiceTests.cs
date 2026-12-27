@@ -594,4 +594,79 @@ public class OffboardingServiceTests(PostgresFixture fixture)
         Assert.Equal(MembershipStatus.Locked, membership.Status);
         Assert.Equal("Under investigation", membership.StatusReason);
     }
+
+    // ── which version you are looking at ──
+
+    private static UpdateOffboardingRequest Amend(
+        DateOnly lastWorkingDate,
+        string? rowVersion = null) => new()
+    {
+        ExitReason = ExitReason.Resignation,
+        LastWorkingDate = lastWorkingDate,
+        Notes = "Moving abroad",
+        RowVersion = rowVersion,
+    };
+
+    [SkippableFact]
+    public async Task AnExitSaysWhichVersionYouAreLookingAt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        OffboardingDto created = (await InitiateAsync(Service(provider))).Record!;
+
+        Assert.False(string.IsNullOrWhiteSpace(created.RowVersion));
+
+        // On the register as well as the single read, because the exit form opens from a
+        // register row without loading the record again.
+        OffboardingListItemDto listed = Assert.Single(
+            (await Service(provider).ListAsync(new OffboardingQuery())).Items);
+
+        Assert.Equal(created.RowVersion, listed.RowVersion);
+        Assert.Equal(
+            created.RowVersion,
+            (await Service(provider).GetAsync(created.Id))!.RowVersion);
+    }
+
+    // The exit date is what payroll and IT act on, so a save that quietly put back the
+    // old one is somebody being paid or cut off on the wrong day.
+    [SkippableFact]
+    public async Task SavingAnExitAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        OffboardingDto created = (await InitiateAsync(Service(provider))).Record!;
+
+        // Somebody else gets there first.
+        OffboardingResult theirs = await Service(provider).UpdateAsync(
+            created.Id, Amend(new DateOnly(2026, 10, 31), created.RowVersion));
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(created.RowVersion, theirs.Record!.RowVersion);
+
+        // And the form that was open before they did.
+        Assert.Equal(
+            OffboardingOutcome.StaleVersion,
+            (await Service(provider).UpdateAsync(
+                created.Id, Amend(new DateOnly(2026, 8, 31), created.RowVersion))).Outcome);
+
+        // Their date stands.
+        Assert.Equal(
+            new DateOnly(2026, 10, 31),
+            (await Service(provider).GetAsync(created.Id))!.LastWorkingDate);
+    }
+
+    [SkippableFact]
+    public async Task AnExitSaveWithNoVersionIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        OffboardingDto created = (await InitiateAsync(Service(provider))).Record!;
+
+        Assert.True(
+            (await Service(provider).UpdateAsync(created.Id, Amend(new DateOnly(2026, 10, 31))))
+                .Succeeded);
+    }
 }

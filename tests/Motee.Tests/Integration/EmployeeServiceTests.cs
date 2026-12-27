@@ -958,6 +958,97 @@ public class EmployeeServiceTests(PostgresFixture fixture)
                 .ChangeStatusAsync(employeeId, EmployeeStatus.Deleted)).Succeeded);
     }
 
+    // ── which version you are looking at ──
+
+    [SkippableFact]
+    public async Task AnEmployeeSaysWhichVersionYouAreLookingAt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(Request(departmentId))).Employee!;
+
+        Assert.False(string.IsNullOrWhiteSpace(created.RowVersion));
+
+        // On the list as well as the single read, because a form opened from a list row
+        // has the version it was opened at and nothing else.
+        EmployeeListItemDto listed = Assert.Single(
+            (await Service(owned).ListAsync(AllScope())).Items);
+
+        Assert.Equal(created.RowVersion, listed.RowVersion);
+        Assert.Equal(
+            created.RowVersion,
+            (await Service(owned).GetAsync(created.Id))!.RowVersion);
+    }
+
+    // The medical tab saves through the employee form, so the version it has to send
+    // back is the employee's. Its own record has no version of its own to send.
+    [SkippableFact]
+    public async Task TheMedicalTabCarriesTheEmployeesVersion()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(
+            Request(departmentId) with
+            {
+                Medical = new MedicalRequest { Allergies = "Peanuts" },
+            })).Employee!;
+
+        MedicalDto? medical = await Service(owned).GetMedicalAsync(created.Id);
+
+        Assert.Equal("Peanuts", medical!.Allergies);
+        Assert.Equal(created.RowVersion, medical.RowVersion);
+    }
+
+    [SkippableFact]
+    public async Task SavingAnEmployeeAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(Request(departmentId))).Employee!;
+
+        // Somebody else gets there first.
+        EmployeeResult theirs = await Service(owned).UpdateAsync(
+            created.Id,
+            Request(departmentId, firstName: "Adaeze") with { RowVersion = created.RowVersion });
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(created.RowVersion, theirs.Employee!.RowVersion);
+
+        // And the form that was open before they did.
+        Assert.Equal(
+            EmployeeOutcome.StaleVersion,
+            (await Service(owned).UpdateAsync(
+                created.Id,
+                Request(departmentId, firstName: "Adanna") with
+                {
+                    RowVersion = created.RowVersion,
+                })).Outcome);
+
+        // Their change stands.
+        Assert.Equal("Adaeze Okafor", (await Service(owned).GetAsync(created.Id))!.FullName);
+    }
+
+    [SkippableFact]
+    public async Task AnEmployeeSaveWithNoVersionIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(Request(departmentId))).Employee!;
+
+        Assert.True(
+            (await Service(owned)
+                .UpdateAsync(created.Id, Request(departmentId, firstName: "Adaeze")))
+                .Succeeded);
+    }
+
     private async Task<Guid> AccountAsync(Guid tenantId, Guid employeeId)
     {
         Guid userId = Guid.NewGuid();

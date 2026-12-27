@@ -63,6 +63,11 @@ internal sealed class DepartmentService(MoteeDbContext dbContext, TimeProvider t
             return DepartmentResult.Failed(DepartmentOutcome.NotFound);
         }
 
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, department)))
+        {
+            return DepartmentResult.Failed(DepartmentOutcome.StaleVersion);
+        }
+
         string name = request.Name.Trim();
         string code = Normalise(request.Code);
 
@@ -173,6 +178,11 @@ internal sealed class DepartmentService(MoteeDbContext dbContext, TimeProvider t
             EmployeeCount = dbContext.Employees.Count(employee => employee.DepartmentId == department.Id),
             CreatedAt = department.CreatedAt,
             UpdatedAt = department.UpdatedAt,
+
+            // Selected in the query rather than read off a tracked entity, because this
+            // read is projected and never materialises one. Postgres casts xmin to text
+            // for us.
+            RowVersion = EF.Property<uint>(department, "xmin").ToString(),
         });
 
     private static string Normalise(string code) => code.Trim().ToUpperInvariant();

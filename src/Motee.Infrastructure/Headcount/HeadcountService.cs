@@ -621,6 +621,7 @@ internal sealed class HeadcountService(
         List<Rating> ratings = await dbContext.PerformanceReviews
             .AsNoTracking()
             .Where(review => review.Status == ReviewStatus.Completed
+                && review.ArchivedAt == null
                 && (review.CalibratedRating != null || review.ManagerRating != null))
             .Select(review => new Rating(
                 review.EmployeeId,

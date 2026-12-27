@@ -33,6 +33,16 @@ public enum CandidateStatus
 {
     Active,
     Rejected,
+
+    // They pulled out. Distinct from Rejected by whose decision it was, which is the
+    // whole point: a funnel that counts somebody who took another job as a rejection
+    // tells the hiring team their own screening is worse than it is.
+    //
+    // Added when internal applications were found to withdraw one-way. Pulling out set
+    // the application to Withdrawn and never touched the candidate, so the shortlist
+    // kept somebody who had already gone, and the hiring team went on arranging
+    // interviews for them.
+    Withdrawn,
 }
 
 public class Candidate : ITenantScoped
@@ -93,6 +103,14 @@ public class Candidate : ITenantScoped
 
     public DateTimeOffset? RejectedAt { get; set; }
 
+    // What they answered on the company's own questions, with each question as it stood
+    // when they answered it.
+    //
+    // On the candidate rather than in a table of its own: the answers are read with the
+    // applicant and never queried across, and a shortlist screen that had to join to
+    // render a card would join for every row.
+    public List<ApplicationAnswer> Answers { get; set; } = [];
+
     public DateTimeOffset AppliedAt { get; set; }
 
     // When they last moved. Read as "how long have they sat here", which is the
@@ -107,4 +125,12 @@ public static class Candidates
     // How long they have been where they are, in whole days.
     public static int DaysInStage(Candidate candidate, DateTimeOffset now) =>
         Math.Max(0, (int)(now - candidate.UpdatedAt).TotalDays);
+
+    // Whether the hiring team may still act on them.
+    //
+    // Written once rather than as `status == Rejected` in six places, which is how
+    // Withdrawn would have been missed by five of them: every guard that meant "not in
+    // the running" was spelled as the one status that existed when it was written.
+    public static bool IsOutOfTheRunning(CandidateStatus status) =>
+        status is CandidateStatus.Rejected or CandidateStatus.Withdrawn;
 }

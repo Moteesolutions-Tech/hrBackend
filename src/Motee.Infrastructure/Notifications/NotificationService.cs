@@ -162,6 +162,32 @@ internal sealed class NotificationService(
         return true;
     }
 
+    // Not scoped to the caller, unlike everything below: this is the system taking back
+    // its own ask, and the person it reaches is by definition not the one making the
+    // request — a chain moving on clears the approver who just decided it, and a chain
+    // settling clears whoever was still holding it.
+    //
+    // The tenant filter still applies, so one company cannot clear another's. Rows the
+    // caller is not entitled to reach do not exist to it, which is the guard that
+    // matters here.
+    public async Task<int> ClearAsync(
+        NotificationKind kind,
+        Guid subjectId,
+        IReadOnlyCollection<Guid>? exceptUserIds = null,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<Notification> going = dbContext.Notifications
+            .Where(notification => notification.Kind == kind
+                && notification.SubjectId == subjectId);
+
+        if (exceptUserIds is { Count: > 0 })
+        {
+            going = going.Where(notification => !exceptUserIds.Contains(notification.UserId));
+        }
+
+        return await going.ExecuteDeleteAsync(cancellationToken);
+    }
+
     // Scoped to the caller, so a valid id is not permission to clear somebody
     // else's panel.
     private async Task<bool> SetAsync(

@@ -32,12 +32,30 @@ public static class ApprovalDocumentTypes
     // behind it, which is why it is module-driven and that one is not.
     public const string SalaryChange = "salary_change";
 
+    // Moving somebody to another site. Like SalaryChange it has a row behind it, so the
+    // decision lands on something rather than on a form field — and unlike it, the
+    // decision and the effect are days or months apart: a transfer agreed in November to
+    // start in January is approved once and written onto the employee record much later.
+    public const string BranchMove = "branch_move";
+
     public static readonly IReadOnlyList<string> BuiltIn =
     [
         WorkforceRequest, LeaveRequest, JobRequisition, Contract, Onboarding,
         OffboardingClearance, PromotionRequest, TrainingRequest, AssetRequest, ExpenseClaim,
-        LoanRequest, SicknessAbsence, SalaryChange,
+        LoanRequest, SicknessAbsence, SalaryChange, BranchMove,
     ];
+
+    // "asset_request" becomes "Asset request". Derived rather than looked up, so a
+    // tenant's own category reads from its own words — a lookup table would not have it,
+    // and the fallback would be the raw key on screen.
+    public static string Humanise(string key)
+    {
+        string spaced = key.Replace('_', ' ').Replace('-', ' ').Trim();
+
+        return spaced.Length == 0
+            ? key
+            : char.ToUpperInvariant(spaced[0]) + spaced[1..].ToLowerInvariant();
+    }
 }
 
 // Who has to act on a step, expressed as a rule rather than a person — so a template

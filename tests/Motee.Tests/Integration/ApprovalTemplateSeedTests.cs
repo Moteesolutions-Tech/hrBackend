@@ -168,9 +168,9 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
     // the module that starts it exists, and gains one the day that module ships.
     //
     // Expenses earned its place here when the claims module landed, headcount requests
-    // when theirs did, salary changes when compensation did, and exits when offboarding
-    // started its chain. The document types still absent have not, and this is what keeps
-    // them out.
+    // when theirs did, salary changes when compensation did, exits when offboarding
+    // started its chain, and branch moves when postings became a history rather than a
+    // field. The document types still absent have not, and this is what keeps them out.
     [SkippableFact]
     public async Task NothingIsSeededForModulesThatDoNotExist()
     {
@@ -182,6 +182,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
 
         Assert.Equal(
             [
+                ApprovalDocumentTypes.BranchMove,
                 ApprovalDocumentTypes.ExpenseClaim,
                 ApprovalDocumentTypes.LeaveRequest,
                 ApprovalDocumentTypes.LoanRequest,
@@ -247,12 +248,89 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
             await unfiltered.ApprovalTemplates.IgnoreQueryFilters().ToListAsync();
 
         // One per module that starts a chain — onboarding, expense claims,
-        // headcount requests, staff loans, leave, salary changes and exits.
-        Assert.Equal(7, templates.Count);
+        // headcount requests, staff loans, leave, salary changes, exits and branch moves.
+        Assert.Equal(8, templates.Count);
         Assert.All(templates, template => Assert.Equal(tenantId, template.TenantId));
 
         Assert.All(
             await unfiltered.ApprovalTemplateSteps.IgnoreQueryFilters().ToListAsync(),
             step => Assert.Equal(tenantId, step.TenantId));
+    }
+
+    // ── which version you are looking at ──
+
+    private static ApprovalTemplateRequest Chain(string name) => new()
+    {
+        DocumentType = ApprovalDocumentTypes.Onboarding,
+        Name = name,
+        IsDefault = true,
+        Steps =
+        [
+            new ApprovalTemplateStepRequest
+            {
+                Label = "Line manager approval",
+                Approver = ApproverResolver.LineManager,
+                Required = true,
+            },
+        ],
+    };
+
+    [SkippableFact]
+    public async Task AChainSaysWhichVersionYouAreLookingAt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto listed = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding));
+
+        Assert.False(string.IsNullOrWhiteSpace(listed.RowVersion));
+        Assert.Equal(
+            listed.RowVersion,
+            (await Templates(owned).GetAsync(listed.Id))!.RowVersion);
+    }
+
+    [SkippableFact]
+    public async Task SavingAChainAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto seeded = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding));
+
+        // Somebody else gets there first. A chain builder sends the whole chain on every
+        // save, so the loser here would not be overwriting one field — it would be
+        // putting back every step the other person had just removed.
+        ApprovalTemplateResult theirs = await Templates(owned).UpdateAsync(
+            seeded.Id, Chain("Our onboarding") with { RowVersion = seeded.RowVersion });
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(seeded.RowVersion, theirs.Template!.RowVersion);
+
+        Assert.Equal(
+            ApprovalTemplateOutcome.StaleVersion,
+            (await Templates(owned).UpdateAsync(
+                seeded.Id, Chain("Their onboarding") with { RowVersion = seeded.RowVersion }))
+                .Outcome);
+
+        Assert.Equal("Our onboarding", (await Templates(owned).GetAsync(seeded.Id))!.Name);
+    }
+
+    [SkippableFact]
+    public async Task AChainSaveWithNoVersionIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto seeded = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding));
+
+        Assert.True(
+            (await Templates(owned).UpdateAsync(seeded.Id, Chain("Our onboarding")))
+                .Succeeded);
     }
 }

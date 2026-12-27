@@ -18,10 +18,12 @@ public interface IInternalJobService
         Guid? employeeId = null,
         CancellationToken cancellationToken = default);
 
+    // A null request is an application with nothing to say: no statement, no CV, no
+    // answers. Allowed, and refused later only if the company's form asks for something.
     Task<InternalApplicationResult> ApplyAsync(
         Guid vacancyId,
         Guid employeeId,
-        string? statement,
+        InternalApplicationRequest? request = null,
         CancellationToken cancellationToken = default);
 
     // An employee's own applications, narrowed to the viewer's reach: who has applied
@@ -85,6 +87,12 @@ public sealed record InternalJobDto
     public required bool AlreadyApplied { get; init; }
 
     public InternalApplicationStatus? MyStatus { get; init; }
+
+    // The same questions an outside applicant is asked. Carried so staff answer the
+    // company's own form rather than a shorter one — a shortlist where the external
+    // applicants answered five questions and the internal ones answered none is a
+    // shortlist nobody can compare.
+    public IReadOnlyList<ApplicationFormField>? ApplicationForm { get; init; }
 }
 
 public sealed record InternalApplicationDto
@@ -117,6 +125,34 @@ public sealed record InternalApplicationDto
     public required DateTimeOffset SubmittedAt { get; init; }
 
     public required bool IsOpen { get; init; }
+
+    // How many times this person has applied to this vacancy, and when the latest went
+    // in. One shortlist card can carry several applications — re-applying after pulling
+    // out or being turned down reuses the candidate on purpose — so a hiring team looking
+    // at the card could not tell a first application from a third.
+    //
+    // A count and a date rather than the history itself: the question on the screen is
+    // "has this happened before", and the applications are already listable for anybody
+    // who wants the detail.
+    public int ApplicationCount { get; init; } = 1;
+
+    public DateTimeOffset? LatestApplicationAt { get; init; }
+}
+
+// What staff send when they apply.
+//
+// The answers use the public form's request shape rather than a copy of it: the two paths
+// answer the same questions, and a second type for the same payload is a second type to
+// keep in step.
+public sealed record InternalApplicationRequest
+{
+    public string? Statement { get; init; }
+
+    // A CV, where the form asks for one. Uploaded through POST /files as any signed-in
+    // employee would — they have a session, so this path needs no door of its own.
+    public Guid? CvFileId { get; init; }
+
+    public IReadOnlyList<PublicApplicationAnswerRequest> Answers { get; init; } = [];
 }
 
 public sealed record InternalApplicationResult
@@ -127,13 +163,18 @@ public sealed record InternalApplicationResult
 
     public InternalApplicationRefusal Refusal { get; init; }
 
+    // Which question was refused, where the form named it. "Please answer this" without
+    // saying which one leaves somebody re-reading a form of twenty fields.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == InternalJobOutcome.Succeeded;
 
     public static InternalApplicationResult Failed(InternalJobOutcome outcome) =>
         new() { Outcome = outcome };
 
-    public static InternalApplicationResult Refused(InternalApplicationRefusal refusal) =>
-        new() { Outcome = InternalJobOutcome.Refused, Refusal = refusal };
+    public static InternalApplicationResult Refused(
+        InternalApplicationRefusal refusal, string? reason = null) =>
+        new() { Outcome = InternalJobOutcome.Refused, Refusal = refusal, Reason = reason };
 
     public static InternalApplicationResult Ok(InternalApplicationDto application) =>
         new() { Outcome = InternalJobOutcome.Succeeded, Application = application };

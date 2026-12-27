@@ -61,6 +61,16 @@ public interface IVacancyService
         CancellationToken cancellationToken = default);
 
     Task<VacancyOutcome> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // Issues the careers link, or replaces it.
+    //
+    // One call for both, because they are the same act: there is no state in which a
+    // company wants a second link beside the first. The first call mints one; a later call
+    // mints another and the old one stops working everywhere it was shared, which is what
+    // somebody asking for a reset is asking for.
+    Task<VacancyResult> ResetPublicLinkAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record VacancyDto
@@ -176,6 +186,18 @@ public sealed record VacancyDto
 
     public required IReadOnlyList<CandidateStage> Stages { get; init; }
 
+    // What the advert says in public, as distinct from what this record says. Null until
+    // somebody writes one: a role can be approved and filled internally without ever
+    // being advertised.
+    public JobAdvert? Advert { get; init; }
+
+    // The questions an applicant is asked, in the order HR put them.
+    public required IReadOnlyList<ApplicationFormField> ApplicationForm { get; init; }
+
+    // The careers link's token, or null until it has been asked for. The client builds
+    // the URL; the backend does not know which host the careers page is served from.
+    public string? PublicToken { get; init; }
+
     public required PipelineCountsDto Pipeline { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
@@ -198,6 +220,12 @@ public sealed record PipelineCountsDto
     public required int Active { get; init; }
 
     public required int Rejected { get; init; }
+
+    // Those who pulled out. Counted apart from Rejected, because a funnel that files
+    // somebody who took another job as a rejection tells the hiring team their own
+    // screening is worse than it is — and without a count of its own these candidates
+    // appeared in neither total, so the numbers did not add up to the shortlist.
+    public int Withdrawn { get; init; }
 
     public required IReadOnlyDictionary<CandidateStage, int> ByStage { get; init; }
 
@@ -304,6 +332,15 @@ public sealed record VacancyRequest
     // Which of the five stages this role uses. Applicants and Hired are put
     // back if left out, so a role cannot be configured with no way in or out.
     public IReadOnlyList<CandidateStage>? Stages { get; init; }
+
+    // The advert. Nullable, so an update that does not mention it leaves the one already
+    // written alone — the chain builder and the advert editor are different screens, and
+    // saving from one must not clear the other's work.
+    public JobAdvert? Advert { get; init; }
+
+    // The application form. Nullable for the same reason; an empty list clears it, which
+    // is how HR removes every question they added.
+    public IReadOnlyList<ApplicationFormField>? ApplicationForm { get; init; }
 }
 
 public sealed record VacancyQuery : PagedQuery

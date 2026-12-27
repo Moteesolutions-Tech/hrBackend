@@ -1,0 +1,348 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Motee.Api.Jobs;
+using Motee.Application.Exports;
+using Motee.Domain.Common;
+using Motee.Domain.Documents;
+using Motee.Domain.Employees;
+using Motee.Domain.Files;
+using Motee.Domain.Tenants;
+using Motee.Infrastructure.Persistence;
+using Motee.Tests.Alerts;
+
+namespace Motee.Tests.Integration;
+
+// The two sweeps that were written down and never ran.
+//
+// Trashing a document set trashed_at and every read filtered on it, so the bin worked
+// perfectly and was never emptied: a company's storage only ever grew, and a document
+// deleted two years ago was still there to be restored or subpoenaed. And deleting a
+// document deliberately left the stored file alone, with a comment saying reaping it
+// "belongs to whatever sweeps unreferenced files" — and nothing swept them.
+//
+// Written before the sweep.
+[Collection(PostgresCollection.Name)]
+public class TrashSweepJobTests(PostgresFixture fixture)
+{
+    private static readonly DateTimeOffset Pinned =
+        new(2026, 7, 1, 9, 0, 0, TimeSpan.Zero);
+
+    private readonly MovableClock _clock = new(Pinned);
+
+    private readonly FakeStorage _storage = new();
+
+    private Guid _tenantId;
+    private Guid _employeeId;
+    private Guid _folderId;
+
+    private async Task<ServiceProvider> ArrangeAsync()
+    {
+        await fixture.ResetAsync();
+
+        _tenantId = Guid.NewGuid();
+        _employeeId = Guid.NewGuid();
+        _folderId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext())
+        {
+            seed.Tenants.Add(new Tenant
+            {
+                Id = _tenantId,
+                Name = "Acme",
+                Slug = $"acme-{_tenantId:N}",
+                CountryCode = CountryCode.Nigeria,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Employees.Add(new Employee
+            {
+                Id = _employeeId,
+                TenantId = _tenantId,
+                FirstName = "Ada",
+                LastName = "Okafor",
+                Email = "ada@acme.com",
+                JobTitle = "Analyst",
+                Status = EmployeeStatus.Active,
+                OnboardingMethod = OnboardingMethod.Manual,
+                CreatedAt = Pinned,
+                UpdatedAt = Pinned,
+            });
+
+            seed.DocumentFolders.Add(new DocumentFolder
+            {
+                Id = _folderId,
+                TenantId = _tenantId,
+                Name = "Payroll",
+                Type = FolderType.Custom,
+                CreatedAt = Pinned,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        ServiceProvider provider = fixture.BuildProvider(services =>
+        {
+            services.AddSingleton<TimeProvider>(_clock);
+            services.AddSingleton<IFileStorage>(_storage);
+        });
+
+        provider.GetRequiredService<PostgresFixture.MutableTenant>().TenantId = _tenantId;
+
+        return provider;
+    }
+
+    private async Task RunAsync(ServiceProvider provider)
+    {
+        using IServiceScope scope = provider.CreateScope();
+
+        await new TrashSweepJob(
+            scope.ServiceProvider.GetRequiredService<MoteeDbContext>(),
+            _storage,
+            _clock,
+            NullLoggerFor<TrashSweepJob>()).RunAsync();
+    }
+
+    private static Microsoft.Extensions.Logging.ILogger<T> NullLoggerFor<T>() =>
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<T>.Instance;
+
+    // A stored file and the row that points at it, so the sweep has something to leave
+    // alone or take away.
+    private async Task<Guid> FileAsync(DateTimeOffset uploadedAt, string key)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.StoredFiles.Add(new StoredFile
+        {
+            Id = id,
+            TenantId = _tenantId,
+            Purpose = FilePurpose.EmployeeDocument,
+            OwnerId = _employeeId,
+            FileName = "payslip.pdf",
+            ContentType = "application/pdf",
+            SizeBytes = 1024,
+            StorageKey = key,
+            UploadedAt = uploadedAt,
+        });
+
+        await seed.SaveChangesAsync();
+
+        _storage.Keys.Add(key);
+
+        return id;
+    }
+
+    private async Task<Guid> DocumentAsync(Guid fileId, DateTimeOffset? trashedAt)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.HrDocuments.Add(new HrDocument
+        {
+            Id = id,
+            TenantId = _tenantId,
+            Name = "Payslip",
+            Category = DocumentCategory.Report,
+            FolderId = _folderId,
+            TrashedAt = trashedAt,
+            CreatedAt = Pinned.AddYears(-1),
+            UpdatedAt = Pinned.AddYears(-1),
+        });
+
+        seed.DocumentVersions.Add(new DocumentVersion
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            DocumentId = id,
+            StoredFileId = fileId,
+            Version = 1,
+            SizeBytes = 1024,
+            UploadedAt = Pinned.AddYears(-1),
+        });
+
+        await seed.SaveChangesAsync();
+
+        return id;
+    }
+
+    private async Task<bool> DocumentExistsAsync(Guid id)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.HrDocuments.AnyAsync(document => document.Id == id);
+    }
+
+    private async Task<bool> FileExistsAsync(Guid id)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.StoredFiles.AnyAsync(file => file.Id == id);
+    }
+
+    // ── emptying the bin ────────────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task ADocumentTrashedOverThirtyDaysAgoIsPurged()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(Pinned.AddYears(-1), "old/payslip.pdf");
+        Guid documentId = await DocumentAsync(fileId, Pinned.AddDays(-31));
+
+        await RunAsync(provider);
+
+        Assert.False(await DocumentExistsAsync(documentId));
+    }
+
+    // Thirty days means thirty days. Somebody who deletes a contract by mistake has a
+    // month to notice, and a sweep that rounded it down would be the thing that lost it.
+    [SkippableFact]
+    public async Task ADocumentTrashedLastWeekStaysInTheBin()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(Pinned.AddYears(-1), "recent/payslip.pdf");
+        Guid documentId = await DocumentAsync(fileId, Pinned.AddDays(-7));
+
+        await RunAsync(provider);
+
+        Assert.True(await DocumentExistsAsync(documentId));
+    }
+
+    // The bin is the only thing being emptied. A document in somebody's drawer is deleted
+    // by trashing it first, so that one sweep cannot destroy a live record.
+    [SkippableFact]
+    public async Task ADocumentNobodyTrashedIsLeftAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(Pinned.AddYears(-1), "live/payslip.pdf");
+        Guid documentId = await DocumentAsync(fileId, trashedAt: null);
+
+        await RunAsync(provider);
+
+        Assert.True(await DocumentExistsAsync(documentId));
+        Assert.True(await FileExistsAsync(fileId));
+    }
+
+    // ── reaping what nothing points at ──────────────────────────────────────
+
+    // The half that was named in a comment and never written. An upload that was never
+    // attached to anything, or whose record has since been purged, is bytes nobody can
+    // reach and nobody is paying attention to.
+    [SkippableFact]
+    public async Task AFileNothingPointsAtIsReapedWithItsBytes()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid orphan = await FileAsync(Pinned.AddDays(-45), "orphan/cv.pdf");
+
+        await RunAsync(provider);
+
+        Assert.False(await FileExistsAsync(orphan));
+
+        // And the object, not only the row. A sweep that leaves the bytes is a sweep
+        // that does not reduce the bill.
+        Assert.DoesNotContain("orphan/cv.pdf", _storage.Keys);
+    }
+
+    // The rule the whole sweep turns on. A file is shared machinery — the same upload can
+    // back a document, an approval attachment and a profile change — so one reference
+    // anywhere is enough to keep it.
+    [SkippableFact]
+    public async Task AFileSomethingStillPointsAtIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(Pinned.AddYears(-1), "kept/payslip.pdf");
+        await DocumentAsync(fileId, trashedAt: null);
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fileId));
+        Assert.Contains("kept/payslip.pdf", _storage.Keys);
+    }
+
+    // An upload is referenced a moment after it is stored, not in the same statement, so
+    // a sweep with no grace period would race the form still being filled in.
+    [SkippableFact]
+    public async Task AFileUploadedThisMorningIsLeftAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fresh = await FileAsync(Pinned.AddHours(-2), "fresh/cv.pdf");
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fresh));
+    }
+
+    // Purging the bin is what makes a file unreferenced, which is why the two run in this
+    // order — the file is released by the purge and taken on a later pass, once it is old
+    // enough in its own right.
+    [SkippableFact]
+    public async Task PurgingTheBinReleasesTheFileForTheNextSweep()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(Pinned.AddYears(-1), "purged/payslip.pdf");
+        Guid documentId = await DocumentAsync(fileId, Pinned.AddDays(-31));
+
+        await RunAsync(provider);
+
+        Assert.False(await DocumentExistsAsync(documentId));
+
+        // Gone in the same pass, because the purge happens before the file sweep and the
+        // file is a year old. The ordering is the point: reversed, this would take a
+        // second night.
+        Assert.False(await FileExistsAsync(fileId));
+    }
+
+    // Storage that records what it holds, so a test can say whether the bytes went.
+    private sealed class FakeStorage : IFileStorage
+    {
+        public HashSet<string> Keys { get; } = [];
+
+        public Task SaveAsync(
+            string key,
+            Stream content,
+            string contentType,
+            CancellationToken cancellationToken = default)
+        {
+            Keys.Add(key);
+
+            return Task.CompletedTask;
+        }
+
+        public Task<Stream?> OpenReadAsync(
+            string key, CancellationToken cancellationToken = default) =>
+            Task.FromResult<Stream?>(Keys.Contains(key) ? new MemoryStream() : null);
+
+        public Task<string> GetDownloadUrlAsync(
+            string key,
+            TimeSpan validFor,
+            string? downloadFileName = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult($"https://files.test/{key}");
+
+        public Task DeleteAsync(string key, CancellationToken cancellationToken = default)
+        {
+            Keys.Remove(key);
+
+            return Task.CompletedTask;
+        }
+    }
+}

@@ -12,6 +12,8 @@ internal sealed class OffboardingRecordConfiguration : IEntityTypeConfiguration<
 
         builder.HasKey(record => record.Id);
 
+        RowVersions.Track(builder);
+
         // Text, like every other enum here: readable in psql, and reordering the enum
         // cannot silently relabel why somebody left.
         builder.Property(record => record.Status)

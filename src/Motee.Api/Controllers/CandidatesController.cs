@@ -230,6 +230,12 @@ public class CandidatesController(ICandidateService candidates) : ApiControllerB
     {
         MoveRefusal.AlreadyThere => "They are already in that stage.",
         MoveRefusal.Rejected => "They have been rejected. Restore them first.",
+
+        // No "restore them first": the candidate did not withdraw by anybody's decision
+        // here, and telling the hiring team to undo it would be telling them to undo
+        // something that was never theirs.
+        MoveRefusal.Withdrawn =>
+            "They have withdrawn their application, so they cannot be moved.",
         MoveRefusal.StageNotEnabled => "That stage is not enabled for this vacancy.",
         MoveRefusal.SkipsAStage => "Move them through the next stage first.",
         MoveRefusal.NotScored => "Score their interview before moving them on.",

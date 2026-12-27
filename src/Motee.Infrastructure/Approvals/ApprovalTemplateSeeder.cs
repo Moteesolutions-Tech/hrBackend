@@ -33,6 +33,60 @@ internal sealed class ApprovalTemplateSeeder(MoteeDbContext dbContext, TimeProvi
         SeedLeaveRequest(tenantId, now, hrManagerAccessLevelId);
         SeedSalaryChange(tenantId, now, financeAccessLevelId, hrAccessLevelId);
         SeedOffboardingClearance(tenantId, now, hrAccessLevelId);
+        SeedBranchMove(tenantId, now, hrAccessLevelId);
+    }
+
+    // The line manager, then HR Admin.
+    //
+    // Seeded rather than left to be configured, because BranchMoveService refuses a move
+    // with no chain — the salary reading, not the exit one: nothing has happened yet that
+    // the company must record, so refusing costs nothing but a configuration step, while
+    // a move stuck pending with no approver both lies on the record and blocks the next
+    // request. With nothing seeded that would be every new company.
+    //
+    // HR Admin rather than HR Manager, matching the money chains, because a transfer can
+    // carry a new title and a new reporting line with it.
+    private void SeedBranchMove(Guid tenantId, DateTimeOffset now, Guid? hrAccessLevelId)
+    {
+        Guid templateId = Guid.NewGuid();
+
+        dbContext.ApprovalTemplates.Add(new ApprovalTemplate
+        {
+            Id = templateId,
+            TenantId = tenantId,
+            DocumentType = ApprovalDocumentTypes.BranchMove,
+            Name = "Standard branch move",
+            Description = "The line manager agrees the move, then HR checks the posting, "
+                + "the title and the reporting line that come with it.",
+            IsDefault = true,
+            IsSystem = false,
+            IsActive = true,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+
+        // Optional, like every line-manager step here: somebody who reports to nobody yet
+        // is ordinary in a young company, and a required step would strand their transfer
+        // behind a person who does not exist.
+        Add(
+            templateId,
+            tenantId,
+            0,
+            "Line manager approval",
+            ApproverResolver.LineManager,
+            required: false);
+
+        if (hrAccessLevelId is Guid hr)
+        {
+            Add(
+                templateId,
+                tenantId,
+                1,
+                "HR review",
+                ApproverResolver.Role,
+                required: true,
+                roleId: hr);
+        }
     }
 
     // The line manager, then HR Admin.

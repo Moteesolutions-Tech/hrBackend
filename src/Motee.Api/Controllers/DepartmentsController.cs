@@ -98,6 +98,7 @@ public class DepartmentsController(
         DepartmentOutcome.NotFound => MoteeStatusCodes.NotFound,
         DepartmentOutcome.DuplicateName or DepartmentOutcome.DuplicateCode => MoteeStatusCodes.Conflict,
         DepartmentOutcome.HasEmployees => MoteeStatusCodes.Conflict,
+        DepartmentOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -108,6 +109,7 @@ public class DepartmentsController(
         DepartmentOutcome.DuplicateCode => "A department with that code already exists.",
         DepartmentOutcome.HasEmployees =>
             "This department still has employees. Move them first, or set it to inactive.",
+        DepartmentOutcome.StaleVersion => StaleRecord,
         _ => "Could not save the department.",
     };
 }

@@ -870,4 +870,69 @@ public class LeaveSchemeServiceTests(PostgresFixture fixture)
         Assert.Equal(listed.Count - 1, listed.ToList().IndexOf(archived));
         Assert.Contains(listed, scheme => scheme.Name == "Zulu Scheme");
     }
+
+    // ── which version you are looking at ──────────────────────────────────────
+
+    [SkippableFact]
+    public async Task ASchemeSaysWhichVersionYouAreLookingAt()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+        ILeaveSchemeService schemes = Resolve<ILeaveSchemeService>(provider);
+
+        LeaveSchemeDto created = (await schemes.CreateAsync(Standard())).Scheme!;
+
+        Assert.False(string.IsNullOrWhiteSpace(created.RowVersion));
+
+        // On the list as well as the single read, because the scheme form opens from a
+        // list row without loading the record again.
+        LeaveSchemeDto listed = (await schemes.ListAsync())
+            .Single(scheme => scheme.Id == created.Id);
+
+        Assert.Equal(created.RowVersion, listed.RowVersion);
+        Assert.Equal(created.RowVersion, (await schemes.GetAsync(created.Id))!.RowVersion);
+    }
+
+    // Every figure in a scheme ends up on somebody's balance, so a save that silently
+    // put back an allowance HR had just corrected is a wrong number nobody can see.
+    [SkippableFact]
+    public async Task SavingASchemeAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+        ILeaveSchemeService schemes = Resolve<ILeaveSchemeService>(provider);
+
+        LeaveSchemeDto created = (await schemes.CreateAsync(Standard())).Scheme!;
+
+        // Somebody else gets there first.
+        LeaveSchemeResult theirs = await schemes.UpdateAsync(
+            created.Id,
+            Standard(annualDays: 28) with { RowVersion = created.RowVersion });
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(created.RowVersion, theirs.Scheme!.RowVersion);
+
+        // And the form that was open before they did.
+        Assert.Equal(
+            LeaveSchemeOutcome.StaleVersion,
+            (await schemes.UpdateAsync(
+                created.Id,
+                Standard(annualDays: 20) with { RowVersion = created.RowVersion }))
+                .Outcome);
+
+        // Their twenty-eight days stand.
+        Assert.Equal(
+            28,
+            (await schemes.GetAsync(created.Id))!.Entitlements
+                .Single(rule => rule.LeaveTypeId == _annualTypeId).Amount);
+    }
+
+    [SkippableFact]
+    public async Task ASchemeSaveWithNoVersionIsStillAccepted()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+        ILeaveSchemeService schemes = Resolve<ILeaveSchemeService>(provider);
+
+        LeaveSchemeDto created = (await schemes.CreateAsync(Standard())).Scheme!;
+
+        Assert.True((await schemes.UpdateAsync(created.Id, Standard(annualDays: 28))).Succeeded);
+    }
 }

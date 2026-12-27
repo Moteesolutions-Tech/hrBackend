@@ -55,6 +55,26 @@ public enum NotificationKind
     // company silencing "leave decisions" means all of them, and three
     // switches that are always set together are two switches too many.
     LeaveDecided,
+
+    // Something is waiting on you to decide it.
+    //
+    // One kind for every request type, not one per module. A company does not
+    // want to be told about leave approvals and not expense approvals — what it
+    // wants is to be told when something is in its queue, and the request type
+    // is in the title. Thirteen switches for one wish is thirteen switches
+    // nobody sets.
+    //
+    // Raised by the approvals engine rather than by the modules, because every
+    // way a step starts waiting on somebody belongs to the engine: a
+    // submission, a decision carrying the chain to the next step, a
+    // resubmission after a return, a re-resolution finding somebody for a step
+    // that had nobody. Per-module notices cover the first of those and miss the
+    // rest, which is how a request ages in a queue nobody knew they had.
+    //
+    // Unlike everything above it, the ask expires: once the step is decided,
+    // "this needs your approval" is false, so the engine clears it rather than
+    // leaving a queue that reports work already done. See ApprovalNotices.
+    ApprovalRequested,
 }
 
 // How it reads, which is the icon and colour the client picks.

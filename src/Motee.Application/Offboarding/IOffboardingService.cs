@@ -96,6 +96,9 @@ public enum OffboardingOutcome
     // because one click past a chain the company deliberately built is the same as not
     // having built it — and it was how somebody approved an exit they had raised.
     AwaitingApproval,
+
+    // The record moved on after the form was loaded.
+    StaleVersion,
 }
 
 public sealed record OffboardingQuery : PagedQuery
@@ -146,6 +149,10 @@ public sealed record UpdateOffboardingRequest
     public required DateOnly LastWorkingDate { get; init; }
 
     public string? Notes { get; init; }
+
+    // The version the form was opened at, from the DTO. Optional: a form that does not
+    // send one is still saved.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record OffboardingResult
@@ -205,6 +212,11 @@ public sealed record OffboardingListItemDto
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public required DateTimeOffset InitiatedAt { get; init; }
+
+    // Which version of this row you are looking at. On the list as well as the single
+    // read, because the exit form opens from a register row without loading the record
+    // again. Opaque: compare it, do not read it.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record OffboardingDto
@@ -276,6 +288,11 @@ public sealed record OffboardingDto
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
+
+    // Which version of this row you are looking at. Send it back on a save and a save
+    // against a version that has moved on is refused rather than silently overwriting
+    // whoever got there first. Opaque: compare it, do not read it.
+    public string? RowVersion { get; init; }
 }
 
 // A leaver's own copy of their exit.

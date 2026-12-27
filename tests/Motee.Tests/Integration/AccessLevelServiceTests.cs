@@ -398,4 +398,72 @@ public class AccessLevelServiceTests(PostgresFixture fixture)
 
         Assert.Equal(1, (await Levels(owned).GetAsync(levelId))!.AssignedCount);
     }
+
+    // ── which version you are looking at ──
+
+    [SkippableFact]
+    public async Task AnAccessLevelSaysWhichVersionYouAreLookingAt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        AccessLevelDto created = (await Levels(owned).CreateAsync(Request())).AccessLevel!;
+
+        Assert.False(string.IsNullOrWhiteSpace(created.RowVersion));
+
+        // On the list as well as the single read, because the level form opens from a
+        // list row without loading the record again.
+        AccessLevelDto listed = (await Levels(owned).ListAsync())
+            .Single(level => level.Id == created.Id);
+
+        Assert.Equal(created.RowVersion, listed.RowVersion);
+        Assert.Equal(
+            created.RowVersion,
+            (await Levels(owned).GetAsync(created.Id))!.RowVersion);
+    }
+
+    [SkippableFact]
+    public async Task SavingALevelAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        AccessLevelDto created = (await Levels(owned).CreateAsync(Request())).AccessLevel!;
+
+        // Somebody else gets there first.
+        AccessLevelResult theirs = await Levels(owned).UpdateAsync(
+            created.Id,
+            Request(name: "Payroll Lead") with { RowVersion = created.RowVersion });
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(created.RowVersion, theirs.AccessLevel!.RowVersion);
+
+        // And the form that was open before they did. A level is a grant of access, so
+        // the save that loses here is the one that would have put back permissions
+        // somebody had just taken away.
+        Assert.Equal(
+            AccessLevelOutcome.StaleVersion,
+            (await Levels(owned).UpdateAsync(
+                created.Id,
+                Request(name: "Payroll Viewer") with { RowVersion = created.RowVersion }))
+                .Outcome);
+
+        Assert.Equal("Payroll Lead", (await Levels(owned).GetAsync(created.Id))!.Name);
+    }
+
+    [SkippableFact]
+    public async Task ALevelSaveWithNoVersionIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        AccessLevelDto created = (await Levels(owned).CreateAsync(Request())).AccessLevel!;
+
+        Assert.True(
+            (await Levels(owned).UpdateAsync(created.Id, Request(name: "Payroll Lead")))
+                .Succeeded);
+    }
 }

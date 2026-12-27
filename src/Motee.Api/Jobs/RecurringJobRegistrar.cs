@@ -79,6 +79,15 @@ internal sealed class RecurringJobRegistrar(
                     job => job.RunAsync(CancellationToken.None),
                     "20 * * * *");
 
+                // Hourly and in each company's own day, for the same reason as the
+                // onboarding sweep: a transfer dated today has to land today wherever the
+                // company is. Half past, so the two hourly passes do not open a context
+                // per tenant at the same minute.
+                recurringJobs.AddOrUpdate<BranchMoveDayJob>(
+                    BranchMoveDayJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "30 * * * *");
+
                 // Every minute, unlike the others above, because it is not a daily
                 // report: it asks people who are clocked in right now whether they
                 // are still there. The shortest interval a company may configure is
@@ -88,6 +97,17 @@ internal sealed class RecurringJobRegistrar(
                     PresenceCheckJob.RecurringId,
                     job => job.RunAsync(CancellationToken.None),
                     "* * * * *");
+
+                // Small hours, and after the other daily work, because it deletes things
+                // and a sweep that races a sweep is how a half-finished purge happens.
+                // Daily rather than hourly: both its cut-offs are thirty days, so running
+                // it twenty-four times a day would find the same nothing twenty-three
+                // times. Nobody is waiting on it either — a file reaped tomorrow morning
+                // rather than tonight costs a day of storage.
+                recurringJobs.AddOrUpdate<TrashSweepJob>(
+                    TrashSweepJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "40 3 * * *");
 
                 logger.LogInformation(
                     "Recurring jobs registered on attempt {Attempt}.", attempt);

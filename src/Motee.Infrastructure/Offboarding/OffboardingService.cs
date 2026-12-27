@@ -79,6 +79,7 @@ internal sealed class OffboardingService(
                     .FirstOrDefault(),
                 ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
                 InitiatedAt = record.InitiatedAt,
+                RowVersion = EF.Property<uint>(record, "xmin").ToString(),
             })
             .ToListAsync(cancellationToken);
 
@@ -97,11 +98,20 @@ internal sealed class OffboardingService(
 
     public async Task<OffboardingDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        OffboardingRecord? record = await dbContext.OffboardingRecords
+        // The version comes back with the record rather than off the entity: this read
+        // is untracked, and a shadow property has nowhere to live on an untracked
+        // instance.
+        var row = await dbContext.OffboardingRecords
             .AsNoTracking()
-            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+            .Where(candidate => candidate.Id == id)
+            .Select(candidate => new
+            {
+                Record = candidate,
+                RowVersion = EF.Property<uint>(candidate, "xmin"),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        return record is null ? null : await ProjectAsync(record, cancellationToken);
+        return row is null ? null : await ProjectAsync(row.Record, row.RowVersion, cancellationToken);
     }
 
     public async Task<MyOffboardingDto?> MineAsync(CancellationToken cancellationToken = default)
@@ -332,6 +342,11 @@ internal sealed class OffboardingService(
             return OffboardingResult.Failed(OffboardingOutcome.NotFound);
         }
 
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, record)))
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.StaleVersion);
+        }
+
         // A finished record is history. Editing the exit date of a departure that has
         // already happened rewrites what payroll acted on.
         if (OffboardingLifecycle.IsFinal(record.Status))
@@ -467,6 +482,16 @@ internal sealed class OffboardingService(
         if (action == OffboardingAction.Approve)
         {
             await exitWorkflow.FireAsync(record, cancellationToken);
+        }
+
+        // They have gone, so anything waiting on them is waiting on nobody.
+        //
+        // After the save for a reason: whether somebody can still act is read from the
+        // membership in the database, and the close above is not there until it is
+        // committed. Asked before, every chain would decide the leaver was still fine.
+        if (action == OffboardingAction.Complete)
+        {
+            await approvals.ReresolveAroundAsync(record.EmployeeId, cancellationToken);
         }
 
         return OffboardingResult.Ok((await GetAsync(id, cancellationToken))!);
@@ -783,6 +808,7 @@ internal sealed class OffboardingService(
 
     private async Task<OffboardingDto> ProjectAsync(
         OffboardingRecord record,
+        uint rowVersion,
         CancellationToken cancellationToken)
     {
         List<ClearanceItemDto> clearance = await dbContext.OffboardingClearance
@@ -862,6 +888,7 @@ internal sealed class OffboardingService(
             ExitInterviewNotes = record.ExitInterviewNotes,
             ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
             ExitDocumentsGeneratedAt = record.ExitDocumentsGeneratedAt,
+            RowVersion = RowVersions.Format(rowVersion),
         };
     }
 

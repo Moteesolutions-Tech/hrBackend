@@ -44,7 +44,16 @@ public interface IErCaseService
         CaseStage stage,
         CancellationToken cancellationToken = default);
 
-    Task<CaseResult> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+    // Puts a case away rather than erasing it. What DELETE does now.
+    //
+    // It used to remove the row, and the notes, meetings and evidence went with it:
+    // the statements, the hearing, the outcome and the files, on one click, from a
+    // record that carries a retention period precisely because somebody answered how
+    // long it must be kept.
+    Task<CaseResult> ArchiveAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // Brings one back. HR Admin or the account owner only.
+    Task<CaseResult> RestoreAsync(Guid id, CancellationToken cancellationToken = default);
 
     // ── the trail ───────────────────────────────────────────────────────────
 
@@ -108,6 +117,17 @@ public enum CaseOutcomeKind
     // The caller's account has no employee record, so there is nobody to raise
     // a case as.
     NoEmployeeRecord,
+
+    // Already put away. Archiving twice would move the date and lose when it
+    // actually left the register.
+    AlreadyArchived,
+
+    // Not archived, so there is nothing to bring back.
+    NotArchived,
+
+    // Restoring is HR Admin's, or the owner's. Archiving is not — anybody who may
+    // delete may archive, which is the point.
+    NotPermitted,
 }
 
 public sealed record CaseResult
@@ -175,6 +195,10 @@ public sealed record CaseQuery : PagedQuery
     public bool? OverdueOnly { get; init; }
 
     public string? Search { get; init; }
+
+    // Archived cases are out of the register and hidden unless asked for. See
+    // ArchiveFilter for why this is one field rather than two flags.
+    public ArchiveFilter Archived { get; init; } = ArchiveFilter.Exclude;
 }
 
 public sealed record CaseRowDto
@@ -236,6 +260,10 @@ public sealed record CaseRowDto
     public required int EvidenceCount { get; init; }
 
     public required int WitnessCount { get; init; }
+
+    // Set only on an archived case, so one list can show both and the archive can say
+    // when each row left the register.
+    public DateTimeOffset? ArchivedAt { get; init; }
 
     public required DateTimeOffset UpdatedAt { get; init; }
 }

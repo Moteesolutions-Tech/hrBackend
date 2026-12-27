@@ -10,6 +10,7 @@ using Motee.Application.Relations;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
+using Motee.Domain.Identity;
 using Motee.Domain.Organisation;
 using Motee.Domain.Relations;
 using Motee.Infrastructure.Persistence;
@@ -86,9 +87,14 @@ public class ErCaseServiceTests(PostgresFixture fixture)
         Assert.Equal("ERC-003", third.Case!.Case.CaseNumber);
     }
 
-    // And deleting one does not hand its number to the next case.
+    // And archiving one does not hand its number to the next case.
+    //
+    // This used to reuse the number, because deleting removed the row and the highest
+    // number went with it — two cases in the audit trail could end up sharing ERC-002
+    // with nothing to tell them apart. Archiving keeps the row, so the number stays
+    // out of circulation along with the file it belongs to.
     [SkippableFact]
-    public async Task ADeletedCaseDoesNotFreeItsNumber()
+    public async Task AnArchivedCaseDoesNotFreeItsNumber()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
 
@@ -97,12 +103,13 @@ public class ErCaseServiceTests(PostgresFixture fixture)
         CaseResult first = await Cases(provider).RaiseAsync(Raising());
         CaseResult second = await Cases(provider).RaiseAsync(Raising());
 
-        Assert.True((await Cases(provider).DeleteAsync(second.Case!.Case.Id)).Succeeded);
+        Assert.True((await Cases(provider).ArchiveAsync(second.Case!.Case.Id)).Succeeded);
 
         CaseResult third = await Cases(provider).RaiseAsync(Raising());
 
-        Assert.Equal("ERC-002", third.Case!.Case.CaseNumber);
+        Assert.Equal("ERC-003", third.Case!.Case.CaseNumber);
         Assert.NotEqual(first.Case!.Case.CaseNumber, third.Case.Case.CaseNumber);
+        Assert.NotEqual(second.Case.Case.CaseNumber, third.Case.Case.CaseNumber);
     }
 
     [SkippableFact]
@@ -878,6 +885,168 @@ public class ErCaseServiceTests(PostgresFixture fixture)
         Assert.Equal(0, (await Cases(provider).SummaryAsync()).Total);
     }
 
+    // ── the archive ─────────────────────────────────────────────────────────
+    //
+    // Deleting used to remove the row, and the notes, meetings, witness statements and
+    // evidence files went with it in the database. A case carries a retention period
+    // precisely because somebody has answered how long the file has to be kept, and a
+    // delete button that ignored it was the one way to break that answer in a click.
+
+    [SkippableFact]
+    public async Task DeletingACasePutsItAwayWithItsFileIntact()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await AssignedAsync(provider);
+
+        await Cases(provider).AddNoteAsync(
+            id, new NoteRequest { Content = "Spoke to the complainant." });
+
+        await Cases(provider).RecordMeetingAsync(
+            id,
+            new MeetingRequest
+            {
+                MeetingKind = CaseMeetingKind.Investigation,
+                HeldOn = Today,
+                Attendees = ["Ngozi"],
+            });
+
+        Assert.True((await Cases(provider).ArchiveAsync(id)).Succeeded);
+
+        // The case, and everything under it.
+        CaseDto? kept = await Cases(provider).GetAsync(id);
+
+        Assert.NotNull(kept);
+        Assert.NotNull(kept.Case.ArchivedAt);
+        Assert.Equal(1, kept.Case.NoteCount);
+        Assert.Equal(1, kept.Case.MeetingCount);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(1, await read.CaseNotes.CountAsync(note => note.CaseId == id));
+        Assert.Equal(1, await read.CaseMeetings.CountAsync(meeting => meeting.CaseId == id));
+    }
+
+    [SkippableFact]
+    public async Task AnArchivedCaseLeavesTheRegisterAndItsFigures()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid kept = await RaisedAsync(provider);
+        Guid gone = await RaisedAsync(provider);
+
+        Assert.True((await Cases(provider).ArchiveAsync(gone)).Succeeded);
+
+        PagedResult<CaseRowDto> listed = await Cases(provider).ListAsync(new CaseQuery());
+
+        Assert.Equal(kept, Assert.Single(listed.Items).Id);
+
+        // The summary too: a figure that counted an archived case would disagree with
+        // the list it sits above.
+        Assert.Equal(1, (await Cases(provider).SummaryAsync()).Total);
+    }
+
+    [SkippableFact]
+    public async Task TheArchivedCasesCanBeAskedFor()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await RaisedAsync(provider);
+        Guid gone = await RaisedAsync(provider);
+
+        Assert.True((await Cases(provider).ArchiveAsync(gone)).Succeeded);
+
+        PagedResult<CaseRowDto> archive = await Cases(provider)
+            .ListAsync(new CaseQuery { Archived = ArchiveFilter.Only });
+
+        Assert.Equal(gone, Assert.Single(archive.Items).Id);
+
+        PagedResult<CaseRowDto> both = await Cases(provider)
+            .ListAsync(new CaseQuery { Archived = ArchiveFilter.Include });
+
+        Assert.Equal(2, both.TotalItems);
+    }
+
+    // The employee's own list goes the same way. Somebody who raised a grievance that
+    // HR has archived is not being asked to do anything about it.
+    [SkippableFact]
+    public async Task AnArchivedCaseIsNotInTheEmployeesOwnList()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await RaisedAsync(provider);
+
+        Assert.Single((await Cases(provider).MineAsync(new CaseQuery())).Items);
+
+        Assert.True((await Cases(provider).ArchiveAsync(id)).Succeeded);
+
+        Assert.Empty((await Cases(provider).MineAsync(new CaseQuery())).Items);
+    }
+
+    [SkippableFact]
+    public async Task OnlyAnHrAdminBringsACaseBack()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await RaisedAsync(provider);
+
+        Assert.True((await Cases(provider).ArchiveAsync(id)).Succeeded);
+
+        // Ada raised it and can archive it. Bringing it back is not hers.
+        Assert.Equal(
+            CaseOutcomeKind.NotPermitted,
+            (await Cases(provider).RestoreAsync(id)).Outcome);
+
+        await HoldsHrAdminAsync(_adaUserId);
+
+        Assert.True((await Cases(provider).RestoreAsync(id)).Succeeded);
+
+        Assert.Null((await Cases(provider).GetAsync(id))!.Case.ArchivedAt);
+        Assert.Single((await Cases(provider).ListAsync(new CaseQuery())).Items);
+    }
+
+    [SkippableFact]
+    public async Task RestoringACaseThatIsNotArchivedIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await RaisedAsync(provider);
+
+        await HoldsHrAdminAsync(_adaUserId);
+
+        Assert.Equal(
+            CaseOutcomeKind.NotArchived,
+            (await Cases(provider).RestoreAsync(id)).Outcome);
+    }
+
+    [SkippableFact]
+    public async Task ArchivingACaseTwiceIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await RaisedAsync(provider);
+
+        Assert.True((await Cases(provider).ArchiveAsync(id)).Succeeded);
+
+        Assert.Equal(
+            CaseOutcomeKind.AlreadyArchived,
+            (await Cases(provider).ArchiveAsync(id)).Outcome);
+    }
+
     // ── arrange ─────────────────────────────────────────────────────────────
 
     private async Task<ServiceProvider> ArrangeAsync()
@@ -929,6 +1098,29 @@ public class ErCaseServiceTests(PostgresFixture fixture)
     private static void ActAs(ServiceProvider provider, Guid userId) =>
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
             userId.ToString();
+
+    // Puts an account behind the level seeded as HR Admin, which is who may restore an
+    // archived case.
+    private async Task HoldsHrAdminAsync(Guid userId)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid levelId = await seed.AccessLevels
+            .Where(level => level.TemplateSlug == Roles.ToSlug(Role.HrAdmin))
+            .Select(level => level.Id)
+            .FirstAsync();
+
+        seed.UserAccessLevels.Add(new UserAccessLevel
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = userId,
+            AccessLevelId = levelId,
+            AssignedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+    }
 
     private CaseRequest Raising(
         CaseComplaintType type = CaseComplaintType.Disciplinary,

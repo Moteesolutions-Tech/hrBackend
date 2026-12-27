@@ -66,7 +66,10 @@ internal sealed class InterviewService(
             return InterviewResult.Failed(InterviewOutcome.CandidateNotFound);
         }
 
-        if (candidate.Status == CandidateStatus.Rejected)
+        // Somebody who pulled out counts here too. Arranging an interview with a
+        // candidate who has withdrawn is the exact waste that one-way withdrawal caused:
+        // the application said Withdrawn and the shortlist said nothing had changed.
+        if (Candidates.IsOutOfTheRunning(candidate.Status))
         {
             return InterviewResult.Failed(InterviewOutcome.CandidateRejected);
         }

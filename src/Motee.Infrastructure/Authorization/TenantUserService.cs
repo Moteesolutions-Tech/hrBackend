@@ -14,6 +14,7 @@ internal sealed class TenantUserService(
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
     IRefreshTokenService refreshTokens,
+    Application.Approvals.IApprovalService approvals,
     TimeProvider timeProvider) : ITenantUserService
 {
     public async Task<IReadOnlyList<TenantUserDto>> ListAsync(
@@ -242,6 +243,20 @@ internal sealed class TenantUserService(
         if (membership.Status is MembershipStatus.Locked or MembershipStatus.Suspended)
         {
             await refreshTokens.RevokeForTenantAsync(userId, tenantId, cancellationToken);
+        }
+
+        // And anything waiting on them is now waiting on nobody.
+        //
+        // Restricted counts as well as the two above: a restricted account signs in and
+        // holds no permission, so it cannot approve anything either. The resolver already
+        // reads Active alone, and this just tells the chains to ask it again.
+        //
+        // After the save, because whether somebody can still act is read from the
+        // membership in the database rather than from the change tracker.
+        if (membership.EmployeeId is Guid employeeId
+            && membership.Status != MembershipStatus.Active)
+        {
+            await approvals.ReresolveAroundAsync(employeeId, cancellationToken);
         }
 
         TenantUserDto? updated = (await ListAsync(cancellationToken))

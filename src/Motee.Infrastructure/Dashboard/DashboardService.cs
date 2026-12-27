@@ -1063,7 +1063,7 @@ internal sealed class DashboardService(
     {
         List<OpenCase> rows = await dbContext.ErCases
             .AsNoTracking()
-            .Where(row => row.Stage != CaseStage.Closed)
+            .Where(row => row.Stage != CaseStage.Closed && row.ArchivedAt == null)
             .Select(row => new OpenCase(row.Id, row.CaseNumber, row.SubjectEmployeeId, row.RaisedOn))
             .ToListAsync(cancellationToken);
 
@@ -1097,7 +1097,7 @@ internal sealed class DashboardService(
     {
         List<PerformanceReview> rows = await dbContext.PerformanceReviews
             .AsNoTracking()
-            .Where(review => review.DueDate < today)
+            .Where(review => review.DueDate < today && review.ArchivedAt == null)
             .ToListAsync(cancellationToken);
 
         return

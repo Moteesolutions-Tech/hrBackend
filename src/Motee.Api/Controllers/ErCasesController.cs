@@ -115,15 +115,33 @@ public class ErCasesController(IErCaseService cases) : ApiControllerBase
         Respond(
             await cases.MoveAsync(id, request.Stage, cancellationToken), "Case moved on.");
 
+    // Archives rather than erases. Removing the row took the notes, meetings and
+    // evidence with it, on a record that carries a retention period precisely because
+    // somebody answered how long it must be kept.
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Delete)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
-        CaseResult result = await cases.DeleteAsync(id, cancellationToken);
+        CaseResult result = await cases.ArchiveAsync(id, cancellationToken);
 
         return result.Succeeded
-            ? Ok<object?>(null, "Case deleted.")
+            ? Ok<object?>(null, "Case archived. HR Admin can restore it.")
+            : Failure<object?>(StatusFor(result), MessageFor(result));
+    }
+
+    // Behind the module's Delete permission as well, so somebody who cannot archive
+    // cannot restore either — and then behind HR Admin on top of that, which the
+    // service checks because it is a rule about the role rather than the permission.
+    [HttpPost("{id:guid}/restore")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken)
+    {
+        CaseResult result = await cases.RestoreAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok<object?>(null, "Case restored.")
             : Failure<object?>(StatusFor(result), MessageFor(result));
     }
 
@@ -287,6 +305,11 @@ public class ErCasesController(IErCaseService cases) : ApiControllerBase
 
         CaseOutcomeKind.NoEmployeeRecord => MoteeStatusCodes.Forbidden,
 
+        CaseOutcomeKind.AlreadyArchived or CaseOutcomeKind.NotArchived =>
+            MoteeStatusCodes.Conflict,
+
+        CaseOutcomeKind.NotPermitted => MoteeStatusCodes.Forbidden,
+
         CaseOutcomeKind.Refused when result.Rejection == FileRejection.TooLarge =>
             MoteeStatusCodes.PayloadTooLarge,
 
@@ -299,6 +322,10 @@ public class ErCasesController(IErCaseService cases) : ApiControllerBase
         CaseOutcomeKind.EmployeeNotFound => "That person does not work here.",
         CaseOutcomeKind.NoEmployeeRecord =>
             "Your account has no employee record, so there is nobody to raise a case as.",
+        CaseOutcomeKind.AlreadyArchived => "This case has already been archived.",
+        CaseOutcomeKind.NotArchived =>
+            "This case has not been archived, so there is nothing to restore.",
+        CaseOutcomeKind.NotPermitted => "Only an HR Admin can restore an archived case.",
 
         // The reasons, so somebody can act on them rather than guess.
         CaseOutcomeKind.Blocked => string.Join(" ", result.Blockers.Select(Sentence)),

@@ -103,6 +103,22 @@ public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
     public async Task<IActionResult> Resume(Guid id, CancellationToken cancellationToken) =>
         Respond(await vacancies.ResumeAsync(id, cancellationToken), "Vacancy reopened.");
 
+    // Issues the careers link, or replaces it.
+    //
+    // One endpoint for both: the first call mints a token, a later one mints another and
+    // every copy already shared stops working. That is what a reset is for, and it is why
+    // there is no separate "create link" — a company that wanted two would have no way to
+    // say which of them is the advert.
+    [HttpPost("{id:guid}/public-link/reset")]
+    [ProducesResponseType<VacancyDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> ResetPublicLink(
+        Guid id,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await vacancies.ResetPublicLinkAsync(id, cancellationToken),
+            "Application link replaced. The old one no longer works.");
+
     [HttpPost("{id:guid}/close")]
     [ProducesResponseType<VacancyDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
