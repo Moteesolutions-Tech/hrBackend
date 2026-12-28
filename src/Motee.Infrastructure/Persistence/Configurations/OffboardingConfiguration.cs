@@ -78,3 +78,59 @@ internal sealed class OffboardingClearanceItemConfiguration
             .HasDatabaseName("ix_offboarding_clearance_record");
     }
 }
+
+internal sealed class OffboardingHandoverConfiguration
+    : IEntityTypeConfiguration<OffboardingHandover>
+{
+    public void Configure(EntityTypeBuilder<OffboardingHandover> builder)
+    {
+        builder.ToTable("offboarding_handovers");
+
+        builder.HasKey(handover => handover.Id);
+
+        builder.Property(handover => handover.Notes).HasMaxLength(Handovers.LongestNotes);
+
+        // CASCADE, like the clearance items: a handover has no meaning apart from the
+        // exit it belongs to.
+        builder.HasOne<OffboardingRecord>()
+            .WithMany()
+            .HasForeignKey(handover => handover.OffboardingRecordId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // RESTRICT on the successor, not CASCADE. Deleting the person who took the work
+        // on must not erase the record that they did — and a successor who themselves
+        // leaves is exactly when somebody asks who it went to.
+        builder.HasOne<Domain.Employees.Employee>()
+            .WithMany()
+            .HasForeignKey(handover => handover.SuccessorEmployeeId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // One per exit. A second would be a second answer to "is a handover required",
+        // and whichever was read first would decide whether the exit can be signed off.
+        builder.HasIndex(handover => handover.OffboardingRecordId)
+            .HasDatabaseName("ix_offboarding_handover_record")
+            .IsUnique();
+    }
+}
+
+internal sealed class OffboardingHandoverStepConfiguration
+    : IEntityTypeConfiguration<OffboardingHandoverStep>
+{
+    public void Configure(EntityTypeBuilder<OffboardingHandoverStep> builder)
+    {
+        builder.ToTable("offboarding_handover_steps");
+
+        builder.HasKey(step => step.Id);
+
+        builder.Property(step => step.Label).HasMaxLength(Handovers.LongestLabel).IsRequired();
+
+        builder.HasOne<OffboardingHandover>()
+            .WithMany()
+            .HasForeignKey(step => step.HandoverId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Read as a set, in order, on every handover read.
+        builder.HasIndex(step => new { step.HandoverId, step.Sequence })
+            .HasDatabaseName("ix_offboarding_handover_step_order");
+    }
+}

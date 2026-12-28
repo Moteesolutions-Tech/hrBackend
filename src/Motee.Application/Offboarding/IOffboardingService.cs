@@ -70,6 +70,100 @@ public interface IOffboardingService
         CancellationToken cancellationToken = default);
 
     Task<OffboardingOutcome> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // ── handover ────────────────────────────────────────────────────────────
+    //
+    // What a leaver hands over before they go, and who to. Separate from the clearance
+    // checklist beside it, which is about returning things rather than about knowledge.
+
+    // The handover for one exit, created with the five standard steps on first read.
+    //
+    // Materialised here rather than at InitiateAsync so there is one creation path
+    // instead of two, and so exits opened before this existed get theirs the moment
+    // somebody opens the tab. Null only when the record itself is not there.
+    Task<HandoverDto?> HandoverAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // A patch: the screen sets whether it is required, names a successor and writes
+    // notes as three separate acts, and sending the whole handover on each would make
+    // two people working one exit overwrite each other.
+    Task<HandoverResult> UpdateHandoverAsync(
+        Guid id,
+        HandoverRequest request,
+        CancellationToken cancellationToken = default);
+
+    // Completed is sent rather than toggled. A toggle is a function of what the caller
+    // last saw, and two clicks on a slow connection would land as one.
+    Task<HandoverResult> SetHandoverStepAsync(
+        Guid id,
+        Guid stepId,
+        bool completed,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record HandoverRequest
+{
+    public bool? Required { get; init; }
+
+    // Sent as null to leave alone, which means there is no way to clear a successor
+    // through this field. ClearSuccessor is how that is said, because "unset" and "not
+    // mentioned" cannot both be null.
+    public Guid? SuccessorEmployeeId { get; init; }
+
+    public bool ClearSuccessor { get; init; }
+
+    public string? Notes { get; init; }
+}
+
+public sealed record HandoverDto
+{
+    public required Guid Id { get; init; }
+
+    public required bool Required { get; init; }
+
+    public Guid? SuccessorEmployeeId { get; init; }
+
+    // Resolved on read, so a rename cannot leave a stale name on a handover.
+    public string? SuccessorName { get; init; }
+
+    public string? Notes { get; init; }
+
+    public required IReadOnlyList<HandoverStepDto> Steps { get; init; }
+
+    public DateTimeOffset? CompletedAt { get; init; }
+
+    // Whether this handover is currently standing in the way of signing the exit off.
+    // Sent so the screen can say why the complete button is disabled, rather than
+    // offering it and having the request refused.
+    public required bool BlocksCompletion { get; init; }
+}
+
+public sealed record HandoverStepDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Label { get; init; }
+
+    public required int Sequence { get; init; }
+
+    public required bool Completed { get; init; }
+
+    public DateTimeOffset? CompletedAt { get; init; }
+
+    public string? CompletedBy { get; init; }
+}
+
+public sealed record HandoverResult
+{
+    public required OffboardingOutcome Outcome { get; init; }
+
+    public HandoverDto? Handover { get; init; }
+
+    public bool Succeeded => Outcome == OffboardingOutcome.Succeeded;
+
+    public static HandoverResult Failed(OffboardingOutcome outcome) => new() { Outcome = outcome };
+
+    public static HandoverResult Ok(HandoverDto handover) =>
+        new() { Outcome = OffboardingOutcome.Succeeded, Handover = handover };
 }
 
 public enum OffboardingOutcome
@@ -99,6 +193,20 @@ public enum OffboardingOutcome
 
     // The record moved on after the form was loaded.
     StaleVersion,
+
+    // The handover is marked required and has steps still outstanding. The one gate
+    // this module adds that is not about the lifecycle: signing off an exit while
+    // nobody can do the job is the thing a handover exists to prevent.
+    HandoverIncomplete,
+
+    HandoverStepNotFound,
+
+    // The named successor is not an employee here.
+    SuccessorNotFound,
+
+    // Handing over to the person who is leaving. Accepted silently, it would read on
+    // the screen as a handover arranged.
+    SuccessorIsTheLeaver,
 }
 
 public sealed record OffboardingQuery : PagedQuery
@@ -213,10 +321,36 @@ public sealed record OffboardingListItemDto
 
     public required DateTimeOffset InitiatedAt { get; init; }
 
+    // The handover in four numbers. The register renders a badge per row and disables
+    // the complete button from it, so the alternative was a call per row.
+    //
+    // Null until a handover exists, which is until somebody opens the tab. Null reads as
+    // "not required", which is the truth: nobody has said one is needed.
+    public HandoverSummaryDto? Handover { get; init; }
+
     // Which version of this row you are looking at. On the list as well as the single
     // read, because the exit form opens from a register row without loading the record
     // again. Opaque: compare it, do not read it.
     public string? RowVersion { get; init; }
+}
+
+// Enough to render a badge and disable a button, without the steps themselves.
+//
+// Deliberately not the whole handover: the register shows fifty rows and each handover
+// is five more, which is 250 rows read to draw fifty badges. The tab reads the full one.
+public sealed record HandoverSummaryDto
+{
+    public required bool Required { get; init; }
+
+    public required int StepsCompleted { get; init; }
+
+    public required int StepsTotal { get; init; }
+
+    public Guid? SuccessorEmployeeId { get; init; }
+
+    public DateTimeOffset? CompletedAt { get; init; }
+
+    public required bool BlocksCompletion { get; init; }
 }
 
 public sealed record OffboardingDto
@@ -288,6 +422,12 @@ public sealed record OffboardingDto
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
+
+    // The same four numbers as on the register row, so the exit form can disable the
+    // complete button without a second call. The steps themselves come from the handover
+    // read, which is also what creates the handover in the first place — so this stays
+    // null until somebody has opened that tab, and null means "not required".
+    public HandoverSummaryDto? Handover { get; init; }
 
     // Which version of this row you are looking at. Send it back on a save and a save
     // against a version that has moved on is refused rather than silently overwriting

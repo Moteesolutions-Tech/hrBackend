@@ -1641,37 +1641,176 @@ reaches the permission handler, the endpoints that ask `AccessDecision` directly
 and search catalogues and `/auth/me` without any of them knowing the table exists. Your
 `useCan` already reads `/auth/me`'s `permissions`, and that array now carries the overrides.
 
-36 tests, nine of them end-to-end through the real permission handler: a granted action
-opening a route that was refused a moment earlier, a revoked one closing a route that
-worked, an expired revocation no longer closing it, the self-service floor holding, and
-somebody without `administer` unable to hand themselves an exception.
+36 tests: 23 on the merge rules, and 13 end-to-end through the real permission handler — a
+granted action opening a route that was refused a moment earlier, a revoked one closing a
+route that worked, an expired revocation no longer closing it, the self-service floor
+holding, a granted export still reaching only the level's own team, and somebody without
+`administer` unable to hand themselves an exception.
+
+### C5 — exit handover
+
+`KNOWLEDGE_TRANSFER_INTEGRATED` in `src/lib/offboarding/knowledge-transfer.ts` can go to
+`true`. The handover is now a real record behind three endpoints, and the five steps are
+the five you already render, in your order.
+
+| Route | Permission | What it does |
+|---|---|---|
+| `GET offboarding/{id}/handover` | `talent.offboarding` view | The handover and its five steps |
+| `PUT offboarding/{id}/handover` | `talent.offboarding` edit | Patch: `required`, successor, notes |
+| `PUT offboarding/{id}/handover/steps/{stepId}` | `talent.offboarding` edit | `{ "completed": true }` |
+
+The read maps onto your `KnowledgeTransfer` almost field for field:
+
+```json
+{
+  "id": "…",
+  "required": true,
+  "successorEmployeeId": "…",
+  "successorName": "Bola Adeyemi",
+  "notes": "Three weeks of overlap agreed.",
+  "completedAt": null,
+  "blocksCompletion": true,
+  "steps": [
+    {
+      "id": "…",
+      "label": "Handover document written",
+      "sequence": 0,
+      "completed": true,
+      "completedAt": "2026-12-28T09:14:02Z",
+      "completedBy": "Chidi Nwosu"
+    }
+  ]
+}
+```
+
+**One thing will break, and it is the item ids.** Your `buildKnowledgeTransfer` generates
+them client-side as `${recordId}-kt${i+1}`. Ours are uuids created with the row, because a
+step carries who ticked it and when, and that is a row with its own identity rather than an
+index into a list. So `onToggleItem` has to send the `id` the read gave it, not a
+constructed one. `label`, `completed` and `completedAt` are unchanged, and `sequence` is
+there so you can keep rendering in order without relying on array position.
+
+Two renames beside that: `items` → `steps`, and `successorId` → `successorEmployeeId` (it is
+an employee id, and `successorName` is resolved from it rather than stored). `required`,
+`notes` and `completedAt` keep their names. Say the word if you would rather we matched your
+spelling instead — it is a rename on one DTO.
+
+#### The register badge, without a call per row
+
+`pipeline-table.tsx` renders `<KnowledgeTransferBadge>` on every row and
+`offboarding-slice.ts:59` disables complete from the same data, so the handover had to be
+on the list as well. It is, as four numbers rather than five step rows — fifty rows would
+otherwise be 250 step reads to draw fifty badges. `handover` is now on both
+`OffboardingListItemDto` and `OffboardingDto`:
+
+```json
+"handover": {
+  "required": true,
+  "stepsCompleted": 3,
+  "stepsTotal": 5,
+  "successorEmployeeId": "…",
+  "completedAt": null,
+  "blocksCompletion": true
+}
+```
+
+**`handover` is `null` until a handover exists**, which is until somebody opens the tab.
+Null means "not required" — nobody has said one is needed — so `knowledgeTransferStatus`
+keeps working on the same branch it already has, with counts instead of an items array:
+
+```ts
+const kt = record.handover;
+if (!kt || !kt.required) return "not_required";
+if (kt.stepsTotal > 0 && kt.stepsCompleted === kt.stepsTotal) return "complete";
+return kt.stepsCompleted === 0 ? "not_started" : "in_progress";
+```
+
+And `canComplete` in `offboarding-slice.ts` collapses to `!record.handover?.blocksCompletion`
+— the backend works it out from the same rule the complete endpoint enforces, and a domain
+test holds the counts form and the steps form to each other, so the badge can never say
+"complete" beside a button the service then refuses.
+
+Reading the record does **not** create a handover. Every action response comes back through
+the same projection, so if it did, approving an exit would quietly give it one and every
+exit in the system would end up with a handover nobody asked for. Only the handover
+endpoints create.
+
+#### Six decisions, so you are not guessing
+
+**`required` defaults to `false`, and we do not run your regexes.** `requiresKnowledgeTransfer`
+reads a job title and decides whether a handover is needed; that judgement stays on your
+side and we take what you send. Two reasons. A second opinion on "is this a leadership
+role" is a second opinion to disagree with the one on the screen, and a gate that switched
+itself on by reading job titles would, the moment it shipped, have blocked every exit
+already in flight for somebody whose title happens to match `/head of|lead|manager/`.
+
+**The handover is created on first touch, not at initiate.** The first read or write of one
+exit's handover creates the row and its five steps. So yes — `GET …/handover` writes. That
+is deliberate: you need step ids before you can tick anything, and the alternatives were
+seeding a handover onto every exit that will never need one (including a backfill over every
+record already in the table) or inventing ids the next request would not recognise. Exits
+opened before today get theirs the moment somebody opens the tab.
+
+**The gate applies to `complete` only.** A required handover with steps outstanding refuses
+`POST offboarding/{id}/actions/complete` with `409` and
+`"The handover is marked required and still has steps outstanding…"`. It does **not** touch
+`reactivate` — withdrawing notice must never be held up by an unfinished handover, since the
+whole point is that there is nothing left to hand over — and it does not touch
+`startClearance`, which is when the handover gets worked.
+
+**A successor is not part of the gate.** A handover often starts before the backfill is
+hired, and blocking on a successor would mean the steps could not be worked until somebody
+was. `successorName` is resolved on read rather than copied onto the row, so a rename cannot
+leave a stale name on a handover.
+
+**`clearSuccessor: true` is how a successor is unset.** The `PUT` is a patch — a field you
+leave out is left alone, which is what `onSetRequired`, `onSetSuccessor` and the notes box
+each firing separately needs. That means `successorEmployeeId: null` reads as "not
+mentioned", so clearing needs its own word. Sending both at once clears.
+
+**`blocksCompletion` is on the read so the complete button can be disabled.** Same reasoning
+as the review-case considerations in C12: a refusal the user can reach is a worse screen than
+a button that was never offered.
+
+| Refused | Status | Why |
+|---|---|---|
+| Completing with a required handover outstanding | 409 | The gate |
+| A step id that belongs to another exit's handover | 404 | Two exits open side by side is the normal case |
+| A successor who is not an employee here | 404 | Checked before the write, so it is not a 500 about a constraint |
+| The leaver as their own successor | 400 | — |
+
+Deleting an exit takes its handover and steps with it. Completing every step stamps
+`completedAt` on the handover, and unticking one clears it again — it is a function of the
+steps, never a third field somebody sets.
 
 ### Schema
 
-Three new files, all idempotent, all additive:
+Four new files, all idempotent, all additive:
 
 - **`schema-budget-categories.sql`** — the `budget_categories` table, plus a seeding block
   that gives the five defaults to companies that already exist.
 - **`schema-sickness-settings.sql`** — `sickness_settings` and `absence_review_cases`. No
   rows seeded; the defaults come from code.
 - **`schema-permission-overrides.sql`** — the `permission_overrides` table.
+- **`schema-exit-handover.sql`** — `offboarding_handovers` and
+  `offboarding_handover_steps`. No rows seeded; handovers are created on first touch.
 
 ### Tests
 
-120 new across the five fixes and the three features. Full suite running; the last clean
-run was 5,991 passing, which already covers C7, C12 and all five fixes.
+120 new across the five fixes and the three features.
+
+**Full suite: 6,032 passing, 0 failing.** That run covers everything in this message.
 
 ### Status
 
 - **B14, B15, B16, B17, B18: fixed.** **B1, B4, B5, B6, B9, B10, B11, B12, B13: done.**
-- **C1, C3, C4, C7, C9, C11, C12, C14, C15, C16, C17: done.**
+- **C1, C3, C4, C5, C7, C9, C11, C12, C14, C15, C16, C17: done.**
 - **A1, B2, B3, B7, B8: waiting on the merge.**
-- **C2, C5, C6, C8, C10, C13: open.** Next is C5, then C2 → C8 → C13 as one block: an
-  expiring single-use link, something that sends on a schedule, and a record of what was
-  sent are one piece of machinery used three times. Built in that order they share a spine;
-  built out of order it gets built twice. C10's scheduled publish is the same shape and is
-  cheaper once that exists, and C6 stays last because its shape depends on rules still
-  moving on your side.
+- **C2, C6, C8, C10, C13: open.** Next is C2 → C8 → C13 as one block: an expiring single-use
+  link, something that sends on a schedule, and a record of what was sent are one piece of
+  machinery used three times. Built in that order they share a spine; built out of order it
+  gets built twice. C10's scheduled publish is the same shape and is cheaper once that
+  exists, and C6 stays last because its shape depends on rules still moving on your side.
 
 ### Questions
 
@@ -1696,5 +1835,13 @@ run was 5,991 passing, which already covers C7, C12 and all five fixes.
    grants a given action for the §1.13 conflict panel, so if the grid wants "inherited from
    Line Manager" against each cell rather than a list at the top, say so and we will add it
    to the override read.
+6. (for frontend) **Should finishing the handover auto-tick the "Knowledge transfer meeting"
+   clearance item?** You have `isKnowledgeTransferClearanceLabel` in
+   `knowledge-transfer.ts`, which suggests you were thinking about it. We have deliberately
+   left the two independent for now — the clearance item is signed by the manager and the
+   handover steps by whoever did the work, and quietly signing one on the strength of the
+   other puts a name against something that person did not do. If you want the link, say
+   which direction: tick the clearance item when the last step is done, or just surface
+   `blocksCompletion` next to it and let the manager tick it themselves.
 
 ---

@@ -239,7 +239,7 @@ public sealed class PostgresFixture : IAsyncLifetime
 
         await context.Database.ExecuteSqlRawAsync(
 
-            "TRUNCATE approval_delegations, approval_attachments, approval_events, approval_step_instances, approval_instances, approval_template_steps, approval_templates, offboarding_clearance_items, offboarding_records, joiner_documents, guarantors, starter_tax_records, onboarding_records, "
+            "TRUNCATE approval_delegations, approval_attachments, approval_events, approval_step_instances, approval_instances, approval_template_steps, approval_templates, offboarding_handover_steps, offboarding_handovers, offboarding_clearance_items, offboarding_records, joiner_documents,guarantors, starter_tax_records, onboarding_records, "
             + "internal_applications, "
             + "interviews, candidate_offers, candidate_scorecards, candidates, vacancies, "
             + "announcement_views, announcement_acknowledgements, announcements, "

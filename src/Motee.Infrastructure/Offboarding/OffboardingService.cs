@@ -83,17 +83,65 @@ internal sealed class OffboardingService(
             })
             .ToListAsync(cancellationToken);
 
+        Dictionary<Guid, HandoverSummaryDto> handovers = await HandoverSummariesAsync(
+            [.. items.Select(item => item.Id)], cancellationToken);
+
         return new PagedResult<OffboardingListItemDto>
         {
             Items = [.. items.Select(item => item with
             {
                 AvailableActions = OffboardingLifecycle.AvailableFrom(
                     item.Status, Running(item.ApprovalStatus)),
+                Handover = handovers.GetValueOrDefault(item.Id),
             })],
             Page = query.Page,
             PageSize = query.PageSize,
             TotalItems = total,
         };
+    }
+
+    // The handover behind each of a page of exits, in one query rather than per row.
+    //
+    // Counts, not steps: fifty rows would otherwise be two hundred and fifty step reads
+    // to draw fifty badges. A record with no handover is simply absent from the result,
+    // and absent reads as "not required" — which is the truth, because nobody has said
+    // one is needed.
+    private async Task<Dictionary<Guid, HandoverSummaryDto>> HandoverSummariesAsync(
+        IReadOnlyCollection<Guid> recordIds,
+        CancellationToken cancellationToken)
+    {
+        if (recordIds.Count == 0)
+        {
+            return [];
+        }
+
+        var rows = await dbContext.OffboardingHandovers
+            .AsNoTracking()
+            .Where(handover => recordIds.Contains(handover.OffboardingRecordId))
+            .Select(handover => new
+            {
+                handover.OffboardingRecordId,
+                handover.Required,
+                handover.SuccessorEmployeeId,
+                handover.CompletedAt,
+                Total = dbContext.OffboardingHandoverSteps
+                    .Count(step => step.HandoverId == handover.Id),
+                Done = dbContext.OffboardingHandoverSteps
+                    .Count(step => step.HandoverId == handover.Id && step.Completed),
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows.ToDictionary(
+            row => row.OffboardingRecordId,
+            row => new HandoverSummaryDto
+            {
+                Required = row.Required,
+                StepsCompleted = row.Done,
+                StepsTotal = row.Total,
+                SuccessorEmployeeId = row.SuccessorEmployeeId,
+                CompletedAt = row.CompletedAt,
+                BlocksCompletion = Handovers.Blocks(row.Required, row.Done, row.Total),
+            });
     }
 
     public async Task<OffboardingDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
@@ -399,6 +447,22 @@ internal sealed class OffboardingService(
             && await ChainIsRunningAsync(record, cancellationToken))
         {
             return OffboardingResult.Failed(OffboardingOutcome.AwaitingApproval);
+        }
+
+        // C5 — the one gate this module adds that is not about the lifecycle.
+        //
+        // Only Complete, and only when the handover is marked required. Signing off an
+        // exit while the steps are outstanding is the thing a handover exists to
+        // prevent: the laptop coming back is what the clearance list checks, and this is
+        // whether anybody else can do the job.
+        //
+        // Not applied to Reactivate, deliberately. Withdrawing notice must never be held
+        // up by an unfinished handover — the whole point is that there is nothing left
+        // to hand over.
+        if (action == OffboardingAction.Complete
+            && await HandoverBlocksAsync(record.Id, cancellationToken))
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.HandoverIncomplete);
         }
 
         Employee? employee = await dbContext.Employees
@@ -709,11 +773,296 @@ internal sealed class OffboardingService(
         dbContext.OffboardingClearance.RemoveRange(
             dbContext.OffboardingClearance.Where(item => item.OffboardingRecordId == id));
 
+        // The handover and its steps go with it. The steps hang off the handover rather
+        // than off the record, so removing the record alone would leave them orphaned
+        // behind a foreign key that no longer resolves.
+        List<Guid> handoverIds = await dbContext.OffboardingHandovers
+            .Where(handover => handover.OffboardingRecordId == id)
+            .Select(handover => handover.Id)
+            .ToListAsync(cancellationToken);
+
+        dbContext.OffboardingHandoverSteps.RemoveRange(
+            dbContext.OffboardingHandoverSteps
+                .Where(step => handoverIds.Contains(step.HandoverId)));
+
+        dbContext.OffboardingHandovers.RemoveRange(
+            dbContext.OffboardingHandovers.Where(handover => handover.OffboardingRecordId == id));
+
         dbContext.OffboardingRecords.Remove(record);
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return OffboardingOutcome.Succeeded;
+    }
+
+    // ── handover ────────────────────────────────────────────────────────────
+
+    public async Task<HandoverDto?> HandoverAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        OffboardingRecord? record = await FindAsync(id, cancellationToken);
+
+        if (record is null)
+        {
+            return null;
+        }
+
+        return await DescribeHandoverAsync(
+            await EnsureHandoverAsync(record, cancellationToken), cancellationToken);
+    }
+
+    public async Task<HandoverResult> UpdateHandoverAsync(
+        Guid id,
+        HandoverRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        OffboardingRecord? record = await FindAsync(id, cancellationToken);
+
+        if (record is null)
+        {
+            return HandoverResult.Failed(OffboardingOutcome.NotFound);
+        }
+
+        if (request.SuccessorEmployeeId is Guid successor)
+        {
+            if (successor == record.EmployeeId)
+            {
+                return HandoverResult.Failed(OffboardingOutcome.SuccessorIsTheLeaver);
+            }
+
+            if (!await dbContext.Employees
+                .AnyAsync(employee => employee.Id == successor, cancellationToken))
+            {
+                return HandoverResult.Failed(OffboardingOutcome.SuccessorNotFound);
+            }
+        }
+
+        OffboardingHandover handover = await EnsureHandoverAsync(record, cancellationToken);
+
+        if (request.Required is bool required)
+        {
+            handover.Required = required;
+        }
+
+        // ClearSuccessor wins over an id sent beside it. Both at once is an incoherent
+        // request and the clearing reading is the one that cannot be a leftover field.
+        if (request.ClearSuccessor)
+        {
+            handover.SuccessorEmployeeId = null;
+        }
+        else if (request.SuccessorEmployeeId is Guid named)
+        {
+            handover.SuccessorEmployeeId = named;
+        }
+
+        if (request.Notes is not null)
+        {
+            handover.Notes = Trimmed(request.Notes);
+        }
+
+        handover.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return HandoverResult.Ok(await DescribeHandoverAsync(handover, cancellationToken));
+    }
+
+    public async Task<HandoverResult> SetHandoverStepAsync(
+        Guid id,
+        Guid stepId,
+        bool completed,
+        CancellationToken cancellationToken = default)
+    {
+        OffboardingRecord? record = await FindAsync(id, cancellationToken);
+
+        if (record is null)
+        {
+            return HandoverResult.Failed(OffboardingOutcome.NotFound);
+        }
+
+        OffboardingHandover handover = await EnsureHandoverAsync(record, cancellationToken);
+
+        OffboardingHandoverStep? step = await dbContext.OffboardingHandoverSteps
+            .FirstOrDefaultAsync(
+                candidate => candidate.Id == stepId && candidate.HandoverId == handover.Id,
+                cancellationToken);
+
+        if (step is null)
+        {
+            return HandoverResult.Failed(OffboardingOutcome.HandoverStepNotFound);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        step.Completed = completed;
+        step.CompletedAt = completed ? now : null;
+        step.CompletedByUserId = completed ? CurrentUser() : null;
+
+        List<OffboardingHandoverStep> steps = await StepsAsync(handover.Id, cancellationToken);
+
+        // Kept in step with the steps rather than set once and left. A handover that
+        // reported itself complete after somebody unticked a step would be a third
+        // opinion on the same question.
+        handover.CompletedAt = steps.TrueForAll(candidate => candidate.Completed) ? now : null;
+        handover.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return HandoverResult.Ok(await DescribeHandoverAsync(handover, cancellationToken));
+    }
+
+    // Created on first touch, with the five standard steps.
+    //
+    // One creation path rather than two: seeding it at InitiateAsync as well would mean
+    // exits opened before this existed never got one, and a second place for the list of
+    // steps to live.
+    private async Task<OffboardingHandover> EnsureHandoverAsync(
+        OffboardingRecord record,
+        CancellationToken cancellationToken)
+    {
+        OffboardingHandover? existing = await dbContext.OffboardingHandovers
+            .FirstOrDefaultAsync(
+                handover => handover.OffboardingRecordId == record.Id, cancellationToken);
+
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        OffboardingHandover created = new()
+        {
+            Id = Guid.NewGuid(),
+            TenantId = record.TenantId,
+            OffboardingRecordId = record.Id,
+
+            // Not required until somebody says so. A gate that switched itself on would
+            // strand every exit already in flight.
+            Required = false,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        List<OffboardingHandoverStep> steps =
+        [
+            .. Handovers.Standard.Select((label, index) => new OffboardingHandoverStep
+            {
+                Id = Guid.NewGuid(),
+                TenantId = record.TenantId,
+                HandoverId = created.Id,
+                Label = label,
+                Sequence = index,
+            }),
+        ];
+
+        dbContext.OffboardingHandovers.Add(created);
+        dbContext.OffboardingHandoverSteps.AddRange(steps);
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            return created;
+        }
+        catch (DbUpdateException)
+        {
+            // Two requests opened the tab at once and the unique index on the record
+            // settled it. The loser throws its own rows away and uses the winner's,
+            // because the caller asked for the handover, not for a new one. Anything
+            // else — a real failure — leaves nothing to find and rethrows.
+            dbContext.Entry(created).State = EntityState.Detached;
+
+            foreach (OffboardingHandoverStep step in steps)
+            {
+                dbContext.Entry(step).State = EntityState.Detached;
+            }
+
+            OffboardingHandover? winner = await dbContext.OffboardingHandovers
+                .FirstOrDefaultAsync(
+                    handover => handover.OffboardingRecordId == record.Id, cancellationToken);
+
+            if (winner is null)
+            {
+                throw;
+            }
+
+            return winner;
+        }
+    }
+
+    private Task<List<OffboardingHandoverStep>> StepsAsync(
+        Guid handoverId,
+        CancellationToken cancellationToken) =>
+        dbContext.OffboardingHandoverSteps
+            .Where(step => step.HandoverId == handoverId)
+            .OrderBy(step => step.Sequence)
+            .ToListAsync(cancellationToken);
+
+    private async Task<HandoverDto> DescribeHandoverAsync(
+        OffboardingHandover handover,
+        CancellationToken cancellationToken)
+    {
+        List<OffboardingHandoverStep> steps = await StepsAsync(handover.Id, cancellationToken);
+
+        List<Guid> actors = [.. steps.Select(step => step.CompletedByUserId).OfType<Guid>().Distinct()];
+
+        Dictionary<Guid, string> names = actors.Count == 0
+            ? []
+            : await dbContext.Users
+                .AsNoTracking()
+                .Where(user => actors.Contains(user.Id))
+                .ToDictionaryAsync(
+                    user => user.Id,
+                    user => (user.FirstName + " " + user.LastName).Trim(),
+                    cancellationToken);
+
+        return new HandoverDto
+        {
+            Id = handover.Id,
+            Required = handover.Required,
+            SuccessorEmployeeId = handover.SuccessorEmployeeId,
+            SuccessorName = handover.SuccessorEmployeeId is Guid successor
+                ? await dbContext.Employees
+                    .AsNoTracking()
+                    .Where(employee => employee.Id == successor)
+                    .Select(employee => (employee.FirstName + " " + employee.LastName).Trim())
+                    .FirstOrDefaultAsync(cancellationToken)
+                : null,
+            Notes = handover.Notes,
+            Steps =
+            [
+                .. steps.Select(step => new HandoverStepDto
+                {
+                    Id = step.Id,
+                    Label = step.Label,
+                    Sequence = step.Sequence,
+                    Completed = step.Completed,
+                    CompletedAt = step.CompletedAt,
+                    CompletedBy = step.CompletedByUserId is Guid actor
+                        ? names.GetValueOrDefault(actor)
+                        : null,
+                }),
+            ],
+            CompletedAt = handover.CompletedAt,
+            BlocksCompletion = Handovers.Blocks(handover, steps),
+        };
+    }
+
+    // Whether the handover stands in the way of signing this exit off. A record with no
+    // handover at all does not block: nobody has said one is required.
+    private async Task<bool> HandoverBlocksAsync(
+        Guid recordId,
+        CancellationToken cancellationToken)
+    {
+        OffboardingHandover? handover = await dbContext.OffboardingHandovers
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                candidate => candidate.OffboardingRecordId == recordId, cancellationToken);
+
+        return handover is not null
+            && Handovers.Blocks(handover, await StepsAsync(handover.Id, cancellationToken));
     }
 
     private async Task<OffboardingResult> StampAsync(
@@ -888,6 +1237,13 @@ internal sealed class OffboardingService(
             ExitInterviewNotes = record.ExitInterviewNotes,
             ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
             ExitDocumentsGeneratedAt = record.ExitDocumentsGeneratedAt,
+
+            // Read rather than created here. Every action response comes through this
+            // projection, so materialising a handover would mean approving an exit
+            // created one — and then every exit would have a handover whether anybody
+            // wanted one or not.
+            Handover = (await HandoverSummariesAsync([record.Id], cancellationToken))
+                .GetValueOrDefault(record.Id),
             RowVersion = RowVersions.Format(rowVersion),
         };
     }

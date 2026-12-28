@@ -400,6 +400,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<OffboardingClearanceItem> OffboardingClearance => Set<OffboardingClearanceItem>();
 
+    public DbSet<OffboardingHandover> OffboardingHandovers => Set<OffboardingHandover>();
+
+    public DbSet<OffboardingHandoverStep> OffboardingHandoverSteps => Set<OffboardingHandoverStep>();
+
     // Read by the query filter through a closure, so the filter reflects the tenant
     // of the request currently using this context.
     private Guid? CurrentTenantId => currentTenant.TenantId;
