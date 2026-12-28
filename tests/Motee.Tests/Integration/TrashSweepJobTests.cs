@@ -631,6 +631,60 @@ public class TrashSweepJobTests(PostgresFixture fixture)
         Assert.DoesNotContain("applicants/never-sent.pdf", _storage.Keys);
     }
 
+    // The company logo. Uploaded with no owner — it belongs to the company rather than to
+    // anybody in it — so the only thing standing between it and the reaper is
+    // tenants.logo_file_id, found by the catalogue pass like any other *_file_id column.
+    //
+    // Here rather than only in the convention test because the convention holding in
+    // principle and the sweep sparing the file are two different claims, and this is the
+    // one a company notices.
+    [SkippableFact]
+    public async Task TheCompanyLogoIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "company/logo.png",
+            purpose: FilePurpose.CompanyLogo);
+
+        await LogoAsync(fileId);
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fileId));
+        Assert.Contains("company/logo.png", _storage.Keys);
+    }
+
+    // And the other half: replacing a logo is what makes the old one an orphan. Nothing
+    // deletes it at the time — the sweep is the one place that decides — so a logo
+    // changed by mistake is recoverable until the grace period runs out, and then goes.
+    [SkippableFact]
+    public async Task ALogoThatHasBeenReplacedIsReaped()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid replaced = await FileAsync(
+            Pinned.AddDays(-45),
+            "company/old-logo.png",
+            purpose: FilePurpose.CompanyLogo);
+
+        Guid current = await FileAsync(
+            Pinned.AddDays(-45),
+            "company/new-logo.png",
+            purpose: FilePurpose.CompanyLogo);
+
+        await LogoAsync(replaced);
+        await LogoAsync(current);
+
+        await RunAsync(provider);
+
+        Assert.False(await FileExistsAsync(replaced));
+        Assert.True(await FileExistsAsync(current));
+    }
+
     // HR's library uploads with no owner, so purging a document releases its file through
     // the version row alone. A test rather than a claim, because the case below is the
     // same scenario with one field different.
@@ -744,6 +798,21 @@ public class TrashSweepJobTests(PostgresFixture fixture)
         await seed.SaveChangesAsync();
 
         return id;
+    }
+
+    // Points the tenant at a logo. Called twice to replace one, which is the whole of what
+    // "replacing a logo" does — the old file is left for this sweep to find.
+    private async Task LogoAsync(Guid fileId)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Motee.Domain.Tenants.Tenant tenant = await seed.Tenants
+            .IgnoreQueryFilters()
+            .FirstAsync(row => row.Id == _tenantId);
+
+        tenant.LogoFileId = fileId;
+
+        await seed.SaveChangesAsync();
     }
 
     // Storage that records what it holds, so a test can say whether the bytes went.

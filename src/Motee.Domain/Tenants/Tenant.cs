@@ -31,7 +31,13 @@ public class Tenant
     // employees unless an individual employee is engaged in another country.
     public required CountryCode CountryCode { get; set; }
 
-    public string? LogoUrl { get; set; }
+    // The logo, as the id of the stored file holding it — not a URL.
+    //
+    // The bucket is private, so the only links that work are signed ones and S3 caps a
+    // signature at seven days. A URL in a column is a broken image with a delay on it, so
+    // every reader mints its own from this id. The same choice as Employee.AvatarFileId,
+    // and the name ends in FileId so the orphan sweep's catalogue query can see it.
+    public Guid? LogoFileId { get; set; }
 
     public string? PrimaryColor { get; set; }
 

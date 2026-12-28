@@ -100,6 +100,35 @@ public class CompanyController(
             result.Value is null ? "Company notice cleared." : "Company notice saved.");
     }
 
+    // ── logo ───────────────────────────────────────────────────────────────
+
+    // Pointing the company at a logo it has already uploaded.
+    //
+    // Two steps, matching the avatar and the verification certificate: the bytes go to
+    // POST /files with purpose companyLogo, which applies the 2 MB / PNG-JPEG-WebP rule
+    // and sniffs the magic bytes, and this records which file is the logo. The frontend
+    // already uploads that way — the company profile screen has had the button since
+    // before there was anywhere for it to send to.
+    //
+    // Behind the same organization.company Edit grant as the rest of the profile, because
+    // a logo is part of how the company presents itself and the screen that holds it
+    // already carries that permission.
+    [HttpPut("logo")]
+    [ProducesResponseType<CompanyProfileDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SetLogo(
+        CompanyLogoRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(await company.SetLogoAsync(request, cancellationToken), "Logo updated.");
+
+    // The stored file is left to the nightly sweep rather than deleted here, so a logo
+    // removed by mistake is recoverable for thirty days.
+    [HttpDelete("logo")]
+    [ProducesResponseType<CompanyProfileDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> RemoveLogo(CancellationToken cancellationToken) =>
+        Respond(await company.RemoveLogoAsync(cancellationToken), "Logo removed.");
+
     // ── verification ───────────────────────────────────────────────────────
 
     [HttpGet("verification")]
@@ -168,6 +197,11 @@ public class CompanyController(
             VerificationRefusal.StageNotReachable => "That is not a move this record can make.",
             VerificationRefusal.ReasonRequired => "Say why it was rejected.",
             VerificationRefusal.NotReviewable => "Only Motee staff can review a verification.",
+            VerificationRefusal.LogoFileNotFound =>
+                "That file is not one of this company's uploads.",
+            VerificationRefusal.NotALogo =>
+                "That file is not a logo. Upload the image with purpose companyLogo and "
+                + "send the id it gives back.",
             _ => "That change was not accepted.",
         },
     };

@@ -130,9 +130,8 @@ public sealed record CurrentUserResponse
     // put a heading on itself. Null only for platform staff, who sign in to no company.
     public string? CompanyName { get; init; }
 
-    // Null until a logo exists. Tenant.LogoUrl is read in several places and written in
-    // none — a logo is uploaded rather than typed, and that upload has never been wired
-    // to the tenant — so this carries whatever is there and nothing more.
+    // Null until a logo exists. A signed link minted from Tenant.LogoFileId on each read,
+    // good for an hour — not a stored URL, which the private bucket would outlive.
     public string? CompanyLogoUrl { get; init; }
 
     public string? Role { get; init; }

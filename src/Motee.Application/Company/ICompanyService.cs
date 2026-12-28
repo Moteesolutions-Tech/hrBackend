@@ -48,6 +48,35 @@ public interface ICompanyService
     Task<CompanyResult<PinnedNoticeDto?>> SavePinnedNoticeAsync(
         PinnedNoticeRequest request,
         CancellationToken cancellationToken = default);
+
+    // Pointing the company at a logo it has already uploaded.
+    //
+    // Two steps rather than one, like the avatar and the verification certificate: the
+    // bytes go to POST /files with purpose companyLogo, which applies the size and type
+    // rules, and this records which file is the logo. One route that did both would need
+    // its own copy of those rules.
+    //
+    // The file has to be a logo of this company's. The careers page shows the logo to
+    // anybody holding the link, so a logo pointed at a contract is a signed URL for that
+    // contract handed to the open internet.
+    Task<CompanyResult<CompanyProfileDto>> SetLogoAsync(
+        CompanyLogoRequest request,
+        CancellationToken cancellationToken = default);
+
+    // Clearing it. Idempotent: the state it asks for is the state it finds, and a second
+    // click on Remove is not worth a red banner.
+    //
+    // The file itself is left to the nightly sweep rather than deleted here. Once nothing
+    // cites it, it is an orphan like any other, and the sweep is the one place that
+    // decides — which also means a logo replaced by mistake is recoverable for thirty
+    // days.
+    Task<CompanyResult<CompanyProfileDto>> RemoveLogoAsync(
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record CompanyLogoRequest
+{
+    public required Guid FileId { get; init; }
 }
 
 public sealed record PinnedNoticeRequest

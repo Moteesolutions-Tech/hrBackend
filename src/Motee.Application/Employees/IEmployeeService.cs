@@ -84,6 +84,30 @@ public interface IEmployeeService
     // Takes no status on purpose. What a deleted record should become is recorded on the
     // record, not chosen by the caller — see Employee.StatusBeforeDeletion.
     Task<EmployeeResult> RestoreAsync(Guid id, CancellationToken cancellationToken = default);
+
+    // The profile photo, set by HR for somebody else.
+    //
+    // Apart from Update, because a photo arrives as an upload rather than as a field on
+    // the form: the bytes go to POST /files with purpose employeeAvatar, and this records
+    // which file is the photo. Until it existed, Employee.AvatarFileId was written in one
+    // place only — a joiner completing their own profile — so changing a photo afterwards
+    // stored the file and went on showing the old picture.
+    //
+    // Straight away rather than through an approval, which is the distinction the product
+    // draws: HR holds the permission to edit that employee, so there is nobody for the
+    // change to be approved by. An employee changing their own photo raises a change
+    // request and it applies when somebody approves it.
+    Task<EmployeeResult> SetAvatarAsync(
+        Guid id,
+        Guid fileId,
+        CancellationToken cancellationToken = default);
+
+    // Taking it down. Idempotent: the state it asks for is the state it finds.
+    //
+    // The file is left to the nightly sweep rather than deleted here, so a photo removed
+    // by mistake is recoverable for thirty days and a file something else still cites
+    // survives on that reference.
+    Task<EmployeeResult> RemoveAvatarAsync(Guid id, CancellationToken cancellationToken = default);
 }
 
 public enum EmployeeOutcome
@@ -137,6 +161,15 @@ public enum EmployeeOutcome
     // Somebody else saved this record after the form was opened. Applying it would
     // silently throw their change away, which is the whole reason the version exists.
     StaleVersion,
+
+    // A photo id that is not a file of this company's. Same answer for another company's
+    // file as for one that does not exist, so an id cannot be confirmed by probing.
+    PhotoFileNotFound,
+
+    // A file of this company's that was not uploaded as a photo. Refused because every
+    // screen reading it puts the result in an <img> and mints a signed link to get there,
+    // so a document assigned here is a broken picture with a live link beside it.
+    NotAPhoto,
 }
 
 public sealed record EmployeeQuery : PagedQuery

@@ -56,6 +56,7 @@ public static class DependencyInjection
             .AddInterceptors(provider.GetRequiredService<Audit.AuditSaveChangesInterceptor>()));
 
         services.AddScoped<ITenantRepository, TenantRepository>();
+        services.AddScoped<ITenantLogoLinker, Tenancy.TenantLogoLinker>();
         services.AddScoped<ITenantSlugGenerator, TenantSlugGenerator>();
         services.AddScoped<Authorization.AccessLevelSeeder>();
         services.AddMemoryCache();

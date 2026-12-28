@@ -5,6 +5,7 @@ using Motee.Application.Employees;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
+using Motee.Domain.Files;
 using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
 using Motee.Domain.Tenants;
@@ -736,6 +737,77 @@ internal sealed class EmployeeService(
 
         return await ChangeStatusAsync(
             id, employee.StatusBeforeDeletion ?? EmployeeStatus.Pending, cancellationToken);
+    }
+
+    public async Task<EmployeeResult> SetAvatarAsync(
+        Guid id,
+        Guid fileId,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await dbContext.Employees
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (employee is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Read through the tenant filter, so another company's file is indistinguishable
+        // from one that does not exist.
+        FilePurpose? purpose = await dbContext.StoredFiles
+            .AsNoTracking()
+            .Where(file => file.Id == fileId)
+            .Select(file => (FilePurpose?)file.Purpose)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (purpose is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.PhotoFileNotFound);
+        }
+
+        if (purpose != FilePurpose.EmployeeAvatar)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotAPhoto);
+        }
+
+        // Not narrowed to files whose owner is this employee. HR uploads and assigns in
+        // two calls and the owner on the upload is whatever the client sent, so requiring
+        // it would refuse a legitimate save over a field nothing validates. Everything
+        // reachable here is already a photo inside this company, which is a picture the
+        // person doing this can see anyway.
+        employee.AvatarFileId = fileId;
+        employee.UpdatedAt = timeProvider.GetUtcNow();
+
+        // No audit call here: this register is audited by the save-changes interceptor,
+        // which sees the column change on its own. Recording it twice would put two
+        // entries behind one act.
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
+    public async Task<EmployeeResult> RemoveAvatarAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await dbContext.Employees
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (employee is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Nothing to clear is a success, but not worth an audit entry.
+        if (employee.AvatarFileId is not null)
+        {
+            employee.AvatarFileId = null;
+            employee.UpdatedAt = timeProvider.GetUtcNow();
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
     }
 
     // A Line Manager who can edit employees must not thereby be able to edit the

@@ -66,7 +66,8 @@ internal sealed class TenantSetupService(
             : null;
         tenant.CompanyEmailDomain = Trimmed(request.CompanyEmailDomain);
         tenant.CompanyPolicies = Trimmed(request.CompanyPolicies);
-        // LogoUrl is left alone: a logo is uploaded, not typed into this form.
+        // LogoFileId is left alone: a logo is uploaded, not typed into this form. It is
+        // set by PUT /company/logo once the bytes are stored.
 
         tenant.Settings = new TenantSettings
         {

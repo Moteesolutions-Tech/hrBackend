@@ -31,6 +31,7 @@ internal sealed class PublicVacancyService(
     IFileUploadService files,
     Application.Common.ICaptchaVerifier captcha,
     Application.Common.IRequestContext requestContext,
+    ITenantLogoLinker logos,
     TimeProvider timeProvider) : IPublicVacancyService
 {
     // 32 bytes, URL-safe. Long enough that a draft vacancy cannot be found by walking
@@ -66,7 +67,7 @@ internal sealed class PublicVacancyService(
             .AsNoTracking()
             .IgnoreQueryFilters()
             .Where(candidate => candidate.Id == vacancy.TenantId)
-            .Select(candidate => new { candidate.Name, candidate.LogoUrl })
+            .Select(candidate => new { candidate.Name, candidate.LogoFileId })
             .FirstOrDefaultAsync(cancellationToken);
 
         // The company's own day, so a vacancy expiring today is still open in Lagos when
@@ -77,7 +78,10 @@ internal sealed class PublicVacancyService(
         return new PublicVacancyDto
         {
             CompanyName = company?.Name ?? "This company",
-            CompanyLogoUrl = company?.LogoUrl,
+            // Minted here rather than read as a column, and this is the one reader with
+            // no caller at all. The signature is what makes the logo load for somebody
+            // who is not signed in; a stored URL would have expired long before.
+            CompanyLogoUrl = await logos.UrlForAsync(company?.LogoFileId, cancellationToken),
             PositionTitle = vacancy.PositionTitle,
             Department = department,
             Location = vacancy.Location,

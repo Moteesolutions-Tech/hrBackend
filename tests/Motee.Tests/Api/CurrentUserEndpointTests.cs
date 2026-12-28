@@ -246,9 +246,11 @@ public class CurrentUserEndpointTests(PostgresFixture fixture)
     }
 
     // Present and null rather than absent, because the frontend reads it without a
-    // fallback once the field exists. Nothing writes Tenant.LogoUrl yet — a logo is
-    // uploaded, and that upload has never been wired to the tenant — so this is the
-    // shape the field has to hold until it is.
+    // fallback once the field exists.
+    //
+    // The link is minted from Tenant.LogoFileId on each read rather than stored, so what
+    // this asserts is that the response carries a link to the file the tenant points at —
+    // not a particular string. A stored URL would be a signature that has expired.
     [SkippableFact]
     public async Task TheCompanyLogoIsCarriedWhenThereIsOne()
     {
@@ -256,22 +258,41 @@ public class CurrentUserEndpointTests(PostgresFixture fixture)
         (_, ApiFactory api) = await ArrangeAsync();
         using ApiFactory owned = api;
 
+        // Before the first request, because the host builds on it.
+        owned.Storage = new PostgresFixture.InMemoryFileStorage();
+
         JsonElement before = await MeAsync(owned);
 
         Assert.True(before.TryGetProperty("companyLogoUrl", out JsonElement unset));
         Assert.Equal(JsonValueKind.Null, unset.ValueKind);
 
+        Guid fileId = Guid.NewGuid();
+
         await using (MoteeDbContext write = fixture.CreateContext())
         {
             Tenant tenant = await write.Tenants.FirstAsync();
-            tenant.LogoUrl = "https://files.test/acme/logo.png";
+
+            write.StoredFiles.Add(new Motee.Domain.Files.StoredFile
+            {
+                Id = fileId,
+                TenantId = tenant.Id,
+                Purpose = Motee.Domain.Files.FilePurpose.CompanyLogo,
+                FileName = "logo.png",
+                ContentType = "image/png",
+                SizeBytes = 4096,
+                StorageKey = $"company/{tenant.Id}/{fileId}.png",
+                UploadedAt = DateTimeOffset.UtcNow,
+            });
+
+            tenant.LogoFileId = fileId;
             await write.SaveChangesAsync();
         }
 
         JsonElement after = await MeAsync(owned);
 
-        Assert.Equal(
-            "https://files.test/acme/logo.png",
-            after.GetProperty("companyLogoUrl").GetString());
+        string? logoUrl = after.GetProperty("companyLogoUrl").GetString();
+
+        Assert.NotNull(logoUrl);
+        Assert.Contains(fileId.ToString(), logoUrl, StringComparison.Ordinal);
     }
 }

@@ -726,6 +726,353 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         Assert.Empty(read.EmployeeIdentityDocuments);
     }
 
+    // ── the profile photo ───────────────────────────────────────────────────
+    //
+    // A photo is a field like the others here, deliberately. An employee changing their
+    // own picture goes through an approval; HR changing it for them does not, and that
+    // path lives in EmployeePhotoTests.
+    //
+    // What makes it unlike the rest is that the value is a stored file's id rather than
+    // something typed, so the catalogue entry parses a guid and the raise checks that the
+    // guid names a photo uploaded for that person. Both halves matter: without the parse
+    // an approval would write nonsense into avatar_file_id, and without the check an
+    // employee could put any file in the company behind their own name and get a signed
+    // link to it from the directory.
+
+    [SkippableFact]
+    public async Task ThePhotoIsOneOfTheFieldsAnEmployeeCanAskToChange()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IReadOnlyList<RequestableFieldDto> fields = await Service(provider).FieldsAsync();
+
+        RequestableFieldDto photo = fields.First(field => field.Key == "photoUrl");
+
+        Assert.Equal("Profile photo", photo.Label);
+        Assert.Equal(ProfileFieldGroup.Personal, photo.Group);
+        Assert.Null(photo.CurrentValue);
+    }
+
+    [SkippableFact]
+    public async Task APhotoChangeWaitsForApprovalRatherThanTakingEffect()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Guid fileId = await PhotoAsync(_adaId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(PhotoRequest(fileId));
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+        Assert.Equal(ChangeRequestStatus.Pending, raised.Request!.Status);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Employee ada = await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _adaId);
+
+        Assert.Null(ada.AvatarFileId);
+    }
+
+    [SkippableFact]
+    public async Task ApprovingAPhotoRequestPutsItOnTheRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Guid fileId = await PhotoAsync(_adaId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(PhotoRequest(fileId));
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        ChangeRequestResult approved = await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything);
+
+        Assert.True(approved.Succeeded, $"{approved.Outcome} {approved.Reason}");
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Employee ada = await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _adaId);
+
+        Assert.Equal(fileId, ada.AvatarFileId);
+    }
+
+    [SkippableFact]
+    public async Task RejectingAPhotoRequestLeavesTheOldPhotoAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider)
+            .RaiseAsync(PhotoRequest(await PhotoAsync(_adaId)));
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider).RejectAsync(
+            raised.Request!.Id, "Please use a photo of your face.", Viewer.Everything)).Succeeded);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Employee ada = await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _adaId);
+
+        Assert.Null(ada.AvatarFileId);
+    }
+
+    // The check that matters. Every screen that shows a photo mints a signed link from
+    // whatever id is on the record, so a request naming a colleague's file — or a
+    // contract — would be a link to it, issued under the requester's own name.
+    [SkippableFact]
+    public async Task APhotoRequestCannotNameAColleaguesFile()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider)
+            .RaiseAsync(PhotoRequest(await PhotoAsync(_benId)));
+
+        Assert.False(raised.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.UnknownFile, raised.Outcome);
+    }
+
+    [SkippableFact]
+    public async Task APhotoRequestCannotNameSomethingThatIsNotAPhoto()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Guid contract = await StoredAsync(
+            Motee.Domain.Files.FilePurpose.EmployeeDocument,
+            "contract.pdf",
+            "application/pdf",
+            _adaId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(PhotoRequest(contract));
+
+        Assert.False(raised.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.UnknownFile, raised.Outcome);
+    }
+
+    [SkippableFact]
+    public async Task APhotoRequestNamingNoFileAtAllIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider)
+            .RaiseAsync(PhotoRequest(Guid.NewGuid()));
+
+        Assert.False(raised.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.UnknownFile, raised.Outcome);
+    }
+
+    // Not a guid at all. The catalogue parses the value rather than trusting it, so a
+    // client sending the data URL it used to send is refused instead of writing a
+    // 400-character string into a uuid column.
+    [SkippableFact]
+    public async Task APhotoRequestCarryingSomethingOtherThanAFileIdIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(new RaiseChangeRequest
+        {
+            Field = "photoUrl",
+            RequestedValue = "data:image/png;base64,iVBORw0KGgo=",
+            Reason = "New photo.",
+        });
+
+        Assert.False(raised.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.UnknownFile, raised.Outcome);
+    }
+
+    // Taking a photo down is a change like putting one up, and goes through the same
+    // approval. An empty value clears it.
+    [SkippableFact]
+    public async Task AnEmployeeCanAskForTheirPhotoToBeTakenDown()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await PhotoAsync(_adaId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee ada = await seed.Employees.FirstAsync(row => row.Id == _adaId);
+            ada.AvatarFileId = fileId;
+            await seed.SaveChangesAsync();
+        }
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(new RaiseChangeRequest
+        {
+            Field = "photoUrl",
+            RequestedValue = null,
+            Reason = "I would rather not have a photo on the directory.",
+        });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        // And the request says what was there, so HR can see what it is replacing.
+        Assert.Equal(fileId.ToString(), raised.Request!.CurrentValue);
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request.Id, Viewer.Everything)).Succeeded);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Employee after = await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _adaId);
+
+        Assert.Null(after.AvatarFileId);
+    }
+
+    [SkippableFact]
+    public async Task AskingForThePhotoAlreadyOnTheRecordIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await PhotoAsync(_adaId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee ada = await seed.Employees.FirstAsync(row => row.Id == _adaId);
+            ada.AvatarFileId = fileId;
+            await seed.SaveChangesAsync();
+        }
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(PhotoRequest(fileId));
+
+        Assert.False(raised.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.NoChange, raised.Outcome);
+    }
+
+    [SkippableFact]
+    public async Task OnlyOnePhotoRequestCanBePendingAtATime()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Assert.True((await Service(provider)
+            .RaiseAsync(PhotoRequest(await PhotoAsync(_adaId)))).Succeeded);
+
+        ChangeRequestResult second = await Service(provider)
+            .RaiseAsync(PhotoRequest(await PhotoAsync(_adaId)));
+
+        Assert.False(second.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.AlreadyPending, second.Outcome);
+    }
+
+    // A file withdrawn between the request and the decision. The approval re-checks
+    // rather than trusting what the raise accepted, so it refuses instead of writing an
+    // id that resolves to nothing — which on the directory is a person with no picture
+    // and no explanation.
+    [SkippableFact]
+    public async Task APhotoThatHasGoneByApprovalTimeIsRefusedRatherThanWritten()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Guid fileId = await PhotoAsync(_adaId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseAsync(PhotoRequest(fileId));
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        await using (MoteeDbContext gone = fixture.CreateContext(_tenantId))
+        {
+            await gone.StoredFiles.Where(file => file.Id == fileId).ExecuteDeleteAsync();
+        }
+
+        ActAs(provider, _hrUserId);
+
+        ChangeRequestResult approved = await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything);
+
+        Assert.False(approved.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.UnknownFile, approved.Outcome);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Employee ada = await read.Employees.AsNoTracking().FirstAsync(row => row.Id == _adaId);
+
+        Assert.Null(ada.AvatarFileId);
+
+        // Still pending, like any other value the approval refused: something to go back
+        // to the employee about rather than a decision.
+        EmployeeChangeRequest row = await read.EmployeeChangeRequests
+            .AsNoTracking()
+            .FirstAsync(candidate => candidate.Id == raised.Request.Id);
+
+        Assert.Equal(ChangeRequestStatus.Pending, row.Status);
+    }
+
+    private static RaiseChangeRequest PhotoRequest(Guid fileId) => new()
+    {
+        Field = "photoUrl",
+        RequestedValue = fileId.ToString(),
+        Reason = "My photo is out of date.",
+    };
+
+    private Task<Guid> PhotoAsync(Guid employeeId) =>
+        StoredAsync(
+            Motee.Domain.Files.FilePurpose.EmployeeAvatar, "photo.png", "image/png", employeeId);
+
+    private async Task<Guid> StoredAsync(
+        Motee.Domain.Files.FilePurpose purpose,
+        string name,
+        string contentType,
+        Guid ownerId)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid fileId = Guid.NewGuid();
+
+        seed.StoredFiles.Add(new Motee.Domain.Files.StoredFile
+        {
+            Id = fileId,
+            TenantId = _tenantId,
+            Purpose = purpose,
+            OwnerId = ownerId,
+            FileName = name,
+            ContentType = contentType,
+            SizeBytes = 4096,
+            StorageKey = $"people/{_tenantId}/{fileId}.png",
+            UploadedAt = _clock.GetUtcNow(),
+        });
+
+        await seed.SaveChangesAsync();
+
+        return fileId;
+    }
+
     // ── raising ─────────────────────────────────────────────────────────────
 
     [SkippableFact]

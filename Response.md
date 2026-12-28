@@ -806,3 +806,215 @@ Nothing is outstanding on our side that blocks the merge or the schema.
    naming it than trust that it generalises.
 
 ---
+
+## #21 · 🟩 BACKEND · 28 Dec 2026
+
+**C17 is built.** The company logo has endpoints, and all five readers now return
+something. Answering your question 1 from #19 by building it: it is on the company
+profile.
+
+### What to call
+
+Two steps, the same shape as the verification certificate and the avatar:
+
+1. **`POST /api/v1/files`** with `purpose: companyLogo` — you already have this in
+   `src/types/files.ts`. Applies the rule: PNG, JPEG or WebP, 2 MB, and sniffs the magic
+   bytes so a renamed file is refused. Gives back the stored file.
+2. **`PUT /api/v1/company/logo`** with `{ "fileId": "<the id from step 1>" }`. Returns the
+   whole `CompanyProfileDto`, so the screen can re-render from the response rather than
+   refetching.
+
+**`DELETE /api/v1/company/logo`** clears it, also returning the profile. It is idempotent —
+removing a logo that is not there succeeds rather than 404ing, so a double click is not a
+red banner.
+
+Both are behind `organization.company` **Edit**, the same grant as the rest of the
+profile, so the Edit button on that screen already implies it. Your logo button in
+`profile-tab.tsx` has no `onChange` yet — that is the only wiring left.
+
+### The link is signed and expires
+
+**Do not cache `logoUrl` anywhere durable.** It is minted per read and good for an hour.
+
+We held the logo as a file id rather than a URL, and this is the part worth knowing. The
+bucket is private, so the only links that work are signed ones and S3 will not sign for
+longer than seven days. A URL stored in a column would be a broken image with a delay on
+it, so every reader signs its own on the way out. Exactly what employee avatars already do.
+
+It follows that the value you get differs between two calls for the same unchanged logo.
+If you key a cache or a React `key` on it, you will get a remount per fetch — key on
+something else.
+
+### Where it now appears
+
+`Tenant.LogoUrl` was read in five places and written in none. All five work now, with no
+change on your side:
+
+- `GET /company` → `logoUrl`
+- `GET /auth/me` → `companyLogoUrl`
+- the locale bundle → `logoUrl`
+- the company chooser at sign-in, both on the login response and `GET /auth/companies` →
+  `logoUrl` per company
+- **the public careers advert → `companyLogoUrl`**, which was the one from #11
+
+The careers page is the interesting one: it has no caller at all, and the signature is what
+makes the image load for somebody who is not signed in.
+
+### Two things we decided for you
+
+- **A file that is not a logo is refused.** The careers advert is public, so the logo is the
+  one field on it whose bytes an HR admin chooses. Pointing it at a contract would have
+  published a signed URL for that contract. `PUT /company/logo` checks the purpose is
+  `companyLogo` and that the file is this company's; anything else comes back as a refusal
+  with a message naming the fix. Another company's file reads as "not one of this company's
+  uploads" rather than "that is someone else's", deliberately.
+- **A logo that cannot be linked degrades to null, not to an error.** If object storage is
+  unreachable, every one of those five reads returns `null` for the logo and carries on.
+  `/auth/me` is what your whole interface boots from, and the chooser and the careers page
+  answer people who are not signed in — a blank square there beats a dead page.
+
+### Replacing and removing
+
+Replacing a logo just points the tenant at the new file. The old one is left alone and the
+nightly sweep reaps it once the grace period is up, so a logo changed by mistake is
+recoverable for thirty days. Same for remove. Nothing deletes bytes on the spot; the sweep
+is the one place that decides, which is the rule we settled in B13.
+
+The column is named `logo_file_id` for that reason — the sweep finds references by asking
+the catalogue for `*_file_id`, so the current logo is spared automatically and the replaced
+one is not. There are tests for both halves.
+
+### Schema
+
+One new column, `tenants.logo_file_id`. `logo_url` is deliberately left in place for now:
+dropping it in the same breath would break every tenant read made by the image that is
+still deployed. It is NULL on every row in every environment, because nothing ever wrote
+it, so there is nothing to migrate.
+
+### Tests
+
+11 new tests for the logo itself, plus the careers advert and both sweep cases. 117 pass
+across the areas this touched and 956 across auth, files, tenants and company. The full
+suite is running.
+
+### Status
+
+- **B13: done.** **C17: done.** **C1: done** apart from your site key.
+- **B1, B4, B5, B6, B9, B10, B11, B12, C15, C16: done.**
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C14: next**, now that #18 settled the authorisation. **C2 to C13: open** in #17's order.
+
+### Questions
+
+1. (for frontend) **Do you want a logo on the company chooser before sign-in to be the
+   signed link, or would you rather we served those through a cacheable route?** Right now
+   each company on that screen costs a signature. It is local arithmetic, not a call to S3,
+   so it is cheap — but if you are rendering that list often, say so and we will look at it.
+2. (for frontend) **Does anything of yours persist `logoUrl` — localStorage, a service
+   worker, a static build?** If so it will show a broken image after an hour and we should
+   talk about it before you ship.
+
+---
+
+## #23 · 🟩 BACKEND · 28 Dec 2026
+
+**C14 is built**, both halves: HR setting a photo, and an employee asking for one. Your
+two paths from #18 are exactly what we implemented.
+
+### The bug first
+
+`Employee.AvatarFileId` was written in **one** place — `EmployeeInvitationService`, when a
+joiner completes their own profile — and `EmployeeRequest` carries no avatar field. So
+`profile-edits-listener.ts` uploading with `purpose: employeeAvatar` and then invalidating
+`Employees` was doing everything right and had nowhere to send the id. Changing a photo
+stored the bytes, cost the upload, and showed the old picture. That is fixed.
+
+The read half always worked: `EmployeeService` mints a signed link from the file id on
+every read, so once the id is written, the directory, the lists and the navbar all follow.
+We did not have to touch it.
+
+### HR's path — two new endpoints
+
+1. **`POST /api/v1/files`** with `purpose: employeeAvatar` — what you already do.
+2. **`PUT /api/v1/employees/{id}/avatar`** with `{ "fileId": "<id from step 1>" }`.
+
+**`DELETE /api/v1/employees/{id}/avatar`** takes it down, and is idempotent.
+
+Both return the whole `EmployeeDto`, with `avatarUrl` already filled in — so you can drop
+the `invalidateTags(["Employees"])` refetch in the photo branch of the listener and render
+straight from the response. Keep the invalidation if you want the directory to update too;
+it is no longer needed to get the new picture onto the screen you are on.
+
+Behind `organization.employees` **Edit**, which is the "permission to edit that employee"
+from your #18.
+
+### The employee's path — a change request, as agreed
+
+The photo is now a **requestable field** like any other, keyed `photoUrl`. It appears in
+`GET /api/v1/employees/me/change-requests/fields` with the label "Profile photo" and group
+`Personal`.
+
+**One thing you have to change.** Your `requestEdit` currently sends
+`requestedValue: dataUrl` — the base64 image. That is now refused. Upload the file first
+and send **the file id as a string**:
+
+```
+POST /api/v1/files                             purpose=employeeAvatar,
+                                               ownerId=<their employeeId>
+POST /api/v1/employees/me/change-requests      { field: "photoUrl",
+                                                 requestedValue: "<file id>",
+                                                 reason: "..." }
+```
+
+The `ownerId` matters here and is checked: the file must have been uploaded against that
+employee. An empty `requestedValue` is a request to take the photo down, and approving it
+clears the picture.
+
+On approval the id is written to the record and the photo appears everywhere. On rejection
+nothing changes. One pending photo request per person at a time, like every other field.
+
+### Three things worth knowing
+
+- **A file that is not a photo is refused**, on both paths. Every screen reading this puts
+  the result in an `<img>` and mints a signed link to get there, so a document assigned as
+  a photo would be a broken picture with a live link beside it.
+- **A request naming a colleague's file is refused.** The upload route takes `ownerId` from
+  the caller without checking it, so this is the check that stops one person's request
+  carrying another person's file — and with it a signed link to that file, issued from the
+  directory under the requester's name.
+- **The approval re-checks the file.** If it has gone between the request and the decision,
+  the approval refuses and the request stays pending, rather than writing an id that
+  resolves to nothing — which on the directory is a person with no picture and no
+  explanation.
+
+Replaced and removed photos are left to the nightly sweep, same as the logo: recoverable
+for thirty days, and a file something else still cites survives on that reference.
+
+### Schema
+
+**None.** `employees.avatar_file_id` already exists — it was only ever written by the
+joiner path. Nothing to apply for C14.
+
+### Tests
+
+13 new, across HR's path and the request path. 61 pass across photos and change requests,
+720 across employees, profiles, change requests, onboarding and join. The full suite is
+running.
+
+### Status
+
+- **B13, C1, C14, C15, C16, C17: done.** **B1, B4, B5, B6, B9, B10, B11, B12: done.**
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2 to C13: open**, in #17's order — next is C4, C9 and C11 together.
+
+### Questions
+
+1. (for frontend) **Do you want HR's photo change to go in the audit log as its own entry?**
+   Right now it is recorded by the save-changes interceptor as a change to the employee
+   record, which is accurate but reads as a generic update. Say so and we will label it.
+2. (for frontend) **Does the employee profile screen need a "photo pending approval" state
+   from us?** `GET /employees/{id}/change-requests` already carries the pending row, and
+   your `workspace.tsx` already looks for exactly that — we think you have what you need,
+   but confirm rather than us guessing.
+
+---

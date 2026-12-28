@@ -55,6 +55,7 @@ public class TenantLocaleServiceTests
         TenantLocaleService service = new(
             new StubCurrentTenant(null),
             new StubTenantRepository(null),
+            new StubLogoLinker(),
             BuildProvider());
 
         Assert.Null(await service.GetCurrentAsync());
@@ -76,6 +77,7 @@ public class TenantLocaleServiceTests
         TenantLocaleService service = new(
             new StubCurrentTenant(tenantId),
             new StubTenantRepository(tenant),
+            new StubLogoLinker(),
             BuildProvider());
 
         return await service.GetCurrentAsync();
@@ -96,5 +98,20 @@ public class TenantLocaleServiceTests
 
         public Task<Tenant?> FindBySlugAsync(string slug, CancellationToken cancellationToken = default) =>
             Task.FromResult(tenant);
+    }
+
+    // These are about currency, timezone and locale. None of the tenants here has a logo,
+    // and signing a link needs object storage this has no business reaching.
+    private sealed class StubLogoLinker : ITenantLogoLinker
+    {
+        public Task<string?> UrlForAsync(
+            Guid? logoFileId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<IReadOnlyDictionary<Guid, string>> UrlsForAsync(
+            IEnumerable<Guid?> logoFileIds,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<Guid, string>>(new Dictionary<Guid, string>());
     }
 }

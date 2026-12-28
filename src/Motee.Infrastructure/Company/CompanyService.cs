@@ -9,6 +9,7 @@ using Motee.Domain.Common;
 using Motee.Domain.Company;
 using Motee.Domain.Countries;
 using Motee.Domain.Employees;
+using Motee.Domain.Files;
 using Motee.Domain.Organisation;
 using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
@@ -26,6 +27,7 @@ internal sealed class CompanyService(
     ICurrentTenant currentTenant,
     ICountryProfileProvider countries,
     IAuditTrail audit,
+    ITenantLogoLinker logos,
     TimeProvider timeProvider) : ICompanyService
 {
     private const string Module = "organization.company";
@@ -68,7 +70,7 @@ internal sealed class CompanyService(
             ContactEmail = tenant.Settings.SupportEmail ?? tenant.BillingEmail,
             ContactPhone = tenant.Settings.ContactPhone,
             Website = tenant.Settings.Website,
-            LogoUrl = tenant.LogoUrl,
+            LogoUrl = await logos.UrlForAsync(tenant.LogoFileId, cancellationToken),
             SizeBand = tenant.CompanySize is CompanySize size
                 ? CompanySizes.ToLabel(size)
                 : null,
@@ -124,6 +126,82 @@ internal sealed class CompanyService(
             entityType: nameof(Tenant));
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        return CompanyResult<CompanyProfileDto>.Ok(await ProfileAsync(cancellationToken));
+    }
+
+    public async Task<CompanyResult<CompanyProfileDto>> SetLogoAsync(
+        CompanyLogoRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Tenant? tenant = await TenantAsync(tracked: true, cancellationToken);
+
+        if (tenant is null)
+        {
+            return CompanyResult<CompanyProfileDto>.Failed(CompanyOutcome.NotFound);
+        }
+
+        // Read through the tenant filter, so another company's file is indistinguishable
+        // from one that does not exist. Saying "that belongs to somebody else" would
+        // confirm the id is real.
+        FilePurpose? purpose = await dbContext.StoredFiles
+            .AsNoTracking()
+            .Where(file => file.Id == request.FileId)
+            .Select(file => (FilePurpose?)file.Purpose)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (purpose is null)
+        {
+            return CompanyResult<CompanyProfileDto>.Refused(VerificationRefusal.LogoFileNotFound);
+        }
+
+        // The check that matters. Every reader of the logo mints a signed URL from
+        // whatever id is here, and two of them — the sign-in chooser and the public
+        // careers advert — answer callers who are not inside the company. A logo pointed
+        // at a contract is that contract published.
+        if (purpose != FilePurpose.CompanyLogo)
+        {
+            return CompanyResult<CompanyProfileDto>.Refused(VerificationRefusal.NotALogo);
+        }
+
+        tenant.LogoFileId = request.FileId;
+
+        audit.Record(
+            AuditAction.Update,
+            Module,
+            "Company logo updated",
+            entityId: tenant.Id,
+            entityType: nameof(Tenant));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return CompanyResult<CompanyProfileDto>.Ok(await ProfileAsync(cancellationToken));
+    }
+
+    public async Task<CompanyResult<CompanyProfileDto>> RemoveLogoAsync(
+        CancellationToken cancellationToken = default)
+    {
+        Tenant? tenant = await TenantAsync(tracked: true, cancellationToken);
+
+        if (tenant is null)
+        {
+            return CompanyResult<CompanyProfileDto>.Failed(CompanyOutcome.NotFound);
+        }
+
+        // Nothing to clear is not a failure, but it is not worth an audit entry either.
+        if (tenant.LogoFileId is not null)
+        {
+            tenant.LogoFileId = null;
+
+            audit.Record(
+                AuditAction.Update,
+                Module,
+                "Company logo removed",
+                entityId: tenant.Id,
+                entityType: nameof(Tenant));
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
         return CompanyResult<CompanyProfileDto>.Ok(await ProfileAsync(cancellationToken));
     }

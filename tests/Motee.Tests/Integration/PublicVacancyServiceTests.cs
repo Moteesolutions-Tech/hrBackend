@@ -5,8 +5,10 @@ using Motee.Application.Auth;
 using Motee.Application.Organisation;
 using Motee.Application.Recruitment;
 using Motee.Domain.Employees;
+using Motee.Domain.Files;
 using Motee.Domain.Organisation;
 using Motee.Domain.Recruitment;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
 
@@ -191,6 +193,38 @@ public class PublicVacancyServiceTests(PostgresFixture fixture)
         return await read.Candidates.AsNoTracking().ToListAsync();
     }
 
+    // Seeded on the tenant directly rather than through PUT /company/logo: what matters
+    // here is that the advert links whatever the tenant points at, and CompanyLogoTests
+    // covers how it came to point there.
+    private async Task<Guid> LogoAsync()
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid fileId = Guid.NewGuid();
+
+        seed.StoredFiles.Add(new StoredFile
+        {
+            Id = fileId,
+            TenantId = _tenantId,
+            Purpose = FilePurpose.CompanyLogo,
+            FileName = "logo.png",
+            ContentType = "image/png",
+            SizeBytes = 4096,
+            StorageKey = $"company/{_tenantId}/{fileId}.png",
+            UploadedAt = _clock.GetUtcNow(),
+        });
+
+        Tenant tenant = await seed.Tenants
+            .IgnoreQueryFilters()
+            .FirstAsync(row => row.Id == _tenantId);
+
+        tenant.LogoFileId = fileId;
+
+        await seed.SaveChangesAsync();
+
+        return fileId;
+    }
+
     // ── the link itself ──
 
     [SkippableFact]
@@ -250,6 +284,24 @@ public class PublicVacancyServiceTests(PostgresFixture fixture)
         Assert.Equal("Build the thing.", job.JobDescription);
         Assert.Equal(["C#", "Postgres"], job.RequiredSkills);
         Assert.True(job.IsAcceptingApplications);
+    }
+
+    // The careers advert is the one reader of the company logo with no caller at all. A
+    // URL stored in a column would have been a signature that expired; the link is minted
+    // per read so an anonymous browser can actually load the image.
+    [SkippableFact]
+    public async Task TheCompanyLogoReachesTheAdvert()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Null((await Public(provider).ReadAsync(await LinkAsync(provider)))!.CompanyLogoUrl);
+
+        Guid fileId = await LogoAsync();
+
+        PublicVacancyDto job = (await Public(provider).ReadAsync(await LinkAsync(provider)))!;
+
+        Assert.Contains(fileId.ToString(), job.CompanyLogoUrl);
     }
 
     // The band is the company's own business unless the advert says to publish it. Left

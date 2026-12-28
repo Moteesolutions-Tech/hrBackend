@@ -8,6 +8,7 @@ namespace Motee.Application.Localization;
 internal sealed class TenantLocaleService(
     ICurrentTenant currentTenant,
     ITenantRepository tenants,
+    ITenantLogoLinker logos,
     ICountryProfileProvider countryProfiles) : ITenantLocaleService
 {
     public async Task<TenantLocaleDto?> GetCurrentAsync(CancellationToken cancellationToken = default)
@@ -40,7 +41,7 @@ internal sealed class TenantLocaleService(
             Currency = profile.CurrencyCode,
             CurrencySymbol = profile.CurrencySymbol,
             Locale = profile.Locale,
-            LogoUrl = tenant.LogoUrl,
+            LogoUrl = await logos.UrlForAsync(tenant.LogoFileId, cancellationToken),
             PrimaryColor = tenant.PrimaryColor,
             UsesPayeStarterRecords = profile.UsesPayeStarterRecords,
             CreatedAt = tenant.CreatedAt,

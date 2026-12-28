@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Audit;
 using Motee.Application.Auth;
+using Motee.Application.Tenancy;
 using Motee.Domain.Audit;
 using Motee.Domain.Identity;
 using Motee.Domain.Settings;
@@ -16,6 +17,7 @@ internal sealed class LoginService(
     UserManager<ApplicationUser> userManager,
     IAuditTrail audit,
     ISessionIssuer sessionIssuer,
+    ITenantLogoLinker logos,
     TimeProvider timeProvider) : ILoginService
 {
     public async Task<LoginResult> LoginAsync(
@@ -253,8 +255,9 @@ internal sealed class LoginService(
     // because this read happens before any company is current — see TenantMembership.
     private async Task<List<SignInCompany>> SignableCompaniesAsync(
         Guid userId,
-        CancellationToken cancellationToken) =>
-        await dbContext.TenantMemberships
+        CancellationToken cancellationToken)
+    {
+        var rows = await dbContext.TenantMemberships
             .AsNoTracking()
             .Where(membership => membership.UserId == userId
                 && membership.Status == MembershipStatus.Active)
@@ -262,17 +265,38 @@ internal sealed class LoginService(
                 dbContext.Tenants.AsNoTracking(),
                 membership => membership.TenantId,
                 tenant => tenant.Id,
-                (membership, tenant) => new SignInCompany
+                (membership, tenant) => new
                 {
-                    TenantId = tenant.Id,
-                    Name = tenant.Name,
-                    Slug = tenant.Slug,
-                    LogoUrl = tenant.LogoUrl,
-                    LastSelectedAt = membership.LastSelectedAt,
+                    tenant.Id,
+                    tenant.Name,
+                    tenant.Slug,
+                    tenant.LogoFileId,
+                    membership.LastSelectedAt,
                 })
-            .OrderByDescending(company => company.LastSelectedAt)
-            .ThenBy(company => company.Name)
+            .OrderByDescending(row => row.LastSelectedAt)
+            .ThenBy(row => row.Name)
             .ToListAsync(cancellationToken);
+
+        // One lookup for the whole chooser. The logo is minted from the file id rather
+        // than read as a column, because a stored signature would have expired.
+        IReadOnlyDictionary<Guid, string> logoUrls = await logos.UrlsForAsync(
+            rows.Select(row => row.LogoFileId), cancellationToken);
+
+        return
+        [
+            .. rows.Select(row => new SignInCompany
+            {
+                TenantId = row.Id,
+                Name = row.Name,
+                Slug = row.Slug,
+                LogoUrl = row.LogoFileId is Guid fileId
+                    && logoUrls.TryGetValue(fileId, out string? url)
+                        ? url
+                        : null,
+                LastSelectedAt = row.LastSelectedAt,
+            }),
+        ];
+    }
 
     private async Task RememberAsync(
         Guid userId,

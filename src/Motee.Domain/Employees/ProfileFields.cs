@@ -50,6 +50,10 @@ public enum ProfileFieldOutcome
 
     // A date that parses and cannot be true, like a birthday next year.
     OutOfRange,
+
+    // Sent for a field whose value is a stored file's id, and which was not one. The
+    // screen used to send a base64 data URL here.
+    NotAFile,
 }
 
 // An employee and the one-per-person blocks beside them.
@@ -91,6 +95,16 @@ public static class ProfileFields
     private const int ShortText = 100;
 
     private const int LongText = 400;
+
+    // The profile photo. Named here rather than spelled out at each call site, because
+    // two places outside this catalogue have to recognise it: the raise and the approval
+    // both check that the file it names is a photo uploaded for that person, which is a
+    // question the database answers and this class cannot.
+    //
+    // "photoUrl" because that is what the screen calls it, even though the value is a
+    // file id rather than a URL. Renaming the key would have been tidier here and broken
+    // every client sending it.
+    public const string PhotoKey = "photoUrl";
 
     public static readonly IReadOnlyList<ProfileField> Catalogue =
     [
@@ -144,6 +158,13 @@ public static class ProfileFields
         Text("ethnicity", "Ethnicity", ProfileFieldGroup.Personal,
             profile => profile.Employee.Ethnicity,
             (profile, value) => profile.Employee.Ethnicity = value),
+
+        // The one field whose value is a file rather than something typed. An employee
+        // uploads the image first and asks for this id; HR's own path does not come
+        // through here at all.
+        FileRef(PhotoKey, "Profile photo", ProfileFieldGroup.Personal,
+            profile => profile.Employee.AvatarFileId,
+            (profile, value) => profile.Employee.AvatarFileId = value),
 
         // ── contact ─────────────────────────────────────────────────────────
         Text("phone", "Phone number", ProfileFieldGroup.Contact,
@@ -287,6 +308,47 @@ public static class ProfileFields
                 }
 
                 write(profile, trimmed);
+
+                return ProfileFieldOutcome.Applied;
+            },
+        };
+
+    // A field holding a stored file's id.
+    //
+    // Read and written as the plain guid string, so the request records which file was
+    // asked for and which was there — and so the "nothing to decide" check compares two
+    // ids rather than two links, which would differ on every read because they are
+    // signed. An empty value clears it, which is how a photo is taken down.
+    private static ProfileField FileRef(
+        string key,
+        string label,
+        ProfileFieldGroup group,
+        Func<EmployeeProfile, Guid?> read,
+        Action<EmployeeProfile, Guid?> write) =>
+        new()
+        {
+            Key = key,
+            Label = label,
+            Group = group,
+            Read = profile => read(profile)?.ToString(),
+            Apply = (profile, value) =>
+            {
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    write(profile, null);
+
+                    return ProfileFieldOutcome.Applied;
+                }
+
+                // Parsed rather than trusted. Whether the id names a file that exists, is
+                // a photo, and belongs to this person is checked where the database is —
+                // this only refuses what could never be an id at all.
+                if (!Guid.TryParse(value.Trim(), out Guid fileId))
+                {
+                    return ProfileFieldOutcome.NotAFile;
+                }
+
+                write(profile, fileId);
 
                 return ProfileFieldOutcome.Applied;
             },

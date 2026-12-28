@@ -45,6 +45,7 @@ public class AuthController(
     IEnabledFeatures enabledFeatures,
     ICurrentTenant currentTenant,
     ITenantRepository tenants,
+    ITenantLogoLinker logos,
     IRequestContext requestContext,
     IUserLookup users,
     IValidator<RegisterTenantRequest> registerValidator) : ApiControllerBase
@@ -481,7 +482,7 @@ public class AuthController(
             // From the tenant already read above, not from a claim: a company renamed
             // mid-session would otherwise keep its old name until the token expired.
             CompanyName = tenant?.Name,
-            CompanyLogoUrl = tenant?.LogoUrl,
+            CompanyLogoUrl = await logos.UrlForAsync(tenant?.LogoFileId, cancellationToken),
             Role = Claim(MoteeClaimTypes.Role),
             EmployeeId = Claim(MoteeClaimTypes.EmployeeId),
             IsPlatformStaff = Claim(MoteeClaimTypes.IsPlatformStaff) == "true",
