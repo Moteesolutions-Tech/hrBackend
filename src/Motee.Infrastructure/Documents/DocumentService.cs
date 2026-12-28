@@ -538,6 +538,11 @@ internal sealed class DocumentService(
 
         DocumentDto deleted = (await DescribeAsync([document], cancellationToken))[0];
 
+        // The owner goes with the versions. Left on, the bytes stay reachable by owner
+        // alone, which spares them from the sweep for ever and keeps them listed on the
+        // employee's Documents tab after we have said the document is gone.
+        await DocumentFiles.ReleaseAsync(dbContext, [document.Id], cancellationToken);
+
         dbContext.HrDocuments.Remove(document);
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -1140,6 +1145,11 @@ internal sealed class DocumentService(
         }
 
         DocumentDto deleted = (await DescribeAsync([document], cancellationToken))[0];
+
+        // My Documents uploads with the employee's own id as the owner and then files it
+        // as a document, so this is the path where one file is reachable two ways and
+        // both have to be given up together.
+        await DocumentFiles.ReleaseAsync(dbContext, [document.Id], cancellationToken);
 
         dbContext.HrDocuments.Remove(document);
 

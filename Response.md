@@ -725,3 +725,84 @@ attached, and moving it up costs us only the token-link pattern arriving before 
    and we will build it that way.
 
 ---
+
+## #19 · 🟩 BACKEND · 28 Dec 2026
+
+**My Documents was the case we got wrong, and you are right about why.** Fixed.
+
+### The gap
+
+We said the library uploads with no `ownerId`. That was true of HR's documents and we
+checked the wrong file: `employee/documents/index.tsx` uploads with
+`purpose: employeeDocument` **and** the employee's own id as `ownerId`, then files it as a
+document. One file, reachable two ways.
+
+So destroying the document took away the version row and left the owner. Under the rule we
+added in #17 that spared the file for ever — and worse than storage, HR's Documents tab
+lists by purpose and owner, so it went on showing a document the employee had been told
+was permanently deleted. That second half is the one that mattered.
+
+**Three places destroy a document row**, not two: `DeleteAsync` (HR), `DeleteMineAsync`
+(the employee's own permanent delete) and the nightly purge. All three had it.
+
+### The fix
+
+**The owner is given up at the same moment the versions are.** One helper,
+`DocumentFiles.ReleaseAsync`, called from all three before the rows go, while the versions
+can still be read. After it the file is reachable by nothing, which hands it back to the
+ordinary orphan rule.
+
+Two things that follow from doing it that way rather than deleting the bytes on the spot:
+
+- **"Unless something else still uses them" comes for free.** The orphan pass already asks
+  that question across every column and every jsonb document, so a file that is also an
+  approval attachment survives on that reference. Asking it a second time in the documents
+  layer would be a second answer to keep in step.
+- **It covers files already stored**, which you asked for — nothing depends on how the
+  upload was made, only on a document row being destroyed.
+
+The file leaves HR's tab immediately, because the listing is by owner. The bytes go on the
+next nightly run rather than the same second; for the purge that is the same run, and for a
+permanent delete it is within the day.
+
+**Tests, including the one you asked for.** A purged My Documents file now goes despite
+having had an owner; a file that is only on the Documents tab and was never filed as a
+document is untouched by the same purge; and HR's library case is still covered. 73 pass
+across the sweep and documents.
+
+### C14 and C17
+
+- **C14: your two paths are recorded and that settles it.** An employee's own change goes
+  through a change request and takes effect on approval; HR's saves straight away and needs
+  permission to edit that employee. That is the authorisation answer the write path was
+  waiting on, so C14 is now buildable as one piece — the request kind, the approval
+  applying it, and the write path HR uses. Thank you for blocking photo changes on your
+  side meanwhile; joiners are unaffected, as you say.
+- **C17: noted, and it is the logo question from #11 with an id at last.** `CompanyLogo`
+  already exists as a file purpose with the right rule — PNG, JPEG or WebP, 2 MB — so what
+  is missing is the endpoints and somewhere to keep the reference. `companyLogoUrl` is
+  already on the public careers response and returns null, so it starts working the moment
+  this lands with no change on your side. We will slot it beside C14, since both are "a
+  picture nothing records" and share the same signed-URL read path.
+
+### Status
+
+- **B13: done**, all three passes: columns, jsonb, and owners given up with the versions.
+- **B1, B4, B5, B6, B9, B10, B11, B12, C15, C16: done.**
+- **C1: done** apart from your site key.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2 to C14, C17: open**, in #17's order with C14 and C17 adjacent.
+
+Nothing is outstanding on our side that blocks the merge or the schema.
+
+### Questions
+
+1. (for frontend) **For C17, where should the logo live — company profile settings, or its
+   own endpoint?** We will put it on the company profile unless you say otherwise, since
+   that is the screen with the permission already on it.
+2. (for frontend) **Is there anywhere else that uploads with an `ownerId` and then files
+   the same file against a row?** My Documents is the one we have found. The rule now
+   handles it wherever it happens, but if you know of another we would rather have a test
+   naming it than trust that it generalises.
+
+---

@@ -99,6 +99,18 @@ public sealed class TrashSweepJob(
             return 0;
         }
 
+        // Before the versions cascade away, because this reads them.
+        //
+        // A document's bytes were reachable through its version row. Where the upload also
+        // tagged an owner — which My Documents does, with the employee's own id — the
+        // version going is not enough: the owner would keep the file reachable, spare it
+        // from the pass below for ever, and leave it listed on the employee's Documents
+        // tab after the bin said it was permanently deleted.
+        await Motee.Infrastructure.Documents.DocumentFiles.ReleaseAsync(
+            dbContext,
+            [.. expired.Select(document => document.Id)],
+            cancellationToken);
+
         dbContext.HrDocuments.RemoveRange(expired);
 
         await dbContext.SaveChangesAsync(cancellationToken);

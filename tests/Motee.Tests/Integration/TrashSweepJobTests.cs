@@ -631,9 +631,9 @@ public class TrashSweepJobTests(PostgresFixture fixture)
         Assert.DoesNotContain("applicants/never-sent.pdf", _storage.Keys);
     }
 
-    // The library is not affected and never was, which is worth a test rather than a
-    // claim: those upload with no owner and the version row holds the id, so purging a
-    // document still releases its file.
+    // HR's library uploads with no owner, so purging a document releases its file through
+    // the version row alone. A test rather than a claim, because the case below is the
+    // same scenario with one field different.
     [SkippableFact]
     public async Task ALibraryDocumentsFileStillGoesWhenTheBinIsEmptied()
     {
@@ -647,6 +647,61 @@ public class TrashSweepJobTests(PostgresFixture fixture)
 
         Assert.False(await DocumentExistsAsync(documentId));
         Assert.False(await FileExistsAsync(fileId));
+    }
+
+    // One file, reachable two ways, which is what My Documents creates: it uploads with
+    // the employee's own id as the owner and then files it as a document. The version row
+    // going was not enough — the owner kept the file reachable, so it was spared for ever
+    // and stayed on the employee's Documents tab after the bin said it was permanently
+    // deleted. Both references have to be given up together.
+    [SkippableFact]
+    public async Task APurgedMyDocumentsFileGoesEvenThoughItHadAnOwner()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddYears(-1),
+            "mine/contract.pdf",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeDocument);
+
+        Guid documentId = await DocumentAsync(fileId, Pinned.AddDays(-31));
+
+        await RunAsync(provider);
+
+        Assert.False(await DocumentExistsAsync(documentId));
+        Assert.False(await FileExistsAsync(fileId));
+        Assert.DoesNotContain("mine/contract.pdf", _storage.Keys);
+    }
+
+    // The other half of the same rule: giving up the owner must not reach a file that is
+    // only on the Documents tab and was never filed as a document at all.
+    [SkippableFact]
+    public async Task PurgingOneDocumentLeavesAnotherEmployeesFilingAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid purged = await FileAsync(
+            Pinned.AddYears(-1),
+            "mine/old.pdf",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeDocument);
+
+        Guid documentId = await DocumentAsync(purged, Pinned.AddDays(-31));
+
+        Guid filedOnly = await FileAsync(
+            Pinned.AddYears(-1),
+            "profile/passport-2.pdf",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeDocument);
+
+        await RunAsync(provider);
+
+        Assert.False(await DocumentExistsAsync(documentId));
+        Assert.False(await FileExistsAsync(purged));
+        Assert.True(await FileExistsAsync(filedOnly));
     }
 
     private async Task<Guid> OnboardingAsync()
