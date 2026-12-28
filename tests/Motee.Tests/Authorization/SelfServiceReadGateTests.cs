@@ -88,6 +88,13 @@ public class SelfServiceReadGateTests
         ["EmployeesController.Documents"] =
             "Narrowed by Viewer in DocumentService.ForEmployeeAsync.",
         ["EmployeesController.Tasks"] = "Narrowed by Viewer in TaskService.ForEmployeeAsync.",
+
+        // Where somebody has been posted. Narrowed by Viewer in the service, and open at
+        // the floor on purpose: this is the posting history on an employee's own record,
+        // and it shows them approved moves only — a refused transfer is a decision taken
+        // about them without them. Requiring more than the floor would take their own
+        // history away to hide nothing.
+        ["BranchMovesController.List"] = "Narrowed by Viewer in BranchMoveService.ForAsync.",
         ["AssetsController.List"] = "AssetQuery.Scope narrows this.",
         ["AssetsController.Get"] = "AssetQuery.Scope narrows this.",
 

@@ -82,6 +82,14 @@ internal sealed class ErCaseConfiguration : IEntityTypeConfiguration<ErCase>
         builder
             .HasIndex(row => row.RaisedByEmployeeId)
             .HasDatabaseName("ix_er_cases_raised_by_employee_id");
+
+        // The archive, ordered by when each case left the register. Partial, because
+        // every other read on this table wants the live list and would gain nothing
+        // from carrying a row per archived case through the index.
+        builder
+            .HasIndex(row => new { row.TenantId, row.ArchivedAt })
+            .HasFilter("archived_at IS NOT NULL")
+            .HasDatabaseName("ix_er_cases_archived");
     }
 }
 

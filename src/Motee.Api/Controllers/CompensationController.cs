@@ -144,8 +144,8 @@ public class CompensationController(ICompensationService compensation) : ApiCont
         CompensationOutcome.CurrencyMissing => "A salary needs a currency.",
 
         CompensationOutcome.NotAStartingSalary =>
-            "A starting salary is recorded when somebody is hired, not approved here. "
-            + "Use an increment, a promotion or an adjustment.",
+            "This employee already has a salary history, so a starting salary cannot be "
+            + "added. Use an increment, a promotion or an adjustment.",
 
         CompensationOutcome.EffectiveBeforeCurrent =>
             "A change cannot start before the salary it replaces.",

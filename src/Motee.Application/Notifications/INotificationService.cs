@@ -38,6 +38,26 @@ public interface INotificationService
     Task<bool> RaiseAsync(
         RaiseNotificationRequest request,
         CancellationToken cancellationToken = default);
+
+    // Takes back a notification that has stopped being true.
+    //
+    // Everything above this was a standing condition: a contract still expires tomorrow,
+    // a timesheet is still not handed in, so the row stays until somebody dismisses it.
+    // An ask does not work that way. "This needs your approval" is false the moment the
+    // step is decided, and a queue that reports work already done is a queue people stop
+    // trusting — so the engine that raised it takes it back.
+    //
+    // Deleted rather than dismissed: dismissal is the person's own word for "stop
+    // showing me", and overwriting it with the system's would lose the distinction the
+    // two columns exist to keep.
+    //
+    // exceptUserIds are spared, which is how a chain moving to its next step clears the
+    // people no longer being waited on without disturbing anybody who still is.
+    Task<int> ClearAsync(
+        NotificationKind kind,
+        Guid subjectId,
+        IReadOnlyCollection<Guid>? exceptUserIds = null,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record NotificationDto

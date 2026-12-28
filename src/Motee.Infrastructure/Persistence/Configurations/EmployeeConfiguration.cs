@@ -15,6 +15,8 @@ internal sealed class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
 
         builder.HasKey(employee => employee.Id);
 
+        RowVersions.Track(builder);
+
         builder.Property(employee => employee.EmployeeNumber).HasMaxLength(50);
         builder.Property(employee => employee.FirstName).HasMaxLength(100).IsRequired();
         builder.Property(employee => employee.MiddleName).HasMaxLength(100);
@@ -46,6 +48,10 @@ internal sealed class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.CountryOfEmployment).HasMaxLength(100);
 
         builder.Property(employee => employee.Status).HasConversion<string>().HasMaxLength(30);
+
+        builder.Property(employee => employee.StatusBeforeDeletion)
+            .HasConversion<string>()
+            .HasMaxLength(30);
         builder.Property(employee => employee.OnboardingMethod).HasConversion<string>().HasMaxLength(20);
 
         // A fixed taxonomy, so it is a column on the employee rather than a foreign

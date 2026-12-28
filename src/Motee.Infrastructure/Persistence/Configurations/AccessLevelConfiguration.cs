@@ -25,6 +25,8 @@ internal sealed class AccessLevelConfiguration : IEntityTypeConfiguration<Access
 
         builder.HasKey(level => level.Id);
 
+        RowVersions.Track(builder);
+
         builder.Property(level => level.TemplateSlug).HasMaxLength(50);
         builder.Property(level => level.Name).HasMaxLength(100).IsRequired();
         builder.Property(level => level.Description).HasMaxLength(500);

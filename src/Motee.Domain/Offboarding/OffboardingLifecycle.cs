@@ -104,4 +104,21 @@ public static class OffboardingLifecycle
             .Where(key => key.From == from)
             .Select(key => key.Action)
             .Order()];
+
+    // The same question, asked of a record a chain is deciding.
+    //
+    // Approving and turning down are the chain's to do, and offering them here would be
+    // offering a button the service refuses — which is precisely what this method exists
+    // to prevent. Everything else stays: starting clearance, completing and withdrawing
+    // are the module's own work and have nothing to do with who decides.
+    //
+    // Taken as a flag rather than read here, because whether a chain is running is a
+    // question about the approval engine and the domain knows nothing of it.
+    public static IReadOnlyList<OffboardingAction> AvailableFrom(
+        OffboardingStatus from,
+        bool chainIsRunning) =>
+        chainIsRunning
+            ? [.. AvailableFrom(from).Where(action =>
+                action is not (OffboardingAction.Approve or OffboardingAction.Disapprove))]
+            : AvailableFrom(from);
 }

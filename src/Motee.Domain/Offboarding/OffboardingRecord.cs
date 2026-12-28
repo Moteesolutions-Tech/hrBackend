@@ -41,6 +41,16 @@ public class OffboardingRecord : ITenantScoped
     // can defend later.
     public string? DecisionReason { get; set; }
 
+    // The chain deciding this exit, where the company has one. Null means there is none
+    // configured, and the single approval on the record stands — a resignation has
+    // already happened, so refusing to record it because nobody built a chain helps
+    // nobody. That is the opposite of the salary rule, deliberately.
+    //
+    // No foreign key to approval_instances, matching sickness and salary: the engine owns
+    // that table's lifecycle and may prune settled instances, and a reference would
+    // either block the prune or cascade away the link on a record still perfectly valid.
+    public Guid? ApprovalInstanceId { get; set; }
+
     public DateTimeOffset? CompletedAt { get; set; }
 
     public DateTimeOffset? ReactivatedAt { get; set; }

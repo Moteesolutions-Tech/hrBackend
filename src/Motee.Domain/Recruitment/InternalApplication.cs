@@ -71,6 +71,17 @@ public enum InternalApplicationRefusal
 
     // Somebody else's application.
     NotYours,
+
+    // An answer the company's own form refuses — a required question left blank, a choice
+    // that is not one of the options, a number outside its limits.
+    AnswerRefused,
+
+    // A file id that is not theirs. Checked for the same reason the public link checks
+    // its own: a file reference is a read grant, and accepting an id because the caller
+    // named it would hand one out to anybody who could guess a guid. The public path
+    // checks the file came from that link; a colleague has a session, so the question
+    // here is whether they uploaded it themselves.
+    UnknownFile,
 }
 
 public static class InternalApplications
@@ -89,12 +100,16 @@ public static class InternalApplications
     // both read as shortlisted because the internal vocabulary has no offer state, and
     // inventing one would mean two funnels to keep in step.
     //
-    // Withdrawn is not produced here at all — see Mirrors below. It is the applicant's
-    // own act and no movement on the hiring side may overwrite it.
+    // Withdrawn is the applicant's own act and no movement on the hiring side may
+    // overwrite it — see Mirrors below. It is produced here only for the candidate status
+    // of the same name, which withdrawing the application is what sets: the two sides
+    // then agree instead of the shortlist keeping somebody who has already gone.
     public static InternalApplicationStatus StatusFor(
         CandidateStage stage,
         CandidateStatus status) =>
-        status == CandidateStatus.Rejected
+        status == CandidateStatus.Withdrawn
+            ? InternalApplicationStatus.Withdrawn
+            : status == CandidateStatus.Rejected
             ? InternalApplicationStatus.Rejected
             : stage switch
             {

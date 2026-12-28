@@ -8,6 +8,14 @@ public sealed record ChangeEmployeeStatusRequest
     public required EmployeeStatus Status { get; init; }
 }
 
+// Which stored file is this person's photo. The id POST /files gave back, not the bytes:
+// the upload route already applies the size and type rules and sniffs the content, and a
+// second route taking a file would need its own copy of them.
+public sealed record EmployeeAvatarRequest
+{
+    public required Guid FileId { get; init; }
+}
+
 // Bound from the query string by the list and the stats. One record rather than a
 // row of positional parameters: two adjacent enums and two adjacent dates would
 // transpose without the compiler noticing.

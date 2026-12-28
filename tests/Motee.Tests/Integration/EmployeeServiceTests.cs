@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
@@ -644,5 +645,477 @@ public class EmployeeServiceTests(PostgresFixture fixture)
             .GetAsync(departmentId))!;
 
         Assert.Equal(1, department.EmployeeCount);
+    }
+
+    // ── the door ─────────────────────────────────────────────────────────────
+
+    // Deleting an employee left their password working.
+    //
+    // Every authentication path reads the membership and never the employee row, so
+    // marking somebody Deleted was a change to HR's record of them and to nothing else.
+    // Offboarding has always closed the account properly; deleting is the other door
+    // into the same room and closed nothing.
+    [SkippableTheory]
+    [InlineData(EmployeeStatus.Deleted)]
+    [InlineData(EmployeeStatus.Inactive)]
+    public async Task EndingSomebodysEmploymentClosesTheirAccount(EmployeeStatus status)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        Assert.True((await Service(owned).ChangeStatusAsync(employeeId, status)).Succeeded);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Suspended, membership.Status);
+        Assert.False(TenantMemberships.CanSignIn(membership));
+        Assert.NotNull(membership.StatusReason);
+        Assert.NotNull(membership.StatusChangedAt);
+    }
+
+    // The Deleted tab is a recycle bin and restoring from it is expected, so the door
+    // that deleting shut has to open again. Otherwise restoring a record leaves somebody
+    // employed and locked out, with no screen that explains why.
+    [SkippableFact]
+    public async Task RestoringFromTheDeletedTabReopensTheirAccount()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+        Assert.True(
+            (await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Active)).Succeeded);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Active, membership.Status);
+        Assert.True(TenantMemberships.CanSignIn(membership));
+        Assert.Null(membership.StatusReason);
+    }
+
+    // A membership barred for a reason of its own is not employment's to lift. Somebody
+    // locked while an investigation runs, deleted and then restored, keeps the lock —
+    // which is only true because closing refuses to rewrite a door that is already shut.
+    // Without that guard, delete would turn the lock into a suspension and restore would
+    // then lift it.
+    [SkippableFact]
+    public async Task RestoringLeavesAnInvestigationLockAlone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await ShutAsync(tenantId, userId, MembershipStatus.Locked, "Under investigation");
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Active);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Locked, membership.Status);
+        Assert.Equal("Under investigation", membership.StatusReason);
+    }
+
+    // The same lock, the other way round: shutting a door that is already shut must not
+    // rewrite why. Without this, deleting and then taking somebody back on would lift an
+    // investigation lock by turning it into a suspension first.
+    [SkippableFact]
+    public async Task ClosingAnAlreadyBarredAccountKeepsTheOriginalReason()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await ShutAsync(tenantId, userId, MembershipStatus.Locked, "Under investigation");
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Locked, membership.Status);
+        Assert.Equal("Under investigation", membership.StatusReason);
+    }
+
+    // A leaver stays a leaver, deliberately: rehiring is a new record or an explicit
+    // reinstatement, not a status change. So the account stays shut too, and there is no
+    // path here that reopens it — which is the intended answer rather than a gap.
+    [SkippableFact]
+    public async Task ALeaverCannotBeMovedBackToActive()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Inactive);
+
+        Assert.Equal(
+            EmployeeOutcome.InvalidStatusChange,
+            (await Service(owned)
+                .ChangeStatusAsync(employeeId, EmployeeStatus.Active)).Outcome);
+    }
+
+    // The Restore button is one button for every row in the Deleted tab, so it cannot be
+    // the caller who decides what each row goes back to. It sent Active for everybody,
+    // and against a leaver that was a rehire the lifecycle refuses to do in one step —
+    // with their account reopened on the way through.
+    [SkippableFact]
+    public async Task RestoringALeaverBringsThemBackALeaverWithTheirAccountStillShut()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Inactive);
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+
+        EmployeeResult restored = await Service(owned).RestoreAsync(employeeId);
+
+        Assert.True(restored.Succeeded);
+        Assert.Equal(EmployeeStatus.Inactive, restored.Employee!.Status);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Suspended, membership.Status);
+        Assert.False(TenantMemberships.CanSignIn(membership));
+    }
+
+    // The same button on somebody who was simply deleted by mistake. They come back where
+    // they were and their password works again, which is the case Restore exists for.
+    //
+    // Probation rather than Active on purpose: reopening used to run only on Active, so a
+    // probationer restored to probation came back on the system locked out.
+    [SkippableFact]
+    public async Task RestoringAProbationerPutsThemBackOnProbationWithTheirAccountWorking()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Probation);
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+
+        EmployeeResult restored = await Service(owned).RestoreAsync(employeeId);
+
+        Assert.True(restored.Succeeded);
+        Assert.Equal(EmployeeStatus.Probation, restored.Employee!.Status);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Active, membership.Status);
+        Assert.True(TenantMemberships.CanSignIn(membership));
+    }
+
+    // The bin is the one place the lifecycle lets a record leave from freely, because a
+    // mistaken delete must not be permanent. That made it the way around every other
+    // rule, so moves out of it are measured from what the record was when it went in.
+    [SkippableFact]
+    public async Task TheDeletedTabIsNotAWayToRehireALeaver()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Inactive);
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+
+        Assert.Equal(
+            EmployeeOutcome.InvalidStatusChange,
+            (await Service(owned)
+                .ChangeStatusAsync(employeeId, EmployeeStatus.Active)).Outcome);
+    }
+
+    // An account an administrator revoked through User Management was never employment's
+    // to reopen. Saving the employee as Active ran the reopen, which found a suspended
+    // membership and let them straight back in — and this runs on any save that leaves
+    // the status on Active, not only on a deliberate change.
+    [SkippableFact]
+    public async Task AnAdministratorsRevocationIsNotLiftedByAnEmploymentChange()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await ShutAsync(tenantId, userId, MembershipStatus.Suspended, "Access revoked by IT");
+
+        Assert.True(
+            (await Service(owned)
+                .ChangeStatusAsync(employeeId, EmployeeStatus.Active)).Succeeded);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Suspended, membership.Status);
+        Assert.Equal("Access revoked by IT", membership.StatusReason);
+    }
+
+    // Restricted is the one barred state that can still sign in, so closing an account
+    // has to treat it as a door to shut — and reopening has to put the restriction back
+    // rather than the restriction's absence. It came back Active with its reason
+    // overwritten, which is an investigation quietly called off.
+    [SkippableFact]
+    public async Task ARestrictedAccountComesBackRestricted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+        Guid userId = await AccountAsync(tenantId, employeeId);
+
+        await ShutAsync(tenantId, userId, MembershipStatus.Restricted, "Under investigation");
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+
+        Assert.Equal(
+            MembershipStatus.Suspended, (await MembershipAsync(tenantId, userId)).Status);
+
+        Assert.True((await Service(owned).RestoreAsync(employeeId)).Succeeded);
+
+        TenantMembership membership = await MembershipAsync(tenantId, userId);
+
+        Assert.Equal(MembershipStatus.Restricted, membership.Status);
+        Assert.Equal("Under investigation", membership.StatusReason);
+    }
+
+    // Refused rather than answered with a cheerful 200. Restore against a record that is
+    // not in the bin means the screen and the database disagree about which tab the row
+    // is on, and hiding that leaves somebody clicking a button that does nothing.
+    [SkippableFact]
+    public async Task RestoringAnEmployeeWhoIsNotDeletedIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        Assert.Equal(
+            EmployeeOutcome.NotDeleted,
+            (await Service(owned).RestoreAsync(employeeId)).Outcome);
+    }
+
+    // Records already in the bin when this shipped have nothing recorded to restore to.
+    // Nothing can recover it, so they come back Pending: harmless, visibly unfinished,
+    // and a status somebody can move on from — unlike Inactive, which reaches nothing.
+    [SkippableFact]
+    public async Task ARecordDeletedBeforeThisWasRecordedComesBackPending()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Active);
+        await Service(owned).ChangeStatusAsync(employeeId, EmployeeStatus.Deleted);
+        await ForgetPriorStatusAsync(tenantId, employeeId);
+
+        EmployeeResult restored = await Service(owned).RestoreAsync(employeeId);
+
+        Assert.True(restored.Succeeded);
+        Assert.Equal(EmployeeStatus.Pending, restored.Employee!.Status);
+    }
+
+    // Plenty of employee records belong to nobody who signs in, and ending one of those
+    // must not fall over looking for an account that was never there.
+    [SkippableFact]
+    public async Task AnEmployeeWithNoAccountIsDeletedWithoutComplaint()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid employeeId = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        Assert.True(
+            (await Service(owned)
+                .ChangeStatusAsync(employeeId, EmployeeStatus.Deleted)).Succeeded);
+    }
+
+    // ── which version you are looking at ──
+
+    [SkippableFact]
+    public async Task AnEmployeeSaysWhichVersionYouAreLookingAt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(Request(departmentId))).Employee!;
+
+        Assert.False(string.IsNullOrWhiteSpace(created.RowVersion));
+
+        // On the list as well as the single read, because a form opened from a list row
+        // has the version it was opened at and nothing else.
+        EmployeeListItemDto listed = Assert.Single(
+            (await Service(owned).ListAsync(AllScope())).Items);
+
+        Assert.Equal(created.RowVersion, listed.RowVersion);
+        Assert.Equal(
+            created.RowVersion,
+            (await Service(owned).GetAsync(created.Id))!.RowVersion);
+    }
+
+    // The medical tab saves through the employee form, so the version it has to send
+    // back is the employee's. Its own record has no version of its own to send.
+    [SkippableFact]
+    public async Task TheMedicalTabCarriesTheEmployeesVersion()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(
+            Request(departmentId) with
+            {
+                Medical = new MedicalRequest { Allergies = "Peanuts" },
+            })).Employee!;
+
+        MedicalDto? medical = await Service(owned).GetMedicalAsync(created.Id);
+
+        Assert.Equal("Peanuts", medical!.Allergies);
+        Assert.Equal(created.RowVersion, medical.RowVersion);
+    }
+
+    [SkippableFact]
+    public async Task SavingAnEmployeeAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(Request(departmentId))).Employee!;
+
+        // Somebody else gets there first.
+        EmployeeResult theirs = await Service(owned).UpdateAsync(
+            created.Id,
+            Request(departmentId, firstName: "Adaeze") with { RowVersion = created.RowVersion });
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(created.RowVersion, theirs.Employee!.RowVersion);
+
+        // And the form that was open before they did.
+        Assert.Equal(
+            EmployeeOutcome.StaleVersion,
+            (await Service(owned).UpdateAsync(
+                created.Id,
+                Request(departmentId, firstName: "Adanna") with
+                {
+                    RowVersion = created.RowVersion,
+                })).Outcome);
+
+        // Their change stands.
+        Assert.Equal("Adaeze Okafor", (await Service(owned).GetAsync(created.Id))!.FullName);
+    }
+
+    [SkippableFact]
+    public async Task AnEmployeeSaveWithNoVersionIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeDto created = (await Service(owned).CreateAsync(Request(departmentId))).Employee!;
+
+        Assert.True(
+            (await Service(owned)
+                .UpdateAsync(created.Id, Request(departmentId, firstName: "Adaeze")))
+                .Succeeded);
+    }
+
+    private async Task<Guid> AccountAsync(Guid tenantId, Guid employeeId)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(tenantId);
+
+        seed.Users.Add(new Infrastructure.Identity.ApplicationUser
+        {
+            Id = userId,
+            FirstName = "Ada",
+            LastName = "Okafor",
+            Email = $"ada-{userId:N}@acme.com",
+            NormalizedEmail = $"ADA-{userId:N}@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.TenantMemberships.Add(new TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = tenantId,
+            EmployeeId = employeeId,
+            Status = MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return userId;
+    }
+
+    private async Task ShutAsync(
+        Guid tenantId, Guid userId, MembershipStatus status, string reason)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(tenantId);
+
+        TenantMembership membership = await seed.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstAsync(row => row.UserId == userId);
+
+        membership.Status = status;
+        membership.StatusReason = reason;
+
+        await seed.SaveChangesAsync();
+    }
+
+    // Stands in for a record that was already deleted before the column existed. There is
+    // no other way to produce one, and it is the state every company's bin is in on the
+    // day this ships.
+    private async Task ForgetPriorStatusAsync(Guid tenantId, Guid employeeId)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(tenantId);
+
+        Employee employee = await seed.Employees.FirstAsync(row => row.Id == employeeId);
+
+        employee.StatusBeforeDeletion = null;
+
+        await seed.SaveChangesAsync();
+    }
+
+    private async Task<TenantMembership> MembershipAsync(Guid tenantId, Guid userId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(tenantId);
+
+        return await read.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstAsync(membership => membership.UserId == userId);
     }
 }

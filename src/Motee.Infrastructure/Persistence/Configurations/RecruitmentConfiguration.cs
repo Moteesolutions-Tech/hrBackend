@@ -29,6 +29,27 @@ internal static class RecruitmentJson
                     value => JsonSerializer.Deserialize<List<TItem>>(
                         JsonSerializer.Serialize(value, Options), Options)!))
             .IsRequired();
+
+    // The same, for one nullable object rather than a list. Null round-trips as SQL NULL
+    // rather than the string "null", so "no advert written yet" reads as absent in the
+    // database as well as in the model.
+    public static void AsNullableJsonb<TItem>(PropertyBuilder<TItem?> property)
+        where TItem : class =>
+        property
+            .HasColumnType("jsonb")
+            .HasConversion(
+                value => value == null ? null : JsonSerializer.Serialize(value, Options),
+                json => json == null ? null : JsonSerializer.Deserialize<TItem>(json, Options),
+                new ValueComparer<TItem?>(
+                    (left, right) => JsonSerializer.Serialize(left, Options)
+                        == JsonSerializer.Serialize(right, Options),
+                    value => value == null
+                        ? 0
+                        : JsonSerializer.Serialize(value, Options).GetHashCode(),
+                    value => value == null
+                        ? null
+                        : JsonSerializer.Deserialize<TItem>(
+                            JsonSerializer.Serialize(value, Options), Options)));
 }
 
 internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
@@ -115,6 +136,22 @@ internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
                     value => value.ToList()))
             .IsRequired();
 
+        RecruitmentJson.AsNullableJsonb(builder.Property(vacancy => vacancy.Advert));
+
+        RecruitmentJson.AsJsonb<Vacancy, ApplicationFormField>(
+            builder.Property(vacancy => vacancy.ApplicationForm));
+
+        builder.Property(vacancy => vacancy.PublicToken).HasMaxLength(64);
+
+        // The careers link is looked up by token on an anonymous request, so this is the
+        // index that read uses. Unique across the whole table rather than per tenant:
+        // the caller has no tenant until the token resolves one, so a token shared by two
+        // companies would be a lookup with two answers.
+        builder.HasIndex(vacancy => vacancy.PublicToken)
+            .IsUnique()
+            .HasFilter("public_token IS NOT NULL")
+            .HasDatabaseName("ux_vacancies_public_token");
+
         // A reference is quoted externally, so two vacancies sharing one is
         // worse than none. Partial, because drafts have none.
         builder.HasIndex(vacancy => new { vacancy.TenantId, vacancy.Reference })
@@ -153,6 +190,9 @@ internal sealed class CandidateConfiguration : IEntityTypeConfiguration<Candidat
 
         RecruitmentJson.AsJsonb<Candidate, string>(
             builder.Property(candidate => candidate.Skills));
+
+        RecruitmentJson.AsJsonb<Candidate, ApplicationAnswer>(
+            builder.Property(candidate => candidate.Answers));
 
         builder.Ignore(candidate => candidate.FullName);
 

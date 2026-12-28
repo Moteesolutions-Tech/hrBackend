@@ -7,6 +7,13 @@ namespace Motee.Api.Contracts;
 
 public abstract class ApiControllerBase : ControllerBase
 {
+    // Said the same way everywhere a stale save is refused, because the instruction is
+    // the same everywhere: the record moved under you, so look at it again. Seven
+    // modules wording this seven ways would make one problem read as seven.
+    protected const string StaleRecord =
+        "Somebody else saved this record while your form was open. Reload it and try "
+        + "again, so their change is not lost.";
+
     // Who is asking and how much of a register they may read, taken from what the
     // permission handler resolved for the module on this endpoint.
     //

@@ -15,6 +15,8 @@ internal sealed class DepartmentConfiguration : IEntityTypeConfiguration<Departm
         builder.ToTable("departments");
         builder.HasKey(department => department.Id);
 
+        RowVersions.Track(builder);
+
         builder.Property(department => department.Name).HasMaxLength(150).IsRequired();
 
         // The create modal caps input at 6 and uppercases it; the column leaves room

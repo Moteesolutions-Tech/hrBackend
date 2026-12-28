@@ -23,15 +23,20 @@ public class ApprovalIntakeTests
     [InlineData("workforce_request")]
     [InlineData("sickness_absence")]
     [InlineData("salary_change")]
+
+    // Joined the list when offboarding started its own chain. Before that the exit
+    // record existed and nothing raised an approval against it, so the only way to have
+    // one was to type the last day and the reason into the intake form by hand — beside
+    // a record that already held both.
+    [InlineData("offboarding_clearance")]
     public void AModuleDrivenTypeCannotBeRaisedFromIntake(string documentType) =>
         Assert.True(ApprovalIntake.IsModuleDriven(documentType));
 
-    // The six that were decorative. Intake is what makes them work, because for these
-    // the approval is the record.
+    // The ones that are still decorative. Intake is what makes them work, because for
+    // these the approval is the record.
     [Theory]
     [InlineData("job_requisition")]
     [InlineData("contract")]
-    [InlineData("offboarding_clearance")]
     [InlineData("promotion_request")]
     [InlineData("training_request")]
     [InlineData("asset_request")]
@@ -188,18 +193,19 @@ public class ApprovalIntakeTests
     {
         Dictionary<string, string?> values = new()
         {
-            ["lastDay"] = "31/12/2026",
+            ["counterparty"] = "Dangote Cement",
+            ["startDate"] = "31/12/2026",
         };
 
         Assert.Equal(
             ApprovalIntake.FieldRefusal.NotADate,
-            ApprovalIntake.Check("offboarding_clearance", values).Refusal);
+            ApprovalIntake.Check("contract", values).Refusal);
 
-        values["lastDay"] = "2026-12-31";
+        values["startDate"] = "2026-12-31";
 
         Assert.Equal(
             ApprovalIntake.FieldRefusal.None,
-            ApprovalIntake.Check("offboarding_clearance", values).Refusal);
+            ApprovalIntake.Check("contract", values).Refusal);
     }
 
     // Refused rather than stored. The field map is rendered back to the approver, so

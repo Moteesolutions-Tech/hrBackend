@@ -1,8 +1,10 @@
 using Microsoft.EntityFrameworkCore;
+using Motee.Application.Approvals;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Offboarding;
 using Motee.Application.Workflows;
+using Motee.Domain.Approvals;
 using Motee.Domain.Employees;
 using Motee.Domain.Offboarding;
 using Motee.Domain.Tenants;
@@ -15,8 +17,9 @@ internal sealed class OffboardingService(
     MoteeDbContext dbContext,
     IRequestContext requestContext,
     ICurrentEmployee currentEmployee,
-    IRefreshTokenService refreshTokens,
-    IWorkflowTrigger workflows,
+    Common.AccountDoor accounts,
+    IApprovalService approvals,
+    ExitWorkflow exitWorkflow,
     TimeProvider timeProvider) : IOffboardingService
 {
     public async Task<PagedResult<OffboardingListItemDto>> ListAsync(
@@ -69,8 +72,14 @@ internal sealed class OffboardingService(
                 // has no SQL translation. Array.Empty rather than a collection
                 // expression, which an expression tree cannot contain.
                 AvailableActions = Array.Empty<OffboardingAction>(),
+                ApprovalInstanceId = record.ApprovalInstanceId,
+                ApprovalStatus = dbContext.ApprovalInstances
+                    .Where(instance => instance.Id == record.ApprovalInstanceId)
+                    .Select(instance => (ApprovalStatus?)instance.Status)
+                    .FirstOrDefault(),
                 ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
                 InitiatedAt = record.InitiatedAt,
+                RowVersion = EF.Property<uint>(record, "xmin").ToString(),
             })
             .ToListAsync(cancellationToken);
 
@@ -78,7 +87,8 @@ internal sealed class OffboardingService(
         {
             Items = [.. items.Select(item => item with
             {
-                AvailableActions = OffboardingLifecycle.AvailableFrom(item.Status),
+                AvailableActions = OffboardingLifecycle.AvailableFrom(
+                    item.Status, Running(item.ApprovalStatus)),
             })],
             Page = query.Page,
             PageSize = query.PageSize,
@@ -88,11 +98,20 @@ internal sealed class OffboardingService(
 
     public async Task<OffboardingDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        OffboardingRecord? record = await dbContext.OffboardingRecords
+        // The version comes back with the record rather than off the entity: this read
+        // is untracked, and a shadow property has nowhere to live on an untracked
+        // instance.
+        var row = await dbContext.OffboardingRecords
             .AsNoTracking()
-            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+            .Where(candidate => candidate.Id == id)
+            .Select(candidate => new
+            {
+                Record = candidate,
+                RowVersion = EF.Property<uint>(candidate, "xmin"),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        return record is null ? null : await ProjectAsync(record, cancellationToken);
+        return row is null ? null : await ProjectAsync(row.Record, row.RowVersion, cancellationToken);
     }
 
     public async Task<MyOffboardingDto?> MineAsync(CancellationToken cancellationToken = default)
@@ -251,31 +270,65 @@ internal sealed class OffboardingService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        // The exit work: clearance, final pay, access revoked, the handover written
-        // down. The clearance checklist above is a fixed list the module owns; this is
-        // the company's own offboarding workflow, which until now nothing started.
-        //
-        // The record is the subject rather than the person, so somebody rehired and
-        // later leaving again gets their own run instead of the first exit's.
-        await workflows.FireAsync(
-            new FireWorkflowRequest
-            {
-                On = WorkflowTriggerEvent.OffboardingInitiated,
-                SubjectKind = RunSubjectKind.OffboardingRecord,
-                SubjectId = created.Id,
-                SubjectName = $"{employee.FirstName} {employee.LastName}".Trim(),
-
-                // Counted from their last day, which is what every offboarding offset is
-                // written against — "revoke access on the day", "final pay within five".
-                AnchorOn = created.LastWorkingDate,
-                DepartmentId = employee.DepartmentId,
-                EmploymentType = employee.EmploymentType,
-                Context = WorkflowFacts.For(employee.EmploymentType),
-            },
-            cancellationToken);
+        // The company's own exit chain, where it has one. The workflow that used to fire
+        // here now waits for the exit to be approved — see ExitWorkflow — so a resignation
+        // that is refused or withdrawn leaves no tasks behind for a person who is staying.
+        await StartChainAsync(created, cancellationToken);
 
         return OffboardingResult.Ok((await GetAsync(created.Id, cancellationToken))!);
     }
+
+    // Where no chain exists the record is left exactly as before: Pending, for HR to
+    // accept through the module's own approve and disapprove endpoints. That is what the
+    // offboarding screens already do, and a company that has not configured a chain must
+    // not be stopped from recording a resignation — it is a fact that has already
+    // happened, and the opposite of the salary rule on purpose.
+    //
+    // A chain that exists but cannot run is treated the same way, rather than unwinding
+    // the record. Somebody has resigned whatever the workflow screen says.
+    private async Task StartChainAsync(
+        OffboardingRecord record,
+        CancellationToken cancellationToken)
+    {
+        ApprovalResult chain = await approvals.StartAsync(
+            new StartApprovalRequest
+            {
+                DocumentType = ApprovalDocumentTypes.OffboardingClearance,
+                SubjectType = OffboardingSubject.Type,
+                SubjectId = record.Id,
+                SubjectEmployeeId = record.EmployeeId,
+                Title = "Exit approval",
+                Summary = Describe(record),
+            },
+            cancellationToken);
+
+        if (!chain.Succeeded)
+        {
+            return;
+        }
+
+        record.ApprovalInstanceId = chain.Approval!.Id;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    // The reason and the last day, which is what an approver is actually being asked
+    // about. Notes are left out: they are HR's working detail and an approval register is
+    // read by people outside the conversation.
+    private static string Describe(OffboardingRecord record) =>
+        record.LastWorkingDate is DateOnly last
+            ? $"{Humanise(record.ExitReason)} · last day {last:dd MMM yyyy}"
+            : Humanise(record.ExitReason);
+
+    private static string Humanise(ExitReason reason) => reason switch
+    {
+        ExitReason.Resignation => "Resignation",
+        ExitReason.Termination => "Termination",
+        ExitReason.Redundancy => "Redundancy",
+        ExitReason.Retirement => "Retirement",
+        ExitReason.ContractEnd => "End of contract",
+        _ => "Exit",
+    };
 
     public async Task<OffboardingResult> UpdateAsync(
         Guid id,
@@ -287,6 +340,11 @@ internal sealed class OffboardingService(
         if (record is null)
         {
             return OffboardingResult.Failed(OffboardingOutcome.NotFound);
+        }
+
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, record)))
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.StaleVersion);
         }
 
         // A finished record is history. Editing the exit date of a departure that has
@@ -333,6 +391,16 @@ internal sealed class OffboardingService(
             return OffboardingResult.Failed(OffboardingOutcome.ReasonRequired);
         }
 
+        // One click past a chain the company deliberately built is the same as not having
+        // built it, and it was how somebody approved an exit they had raised themselves.
+        // Only the two decision actions: starting clearance, completing and reactivating
+        // are the module's own work and have nothing to do with who decides.
+        if (action is OffboardingAction.Approve or OffboardingAction.Disapprove
+            && await ChainIsRunningAsync(record, cancellationToken))
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.AwaitingApproval);
+        }
+
         Employee? employee = await dbContext.Employees
             .FirstOrDefaultAsync(candidate => candidate.Id == record.EmployeeId, cancellationToken);
 
@@ -367,8 +435,8 @@ internal sealed class OffboardingService(
                 // And the door closes. Outside the lifecycle guard above on purpose: an
                 // employee row that cannot move to Inactive is a reason to look at the
                 // record, never a reason to leave a leaver able to sign in.
-                await CloseAccountAsync(
-                    record.EmployeeId, "Left the company.", now, cancellationToken);
+                await accounts.CloseAsync(
+                    record.EmployeeId, "Left the company.", cancellationToken);
 
                 break;
 
@@ -387,7 +455,13 @@ internal sealed class OffboardingService(
 
                 // If access was already cut, it comes back — otherwise withdrawing a
                 // resignation leaves somebody employed and locked out.
-                await ReopenAccountAsync(record.EmployeeId, now, cancellationToken);
+                await accounts.ReopenAsync(record.EmployeeId, cancellationToken);
+
+                // And the chain goes with them. Leaving it running would keep an exit in
+                // the line manager's queue for somebody who has withdrawn their notice,
+                // and a decision arriving afterwards would reopen a closed matter.
+                await CancelChainAsync(
+                    record, "The exit was withdrawn.", cancellationToken);
 
                 break;
 
@@ -398,7 +472,79 @@ internal sealed class OffboardingService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // The exit work starts when the exit is agreed, not when it is recorded. After
+        // the save, so a run cannot exist against a decision that failed to land, and
+        // only on Approve: a refused or withdrawn exit leaves no tasks behind.
+        //
+        // This is the single-approval half. The chain's half is in
+        // OffboardingApprovalObserver, which fires the same workflow when the last step
+        // approves — the two routes to the same decision have to leave the same state.
+        if (action == OffboardingAction.Approve)
+        {
+            await exitWorkflow.FireAsync(record, cancellationToken);
+        }
+
+        // They have gone, so anything waiting on them is waiting on nobody.
+        //
+        // After the save for a reason: whether somebody can still act is read from the
+        // membership in the database, and the close above is not there until it is
+        // committed. Asked before, every chain would decide the leaver was still fine.
+        if (action == OffboardingAction.Complete)
+        {
+            await approvals.ReresolveAroundAsync(record.EmployeeId, cancellationToken);
+        }
+
         return OffboardingResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
+    // Whether a chain is still deciding this exit. Read from the instance rather than
+    // inferred from the record's own status, because a cancelled chain leaves the record
+    // Pending and the module's own buttons have to work again from there.
+    private async Task<bool> ChainIsRunningAsync(
+        OffboardingRecord record,
+        CancellationToken cancellationToken)
+    {
+        if (record.ApprovalInstanceId is not Guid instanceId)
+        {
+            return false;
+        }
+
+        return Running(await dbContext.ApprovalInstances
+            .AsNoTracking()
+            .Where(instance => instance.Id == instanceId)
+            .Select(instance => (ApprovalStatus?)instance.Status)
+            .FirstOrDefaultAsync(cancellationToken));
+    }
+
+    // Draft, InProgress and Returned all mean nobody has finished deciding. Null is a
+    // record with no chain, or one whose instance the engine has since pruned — neither
+    // is anybody waiting, so the module's own buttons answer for it.
+    private static bool Running(ApprovalStatus? status) =>
+        status is ApprovalStatus.Draft
+            or ApprovalStatus.InProgress
+            or ApprovalStatus.Returned;
+
+    // Only a chain that is still running, so a settled one keeps its decision: cancelling
+    // an approval that has already been answered would erase who answered it.
+    //
+    // The link is cleared either way. The record is no longer waiting on that chain, and
+    // a stale id would keep the direct buttons refused for ever.
+    private async Task CancelChainAsync(
+        OffboardingRecord record,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        if (record.ApprovalInstanceId is not Guid instanceId)
+        {
+            return;
+        }
+
+        if (await ChainIsRunningAsync(record, cancellationToken))
+        {
+            await approvals.CancelAsync(instanceId, reason, cancellationToken);
+        }
+
+        record.ApprovalInstanceId = null;
     }
 
     public async Task<OffboardingResult> CompleteClearanceAsync(
@@ -474,10 +620,9 @@ internal sealed class OffboardingService(
 
         DateTimeOffset revokedAt = timeProvider.GetUtcNow();
 
-        await CloseAccountAsync(
+        await accounts.CloseAsync(
             record.EmployeeId,
             "System access revoked during exit.",
-            revokedAt,
             cancellationToken);
 
         record.SystemAccessRevokedAt = revokedAt;
@@ -556,6 +701,10 @@ internal sealed class OffboardingService(
         {
             return OffboardingOutcome.NotAllowed;
         }
+
+        // Before the row goes, or the chain is left pointing at a record that no longer
+        // exists and its approvers keep an exit in their queue that nobody can open.
+        await CancelChainAsync(record, "The exit record was deleted.", cancellationToken);
 
         dbContext.OffboardingClearance.RemoveRange(
             dbContext.OffboardingClearance.Where(item => item.OffboardingRecordId == id));
@@ -659,6 +808,7 @@ internal sealed class OffboardingService(
 
     private async Task<OffboardingDto> ProjectAsync(
         OffboardingRecord record,
+        uint rowVersion,
         CancellationToken cancellationToken)
     {
         List<ClearanceItemDto> clearance = await dbContext.OffboardingClearance
@@ -690,6 +840,14 @@ internal sealed class OffboardingService(
                 .FirstOrDefaultAsync(cancellationToken)
             : null;
 
+        ApprovalStatus? approval = record.ApprovalInstanceId is Guid approvalId
+            ? await dbContext.ApprovalInstances
+                .AsNoTracking()
+                .Where(instance => instance.Id == approvalId)
+                .Select(instance => (ApprovalStatus?)instance.Status)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
         return new OffboardingDto
         {
             Id = record.Id,
@@ -705,12 +863,19 @@ internal sealed class OffboardingService(
             LastWorkingDate = record.LastWorkingDate,
             Notes = record.Notes,
             Clearance = clearance,
-            AvailableActions = OffboardingLifecycle.AvailableFrom(record.Status),
+            AvailableActions = OffboardingLifecycle.AvailableFrom(
+                record.Status, Running(approval)),
             InitiatedByUserId = record.InitiatedByUserId,
             InitiatedAt = record.InitiatedAt,
             DecidedByUserId = record.DecidedByUserId,
             DecidedAt = record.DecidedAt,
             DecisionReason = record.DecisionReason,
+            ApprovalInstanceId = record.ApprovalInstanceId,
+
+            // Read live rather than mirrored onto the record. A screen asking "is this
+            // still being decided" is asking about the chain, and a copy here would be
+            // one more thing that can disagree with the engine.
+            ApprovalStatus = approval,
             CompletedAt = record.CompletedAt,
             ReactivatedAt = record.ReactivatedAt,
             SystemAccessRevokedAt = record.SystemAccessRevokedAt,
@@ -723,70 +888,12 @@ internal sealed class OffboardingService(
             ExitInterviewNotes = record.ExitInterviewNotes,
             ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
             ExitDocumentsGeneratedAt = record.ExitDocumentsGeneratedAt,
+            RowVersion = RowVersions.Format(rowVersion),
         };
     }
 
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
-
-    // The membership is the door. Suspending it is what actually stops a leaver getting
-    // back in: the login path reads membership status and never looks at the employee
-    // row, so marking somebody Inactive on its own leaves their password working.
-    //
-    // Found through employee_id, whose unique index makes it a single answer, and the
-    // row carries its own tenant — so the sessions that go are this company's, while the
-    // same address keeps working at its other employer.
-    private async Task CloseAccountAsync(
-        Guid employeeId,
-        string reason,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        if (await MembershipAsync(employeeId, cancellationToken) is not TenantMembership membership)
-        {
-            return;
-        }
-
-        membership.Status = MembershipStatus.Suspended;
-        membership.StatusReason = reason;
-        membership.StatusChangedByUserId = CurrentUser();
-        membership.StatusChangedAt = now;
-
-        // Their refresh tokens go with it. The access token they are holding still works
-        // until it expires — fifteen minutes — because the alternative is checking a
-        // revocation list on every request for the sake of one rare event.
-        await refreshTokens.RevokeForTenantAsync(
-            membership.UserId, membership.TenantId, cancellationToken);
-    }
-
-    // Only from Suspended, which is the state this module sets. A membership Locked for
-    // a reason of its own — an investigation — is not offboarding's to lift, so somebody
-    // who withdraws their notice mid-investigation stays locked until an administrator
-    // says otherwise.
-    private async Task ReopenAccountAsync(
-        Guid employeeId,
-        DateTimeOffset now,
-        CancellationToken cancellationToken)
-    {
-        if (await MembershipAsync(employeeId, cancellationToken)
-            is not { Status: MembershipStatus.Suspended } membership)
-        {
-            return;
-        }
-
-        membership.Status = MembershipStatus.Active;
-        membership.StatusReason = null;
-        membership.StatusChangedByUserId = CurrentUser();
-        membership.StatusChangedAt = now;
-    }
-
-    private Task<TenantMembership?> MembershipAsync(
-        Guid employeeId,
-        CancellationToken cancellationToken) =>
-        dbContext.TenantMemberships
-            .IgnoreQueryFilters()
-            .FirstOrDefaultAsync(
-                membership => membership.EmployeeId == employeeId, cancellationToken);
 
     private static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

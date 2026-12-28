@@ -83,6 +83,14 @@ internal sealed class AccessLevelService(
             return AccessLevelResult.Failed(AccessLevelOutcome.NotFound);
         }
 
+        // On a permission matrix this is the one that matters most: two administrators
+        // with the same level open, and the second save silently re-grants everything
+        // the first had just withdrawn.
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, level)))
+        {
+            return AccessLevelResult.Failed(AccessLevelOutcome.StaleVersion);
+        }
+
         AccessLevelOutcome? problem = await ValidateAsync(request, id, cancellationToken);
 
         if (problem is not null)
@@ -384,6 +392,7 @@ internal sealed class AccessLevelService(
             LastUsedAt = level.LastUsedAt,
             CreatedAt = level.CreatedAt,
             UpdatedAt = level.UpdatedAt,
+            RowVersion = EF.Property<uint>(level, "xmin").ToString(),
         });
 
     private Guid? CurrentUser() =>

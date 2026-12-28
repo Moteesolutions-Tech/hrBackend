@@ -85,6 +85,12 @@ public enum VerificationRefusal
     StageNotReachable,
     ReasonRequired,
     NotReviewable,
+
+    // Not verification's. CompanyResult carries this enum as its refusal reason for every
+    // company write, and the logo has two ways of its own to be refused: an id that is not
+    // a file of this company's, and a file that is not a logo.
+    LogoFileNotFound,
+    NotALogo,
 }
 
 public static class VerificationFlow

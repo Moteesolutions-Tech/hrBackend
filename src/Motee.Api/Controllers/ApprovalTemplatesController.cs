@@ -104,8 +104,8 @@ public class ApprovalTemplatesController(IApprovalTemplateService templates) : A
     private static string StatusFor(ApprovalTemplateOutcome outcome) => outcome switch
     {
         ApprovalTemplateOutcome.NotFound => MoteeStatusCodes.NotFound,
-        ApprovalTemplateOutcome.DuplicateName or ApprovalTemplateOutcome.InUse =>
-            MoteeStatusCodes.Conflict,
+        ApprovalTemplateOutcome.DuplicateName or ApprovalTemplateOutcome.InUse
+            or ApprovalTemplateOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         ApprovalTemplateOutcome.SystemTemplate => MoteeStatusCodes.Forbidden,
         ApprovalTemplateOutcome.NoSteps or ApprovalTemplateOutcome.RoleMissing =>
             MoteeStatusCodes.InvalidRequest,
@@ -127,6 +127,7 @@ public class ApprovalTemplatesController(IApprovalTemplateService templates) : A
         ApprovalTemplateOutcome.NoSteps => "An approval chain needs at least one step.",
         ApprovalTemplateOutcome.RoleMissing =>
             "A step set to Role must name an access level that exists.",
+        ApprovalTemplateOutcome.StaleVersion => StaleRecord,
         _ => "Could not save the approval template.",
     };
 }

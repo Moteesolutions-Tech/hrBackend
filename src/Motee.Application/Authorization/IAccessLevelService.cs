@@ -61,6 +61,11 @@ public enum AccessLevelOutcome
     UserNotFound,
     AlreadyHeld,
     NotHeld,
+
+    // Somebody else saved this level after the form was opened. Applying it would
+    // silently throw their change away — and on a permission matrix that means somebody
+    // re-granting access another administrator had just withdrawn.
+    StaleVersion,
 }
 
 public sealed record AccessLevelRequest
@@ -77,6 +82,10 @@ public sealed record AccessLevelRequest
     // and safety officer, a facilities manager — into a two-minute edit of the
     // closest match, which is why seven shipped levels are enough.
     public Guid? CopyFromId { get; init; }
+
+    // The version the form was opened at, from the DTO. Optional: a form that does not
+    // send one is still saved, which is what lets the screens adopt this one at a time.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record AccessLevelResult
@@ -129,4 +138,12 @@ public sealed record AccessLevelDto
     public required DateTimeOffset CreatedAt { get; init; }
 
     public required DateTimeOffset UpdatedAt { get; init; }
+
+    // Which version of this level you are looking at. Send it back on a save and a save
+    // against a version that has moved on is refused rather than silently overwriting
+    // whoever got there first. Opaque: compare it, do not read it.
+    //
+    // On the list as well as the single read, because the permission matrix opens from
+    // a list row.
+    public string? RowVersion { get; init; }
 }

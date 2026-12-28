@@ -78,6 +78,8 @@ internal sealed class EmployeeMedicalConfiguration : IEntityTypeConfiguration<Em
 
         builder.HasKey(medical => medical.Id);
 
+        RowVersions.Track(builder);
+
         builder.Property(medical => medical.Allergies).HasMaxLength(1000);
         builder.Property(medical => medical.DoctorName).HasMaxLength(200);
         builder.Property(medical => medical.DoctorPhone).HasMaxLength(40);

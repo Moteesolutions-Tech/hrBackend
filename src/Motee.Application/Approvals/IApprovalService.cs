@@ -201,6 +201,22 @@ public interface IApprovalService
         Guid id,
         string? reason = null,
         CancellationToken cancellationToken = default);
+
+    // Asks every live chain that is waiting on this person to look again, and returns how
+    // many it moved.
+    //
+    // Called when somebody stops being able to act here — their exit completes, their
+    // record is deleted, their access is withdrawn. Re-resolving already knew how to spot
+    // a step named on somebody who can no longer act; nothing ever told it to look. So a
+    // chain waiting on a leaver sat in nobody's queue until somebody noticed and pressed
+    // the button by hand, and the only sign was a request ageing quietly.
+    //
+    // Keyed on the employee rather than the account, because that is what the step holds
+    // for a positional approver and what the caller has. A role step is untouched: a queue
+    // does not leave.
+    Task<int> ReresolveAroundAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken = default);
 }
 
 public enum ApprovalTemplateOutcome
@@ -222,6 +238,10 @@ public enum ApprovalTemplateOutcome
     // at save rather than left to fail at resolution, where it would present as an
     // approval mysteriously skipping a step somebody configured on purpose.
     RoleMissing,
+
+    // Somebody else saved this template after the chain builder was opened. Applying it
+    // would silently throw their change away.
+    StaleVersion,
 }
 
 public enum ApprovalOutcome
@@ -277,6 +297,11 @@ public sealed record ApprovalTemplateRequest
     public AttachmentRules Attachments { get; init; } = AttachmentRules.None;
 
     public required IReadOnlyList<ApprovalTemplateStepRequest> Steps { get; init; }
+
+    // The version the chain builder was opened at, from the DTO. Optional: a form that
+    // does not send one is still saved, which is what lets the screens adopt this one at
+    // a time.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record ApprovalTemplateStepRequest
@@ -460,6 +485,14 @@ public sealed record ApprovalTemplateDto
     public required int RunningInstances { get; init; }
 
     public required DateTimeOffset UpdatedAt { get; init; }
+
+    // Which version of this template you are looking at. Send it back on a save and a
+    // save against a version that has moved on is refused rather than silently
+    // overwriting whoever got there first. Opaque: compare it, do not read it.
+    //
+    // On the list as well as the single read, because the chain builder opens from a
+    // list row.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record ApprovalTemplateStepDto

@@ -130,6 +130,12 @@ public sealed record CandidateDto
 
     public Guid? CoverLetterFileId { get; init; }
 
+    // What they answered on the company's own questions, each with the question as it
+    // stood when they answered it. Read-only here: an answer is what the applicant said,
+    // and the hiring team editing it would make the shortlist a record of what HR wished
+    // they had said.
+    public IReadOnlyList<Domain.Recruitment.ApplicationAnswer> Answers { get; init; } = [];
+
     public Guid? OwnerEmployeeId { get; init; }
 
     public string? OwnerName { get; init; }
@@ -157,6 +163,17 @@ public sealed record CandidateDto
     public DateTimeOffset? RejectedAt { get; init; }
 
     public required DateTimeOffset AppliedAt { get; init; }
+
+    // How many times this person has applied for this role, and when they last did.
+    //
+    // One card per person is deliberate — two rows for one applicant is a shortlist that
+    // double-counts — but it meant a card that had been rejected and re-applied looked
+    // identical to one nobody had ever decided on. These say why somebody is back.
+    //
+    // 1 and AppliedAt for an applicant who has applied once, which is almost all of them.
+    public required int ApplicationCount { get; init; }
+
+    public required DateTimeOffset LatestApplicationAt { get; init; }
 
     public required DateTimeOffset UpdatedAt { get; init; }
 

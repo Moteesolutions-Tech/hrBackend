@@ -223,9 +223,15 @@ public class EmployeesController(
         // needs somewhere to write the first time too.
         MedicalDto? medical = await employees.GetMedicalAsync(id, cancellationToken);
 
-        return await employees.GetAsync(id, cancellationToken) is null
-            ? Failure<MedicalDto>(MoteeStatusCodes.NotFound, "Employee not found.")
-            : Ok(medical ?? new MedicalDto());
+        if (await employees.GetAsync(id, cancellationToken) is not EmployeeDto employee)
+        {
+            return Failure<MedicalDto>(MoteeStatusCodes.NotFound, "Employee not found.");
+        }
+
+        // The employee's version either way, including on the empty block: the first
+        // save of a medical block still goes through the employee form, and a form with
+        // no token to send is a form this cannot protect.
+        return Ok((medical ?? new MedicalDto()) with { RowVersion = employee.RowVersion });
     }
 
     // The guarantors somebody named when they joined.
@@ -394,6 +400,64 @@ public class EmployeesController(
 
         return result.Succeeded
             ? Ok(result.Employee!, $"Employee moved to {request.Status}.")
+            : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    // The profile photo. Two steps, like the company logo and the verification
+    // certificate: the bytes go to POST /files with purpose employeeAvatar, which applies
+    // the 2 MB image rule, and this records which file is the photo.
+    //
+    // Apart from Update because a photo is an upload, not a field on the form — and
+    // because until this existed there was no way to change one at all. The frontend
+    // already uploaded the file and refetched the directory expecting the picture to
+    // move, so changing somebody's photo stored the bytes and showed the old one.
+    //
+    // HR's path applies straight away. An employee changing their own photo raises a
+    // change request against the same field and it applies when somebody approves it,
+    // which is why there is no self-service route here.
+    [HttpPut("{id:guid}/avatar")]
+    [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SetAvatar(
+        Guid id,
+        EmployeeAvatarRequest request,
+        CancellationToken cancellationToken)
+    {
+        EmployeeResult result = await employees.SetAvatarAsync(
+            id, request.FileId, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Employee!, "Profile photo updated.")
+            : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    // The stored file is left to the nightly sweep rather than deleted here, so a photo
+    // removed by mistake is recoverable for thirty days.
+    [HttpDelete("{id:guid}/avatar")]
+    [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> RemoveAvatar(Guid id, CancellationToken cancellationToken)
+    {
+        EmployeeResult result = await employees.RemoveAvatarAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Employee!, "Profile photo removed.")
+            : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    // The other half of Delete, and the reason it takes no status: one Restore button
+    // serves every row in the Deleted tab, and what each row should go back to is on the
+    // record. Sending a status instead meant the button sent Active for everybody, which
+    // rehired leavers and reopened their accounts.
+    [HttpPost("{id:guid}/restore")]
+    [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken)
+    {
+        EmployeeResult result = await employees.RestoreAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Employee!, $"Employee restored as {result.Employee!.Status}.")
             : Failure<EmployeeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
     }
 
@@ -675,8 +739,12 @@ public class EmployeesController(
             or EmployeeOutcome.ManagerCycle
             or EmployeeOutcome.UnknownDottedLineManager
             or EmployeeOutcome.SecondaryReportingNotAllowed
-            or EmployeeOutcome.UnknownAccessLevel => MoteeStatusCodes.InvalidRequest,
-        EmployeeOutcome.InvalidStatusChange => MoteeStatusCodes.Conflict,
+            or EmployeeOutcome.UnknownAccessLevel
+            or EmployeeOutcome.PhotoFileNotFound
+            or EmployeeOutcome.NotAPhoto => MoteeStatusCodes.InvalidRequest,
+        EmployeeOutcome.InvalidStatusChange
+            or EmployeeOutcome.NotDeleted
+            or EmployeeOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -697,6 +765,8 @@ public class EmployeesController(
             "That would make someone their own manager, directly or through their reports.",
         EmployeeOutcome.InvalidStatusChange =>
             "That status change is not allowed from where this employee is now.",
+        EmployeeOutcome.NotDeleted =>
+            "This employee has not been deleted, so there is nothing to restore.",
 
         // Says what to change, not just what was refused: the setting is on another
         // screen entirely, and "not allowed" alone sends somebody looking at the form.
@@ -710,6 +780,12 @@ public class EmployeesController(
         // somebody deactivated this morning is still in a stale dropdown.
         EmployeeOutcome.UnknownAccessLevel =>
             "That access level does not exist, or is not active and cannot be granted.",
+        EmployeeOutcome.StaleVersion => StaleRecord,
+        EmployeeOutcome.PhotoFileNotFound =>
+            "That file is not one of this company's uploads.",
+        EmployeeOutcome.NotAPhoto =>
+            "That file is not a photo. Upload the image with purpose employeeAvatar and "
+            + "send the id it gives back.",
         _ => "Could not save the employee.",
     };
 }

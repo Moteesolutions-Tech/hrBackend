@@ -181,6 +181,8 @@ internal sealed class VacancyService(
             // cannot be configured with no way in or out of its own pipeline.
             Stages = [.. RecruitmentPipeline.StagesFor(
                 request.Stages ?? RecruitmentPipeline.Order)],
+            Advert = request.Advert,
+            ApplicationForm = [.. request.ApplicationForm ?? []],
 
             // Draft, always. Writing a vacancy and publishing it are separate
             // acts, and creating straight into "open" would mean no way to save
@@ -250,6 +252,20 @@ internal sealed class VacancyService(
 
         vacancy.Stages = [.. RecruitmentPipeline.StagesFor(
             request.Stages ?? vacancy.Stages)];
+
+        // Left alone when the request does not carry them. The advert editor and the form
+        // builder are separate screens from the vacancy form, and a save from one must
+        // not blank the other's work — an empty list is how HR clears the questions, which
+        // is a different thing from not mentioning them.
+        if (request.Advert is JobAdvert advert)
+        {
+            vacancy.Advert = advert;
+        }
+
+        if (request.ApplicationForm is IReadOnlyList<ApplicationFormField> form)
+        {
+            vacancy.ApplicationForm = [.. form];
+        }
 
         // What the chain signed off is the authorisation record, so an edit
         // cannot move it. A vacancy nobody authorised has no such record to
@@ -520,6 +536,28 @@ internal sealed class VacancyService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return VacancyOutcome.Succeeded;
+    }
+
+    public async Task<VacancyResult> ResetPublicLinkAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Vacancy? vacancy = await FindAsync(id, cancellationToken);
+
+        if (vacancy is null)
+        {
+            return VacancyResult.Failed(VacancyOutcome.NotFound);
+        }
+
+        // Minting and replacing are the same act, because there is no state in which a
+        // company wants a second link beside the first. Whatever was shared stops working
+        // the moment this is saved, which is what a reset is for.
+        vacancy.PublicToken = PublicVacancyService.NewToken();
+        vacancy.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return VacancyResult.Ok((await DescribeAsync([vacancy], cancellationToken))[0]);
     }
 
     // ── internals ───────────────────────────────────────────────────────────
@@ -852,6 +890,9 @@ internal sealed class VacancyService(
                     OpenToInternalApplicants = vacancy.OpenToInternalApplicants,
 
                     Stages = [.. RecruitmentPipeline.StagesFor(vacancy.Stages)],
+                    Advert = vacancy.Advert,
+                    ApplicationForm = [.. vacancy.ApplicationForm],
+                    PublicToken = vacancy.PublicToken,
                     Pipeline = Counts(vacancy.Openings, hired, mine, theirOffers),
                     CreatedAt = vacancy.CreatedAt,
                     PublishedAt = vacancy.PublishedAt,
@@ -874,6 +915,8 @@ internal sealed class VacancyService(
                 candidate => candidate.Status == CandidateStatus.Active),
             Rejected = candidates.Count(
                 candidate => candidate.Status == CandidateStatus.Rejected),
+            Withdrawn = candidates.Count(
+                candidate => candidate.Status == CandidateStatus.Withdrawn),
 
             // Every stage listed, including the empty ones. A column missing
             // from a board is a column that renders as nothing at all.

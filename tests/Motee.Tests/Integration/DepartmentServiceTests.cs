@@ -321,6 +321,94 @@ public class DepartmentServiceTests(PostgresFixture fixture)
         Assert.Single(await Service(owned).ListAsync());
     }
 
+    // ── two people, one form ────────────────────────────────────────────────
+    //
+    // Two people with the same department open used to overwrite each other in silence:
+    // the second save won, the first person's changes were gone, and nothing said so.
+    // The row version is what makes the second save say "this moved under you" instead.
+
+    [SkippableFact]
+    public async Task ADepartmentSaysWhichVersionYouAreLookingAt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        DepartmentDto created = (await Service(owned).CreateAsync(Request())).Department!;
+
+        Assert.False(string.IsNullOrWhiteSpace(created.RowVersion));
+
+        // On the list as well, because the form opens from a list row without loading
+        // the record again.
+        DepartmentDto listed = Assert.Single(await Service(owned).ListAsync());
+
+        Assert.Equal(created.RowVersion, listed.RowVersion);
+        Assert.Equal(
+            created.RowVersion,
+            (await Service(owned).GetAsync(created.Id))!.RowVersion);
+    }
+
+    [SkippableFact]
+    public async Task SavingAgainstAVersionThatHasMovedOnIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        DepartmentDto created = (await Service(owned).CreateAsync(Request())).Department!;
+
+        // Somebody else gets there first.
+        DepartmentResult theirs = await Service(owned).UpdateAsync(
+            created.Id, Request(name: "Platform") with { RowVersion = created.RowVersion });
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+        Assert.NotEqual(created.RowVersion, theirs.Department!.RowVersion);
+
+        // And the form that was open before they did.
+        Assert.Equal(
+            DepartmentOutcome.StaleVersion,
+            (await Service(owned).UpdateAsync(
+                created.Id,
+                Request(name: "Infrastructure") with { RowVersion = created.RowVersion }))
+                .Outcome);
+
+        // Their change stands.
+        Assert.Equal("Platform", (await Service(owned).GetAsync(created.Id))!.Name);
+    }
+
+    // Deliberately, and for now: the forms are being changed to send it, and insisting
+    // from the first deployment would break every screen that had not caught up.
+    [SkippableFact]
+    public async Task ASaveWithNoVersionIsStillAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        DepartmentDto created = (await Service(owned).CreateAsync(Request())).Department!;
+
+        Assert.True((await Service(owned).UpdateAsync(created.Id, Request(name: "Platform")))
+            .Succeeded);
+    }
+
+    // A token that is not one of ours. It is not a version this row was ever read at, so
+    // "reload and try again" is the honest answer rather than a complaint about a
+    // malformed field.
+    [SkippableFact]
+    public async Task AVersionWeNeverIssuedCountsAsStale()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        DepartmentDto created = (await Service(owned).CreateAsync(Request())).Department!;
+
+        Assert.Equal(
+            DepartmentOutcome.StaleVersion,
+            (await Service(owned).UpdateAsync(
+                created.Id, Request() with { RowVersion = "not-a-version" })).Outcome);
+    }
+
     private static Employee Employee(Guid tenantId, Guid? departmentId, string email) => new()
     {
         Id = Guid.NewGuid(),

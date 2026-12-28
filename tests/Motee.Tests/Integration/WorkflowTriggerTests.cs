@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Approvals;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Employees;
@@ -8,6 +9,7 @@ using Motee.Application.Onboarding;
 using Motee.Application.Organisation;
 using Motee.Application.Recruitment;
 using Motee.Application.Workflows;
+using Motee.Domain.Approvals;
 using Motee.Domain.Employees;
 using Motee.Domain.Offboarding;
 using Motee.Domain.Organisation;
@@ -359,10 +361,14 @@ public class WorkflowTriggerTests(PostgresFixture fixture)
         Assert.Equal(1, await CountRunsAsync(RunSubjectKind.Candidate));
     }
 
-    // ── offboarding: notice served starts the exit work ─────────────────────
+    // ── offboarding: an approved exit starts the exit work ──────────────────
 
+    // Approval, not notice. It used to fire the moment a resignation was recorded, which
+    // left a trail of clearance tasks behind every exit later refused or withdrawn — for
+    // somebody who was staying. The due dates are unaffected: every offboarding offset is
+    // counted from the last working day, not from when the run began.
     [SkippableFact]
-    public async Task ServingNoticeStartsTheOffboardingTasks()
+    public async Task AnApprovedExitStartsTheOffboardingTasks()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -379,6 +385,15 @@ public class WorkflowTriggerTests(PostgresFixture fixture)
             });
 
         Assert.True(leaver.Succeeded, leaver.Outcome.ToString());
+
+        // Nothing yet. A new company is seeded with an exit chain, so the record is
+        // waiting on it rather than approved.
+        Assert.Equal(0, await CountRunsAsync(RunSubjectKind.OffboardingRecord));
+
+        // The owner catches the HR step, as they do for any level nobody holds yet.
+        Assert.True((await Resolve<IApprovalService>(provider).DecideAsync(
+            leaver.Record!.ApprovalInstanceId!.Value,
+            ApprovalStepStatus.Approved)).Succeeded);
 
         RunDto run = await RunBySubjectAsync(
             provider, RunSubjectKind.OffboardingRecord, leaver.Record!.Id);

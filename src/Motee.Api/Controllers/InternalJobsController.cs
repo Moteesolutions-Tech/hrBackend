@@ -48,7 +48,7 @@ public class InternalJobsController(
         Guid employeeId = (await currentEmployee.IdAsync(cancellationToken))!.Value;
 
         InternalApplicationResult result = await jobs.ApplyAsync(
-            id, employeeId, request?.Statement, cancellationToken);
+            id, employeeId, request ?? new InternalApplicationRequest(), cancellationToken);
 
         return result.Succeeded
             ? CreatedEnvelope(result.Application!, "Application submitted.")
@@ -116,15 +116,16 @@ public class InternalJobsController(
             InternalApplicationRefusal.AlreadyClosed =>
                 "This application has already been decided.",
             InternalApplicationRefusal.NotYours => "That application is not yours.",
+
+            // The question the form refused, where it named one.
+            InternalApplicationRefusal.AnswerRefused =>
+                result.Reason ?? "One of the answers could not be accepted.",
+
+            InternalApplicationRefusal.UnknownFile =>
+                "One of the attached files could not be found. Upload it again and resend.",
+
             _ => "Could not submit the application.",
         },
         _ => "Could not submit the application.",
     };
-}
-
-public sealed record InternalApplicationRequest
-{
-    // Why they want it, in their words — the one part of an internal application that
-    // is theirs rather than already on their record.
-    public string? Statement { get; init; }
 }

@@ -104,6 +104,10 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     private static IInternalJobService Jobs(ServiceProvider provider) =>
         Resolve<IInternalJobService>(provider);
 
+    // An application carrying only a statement, which is what most of these are about.
+    private static InternalApplicationRequest Saying(string statement) =>
+        new() { Statement = statement };
+
     private async Task<Guid> VacancyAsync(
         string title = "Staff Engineer",
         bool internalOpen = true,
@@ -294,7 +298,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Guid vacancyId = await VacancyAsync();
 
         InternalApplicationResult applied = await Jobs(provider)
-            .ApplyAsync(vacancyId, _adaId, "I have run this team's on-call for a year.");
+            .ApplyAsync(vacancyId, _adaId, Saying("I have run this team's on-call for a year."));
 
         Assert.True(applied.Succeeded, applied.Refusal.ToString());
         Assert.Equal(InternalApplicationStatus.Submitted, applied.Application!.Status);
@@ -481,7 +485,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
 
         Guid vacancyId = await VacancyAsync();
 
-        await Jobs(provider).ApplyAsync(vacancyId, _adaId, "Keen.");
+        await Jobs(provider).ApplyAsync(vacancyId, _adaId, Saying("Keen."));
 
         IReadOnlyList<InternalApplicationDto>? theirs = await Jobs(provider)
             .ForEmployeeAsync(Viewer.Themselves(_adaId), _adaId);
@@ -535,7 +539,7 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Guid vacancyId = await VacancyAsync();
 
         InternalApplicationResult applied = await Jobs(provider)
-            .ApplyAsync(vacancyId, _adaId, "I have run this team's on-call for a year.");
+            .ApplyAsync(vacancyId, _adaId, Saying("I have run this team's on-call for a year."));
 
         Assert.True(applied.Succeeded, applied.Outcome.ToString());
         Assert.NotNull(applied.Application!.CandidateId);
@@ -615,6 +619,88 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Assert.Equal(InternalApplicationStatus.Withdrawn, await StatusAsync(_adaId));
     }
 
+    // Re-applying after pulling out is a second application against the same shortlist
+    // row, because the candidate is deliberately reused. The mirror then had two to
+    // choose from and no rule for choosing: landing on the old withdrawn one it saw a
+    // withdrawal it must not overwrite and returned having written nothing, so the live
+    // application sat at "Submitted" however far the hiring team moved them.
+    [SkippableFact]
+    public async Task TheMirrorFollowsTheLiveApplicationAfterAReapply()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        Assert.True((await Jobs(provider)
+            .WithdrawAsync(first.Application.Id, _adaId)).Succeeded);
+
+        InternalApplicationResult again = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.True((await Candidates(provider)
+            .MoveAsync(candidateId, CandidateStage.Interview)).Succeeded);
+
+        Assert.Equal(
+            InternalApplicationStatus.UnderReview,
+            await StatusOfAsync(again.Application!.Id));
+
+        // And the withdrawal is still a withdrawal. It is a fact about what they did,
+        // not a slot to be reused by the next round.
+        Assert.Equal(
+            InternalApplicationStatus.Withdrawn,
+            await StatusOfAsync(first.Application.Id));
+    }
+
+    // Re-applying after a refusal used to be accepted and then go nowhere.
+    //
+    // The shortlist row is reused, and a rejected candidate does not move — restoring one
+    // is a separate, deliberate act by design. So the second application was live, sat
+    // against a rejected candidate, and the hiring team could not advance it without
+    // first noticing a card that looked closed. Nothing told them.
+    //
+    // Applying again now restores the card, which is the decision taken: the applicant has
+    // asked to be considered afresh, and that is what the first stage means. The refusal
+    // is not erased — it stays on the application that carried it.
+    [SkippableFact]
+    public async Task ReapplyingAfterARefusalPutsTheCandidateBackInTheRunning()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        Assert.True((await Candidates(provider)
+            .RejectAsync(candidateId, "Stronger field this round.")).Succeeded);
+
+        InternalApplicationResult again = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.True(again.Succeeded, again.Refusal.ToString());
+
+        // Accepted, and the same shortlist row as before.
+        Assert.Equal(candidateId, again.Application!.CandidateId);
+
+        // Which the hiring team can now act on.
+        Assert.Equal(
+            MoveRefusal.None,
+            (await Candidates(provider)
+                .MoveAsync(candidateId, CandidateStage.Interview)).Refusal);
+
+        // And the refusal is still on the application it was made against.
+        Assert.Equal(
+            InternalApplicationStatus.Rejected,
+            await StatusOfAsync(first.Application.Id));
+    }
+
     // Somebody who already applied through the public form is one person, not two rows
     // on the same shortlist.
     [SkippableFact]
@@ -658,11 +744,525 @@ public class InternalJobServiceTests(PostgresFixture fixture)
     private static ICandidateService Candidates(ServiceProvider provider) =>
         provider.CreateScope().ServiceProvider.GetRequiredService<ICandidateService>();
 
+    // ── withdrawing reaches the hiring side ─────────────────────────────────
+
+    // Mirroring ran one way. The board wrote onto the application and nothing wrote back,
+    // so pulling out changed what the employee saw and nothing the hiring team saw: the
+    // candidate stayed on the shortlist as Active and interviews went on being arranged.
+    [SkippableFact]
+    public async Task WithdrawingTakesThemOffTheShortlist()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = applied.Application!.CandidateId!.Value;
+
+        Assert.True((await Jobs(provider)
+            .WithdrawAsync(applied.Application.Id, _adaId)).Succeeded);
+
+        Assert.Equal(CandidateStatus.Withdrawn, await CandidateStatusAsync(candidateId));
+    }
+
+    // Withdrawn is not a rejection, and the funnel must not read it as one: a company
+    // whose figures file everybody who took another job as a screening failure is being
+    // told its own hiring is worse than it is.
+    [SkippableFact]
+    public async Task SomebodyWhoWithdrewCannotBeMovedOrInterviewed()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = applied.Application!.CandidateId!.Value;
+
+        await Jobs(provider).WithdrawAsync(applied.Application.Id, _adaId);
+
+        CandidateResult moved = await Candidates(provider)
+            .MoveAsync(candidateId, CandidateStage.Interview);
+
+        Assert.Equal(MoveRefusal.Withdrawn, moved.Refusal);
+    }
+
+    // The hiring team's decision outranks a later withdrawal. Somebody rejected who then
+    // pulls out is a rejection, and overwriting it would lose whose decision ended it.
+    [SkippableFact]
+    public async Task WithdrawingAfterARejectionLeavesTheRejectionStanding()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = applied.Application!.CandidateId!.Value;
+
+        Assert.True((await Candidates(provider)
+            .RejectAsync(candidateId, "Not enough depth on the platform side."))
+            .Succeeded);
+
+        await Jobs(provider).WithdrawAsync(applied.Application.Id, _adaId);
+
+        Assert.Equal(CandidateStatus.Rejected, await CandidateStatusAsync(candidateId));
+    }
+
+    // ── applying again ──────────────────────────────────────────────────────
+
+    // The shortlist row is reused on purpose — one person, one card — which meant a
+    // re-application landed on a card the hiring team had already closed. After a
+    // rejection the candidate stayed Rejected, so every move was refused and the new
+    // application was invisible on the board.
+    [SkippableFact]
+    public async Task ApplyingAgainPutsThemBackInTheRunningAtTheFirstStage()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        await Jobs(provider).WithdrawAsync(first.Application.Id, _adaId);
+
+        InternalApplicationResult second = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, Saying("Circumstances changed."));
+
+        Assert.True(second.Succeeded, second.Outcome.ToString());
+
+        await using (MoteeDbContext read = fixture.CreateContext(_tenantId))
+        {
+            Candidate candidate = await read.Candidates
+                .FirstAsync(row => row.Id == candidateId);
+
+            Assert.Equal(CandidateStatus.Active, candidate.Status);
+            Assert.Equal(CandidateStage.Applicants, candidate.Stage);
+        }
+
+        // The first application keeps its own status: restoring the card does not erase
+        // what happened to the application that carried the earlier decision.
+        Assert.Equal(
+            InternalApplicationStatus.Withdrawn,
+            await StatusOfAsync(first.Application.Id));
+    }
+
+    // A hiring team looking at a reused card could not tell a first application from a
+    // third. The count and the date say so without a second screen.
+    [SkippableFact]
+    public async Task AReappliedApplicationSaysHowManyTimesTheyHaveApplied()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, null);
+
+        Assert.Equal(1, first.Application!.ApplicationCount);
+
+        await Jobs(provider).WithdrawAsync(first.Application.Id, _adaId);
+
+        _clock.Advance(TimeSpan.FromDays(3));
+
+        InternalApplicationResult second = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, Saying("Circumstances changed."));
+
+        Assert.Equal(2, second.Application!.ApplicationCount);
+        Assert.Equal(second.Application.SubmittedAt, second.Application.LatestApplicationAt);
+    }
+
+    // ── the company's own questions ──────────────────────────────────────────
+    //
+    // The same form an outside applicant fills in, because it is the same form. A
+    // colleague applying for a role answers the questions HR wrote for it, and the rule
+    // that checks their answers is the one the careers link uses — two readings of one
+    // form would disagree the first time anybody edited either.
+
+    [SkippableFact]
+    public async Task TheFormHrBuiltIsOnTheBoard()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        await FormAsync(
+            vacancyId,
+            new ApplicationFormField
+            {
+                Id = "notice",
+                Type = FormFieldType.ShortText,
+                Label = "Notice period in your current team",
+                Required = true,
+            });
+
+        InternalJobDto job = Assert.Single(await Jobs(provider).OpeningsAsync(_adaId));
+
+        ApplicationFormField asked = Assert.Single(job.ApplicationForm!);
+
+        Assert.Equal("Notice period in your current team", asked.Label);
+        Assert.True(asked.Required);
+    }
+
+    [SkippableFact]
+    public async Task AColleaguesAnswersLandOnTheirCandidateRecord()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        await FormAsync(
+            vacancyId,
+            new ApplicationFormField
+            {
+                Id = "notice",
+                Type = FormFieldType.ShortText,
+                Label = "Notice period",
+                Required = true,
+            },
+            new ApplicationFormField
+            {
+                Id = "stack",
+                Type = FormFieldType.Checkboxes,
+                Label = "Which of these have you shipped?",
+                Options = ["C#", "Go", "Rust"],
+            });
+
+        InternalApplicationResult applied = await Jobs(provider).ApplyAsync(
+            vacancyId,
+            _adaId,
+            new InternalApplicationRequest
+            {
+                Statement = "I have been covering this work already.",
+                Answers =
+                [
+                    new PublicApplicationAnswerRequest
+                    {
+                        FieldId = "notice",
+                        Value = "One month",
+                    },
+                    new PublicApplicationAnswerRequest
+                    {
+                        FieldId = "stack",
+                        Values = ["C#", "Rust"],
+                    },
+                ],
+            });
+
+        Assert.True(applied.Succeeded, applied.Refusal.ToString());
+
+        List<ApplicationAnswer> answers =
+            [.. await AnswersAsync(applied.Application!.CandidateId!.Value)];
+
+        Assert.Equal(2, answers.Count);
+        Assert.Equal("Notice period", answers[0].Label);
+        Assert.Equal("One month", answers[0].Value);
+        Assert.Equal(["C#", "Rust"], answers[1].Values);
+    }
+
+    [SkippableFact]
+    public async Task ARequiredQuestionLeftBlankRefusesTheApplication()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        await FormAsync(
+            vacancyId,
+            new ApplicationFormField
+            {
+                Id = "notice",
+                Type = FormFieldType.ShortText,
+                Label = "Notice period",
+                Required = true,
+            });
+
+        InternalApplicationResult refused = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, Saying("Keen."));
+
+        Assert.Equal(InternalApplicationRefusal.AnswerRefused, refused.Refusal);
+        Assert.Contains("Notice period", refused.Reason!, StringComparison.Ordinal);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Empty(await read.InternalApplications.ToListAsync());
+    }
+
+    // A role with no questions still takes an application. Most roles have none, and the
+    // form is an addition to the statement rather than a replacement for it.
+    [SkippableFact]
+    public async Task ARoleWithNoQuestionsStillTakesAnApplication()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult applied = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, Saying("Keen."));
+
+        Assert.True(applied.Succeeded, applied.Refusal.ToString());
+        Assert.Empty(await AnswersAsync(applied.Application!.CandidateId!.Value));
+    }
+
+    // HR reads the board, not the internal application. The card is reused when somebody
+    // re-applies — one person, one shortlist entry — which meant a card that had been
+    // rejected and come back looked exactly like one nobody had ever decided on. These
+    // two fields are what tells them apart, and they were only on the employee's own view.
+    [SkippableFact]
+    public async Task HrsBoardSaysHowManyTimesSomebodyHasApplied()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, Saying("First go."));
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        CandidateDto once = (await Resolve<ICandidateService>(provider)
+            .GetAsync(candidateId))!;
+
+        Assert.Equal(1, once.ApplicationCount);
+
+        await Jobs(provider).WithdrawAsync(first.Application.Id, _adaId);
+
+        _clock.Advance(TimeSpan.FromDays(3));
+
+        await Jobs(provider).ApplyAsync(vacancyId, _adaId, Saying("Circumstances changed."));
+
+        CandidateDto twice = (await Resolve<ICandidateService>(provider)
+            .GetAsync(candidateId))!;
+
+        Assert.Equal(2, twice.ApplicationCount);
+        Assert.Equal(_clock.GetUtcNow(), twice.LatestApplicationAt);
+    }
+
+    // An outside applicant has no internal application behind them at all, and that is
+    // not the same as having applied zero times.
+    [SkippableFact]
+    public async Task AnOutsideApplicantCountsAsHavingAppliedOnce()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        Guid candidateId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Candidates.Add(new Candidate
+            {
+                Id = candidateId,
+                TenantId = _tenantId,
+                VacancyId = vacancyId,
+                FirstName = "Bola",
+                LastName = "Adeyemi",
+                Email = "bola@example.com",
+                AppliedAt = _clock.GetUtcNow(),
+                UpdatedAt = _clock.GetUtcNow(),
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        CandidateDto card = (await Resolve<ICandidateService>(provider)
+            .GetAsync(candidateId))!;
+
+        Assert.Equal(1, card.ApplicationCount);
+        Assert.Equal(card.AppliedAt, card.LatestApplicationAt);
+    }
+
+    // ── the files an application names ───────────────────────────────────────
+    //
+    // A file reference is a read grant. The public link checks a file came from that
+    // link; a colleague has a session, so the question here is whether they uploaded it
+    // themselves — which is what stops one employee attaching another's medical note to
+    // their own application by naming its id.
+
+    [SkippableFact]
+    public async Task AColleagueCanAttachTheirOwnCvAndItKeepsItsName()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        Guid userId = await AccountAsync(_adaId);
+        Guid fileId = await FileAsync(userId, "ada-cv.pdf");
+
+        await FormAsync(
+            vacancyId,
+            new ApplicationFormField
+            {
+                Id = "portfolio",
+                Type = FormFieldType.File,
+                Label = "Portfolio",
+                Required = true,
+            });
+
+        InternalApplicationResult applied = await Jobs(provider).ApplyAsync(
+            vacancyId,
+            _adaId,
+            new InternalApplicationRequest
+            {
+                CvFileId = fileId,
+                Answers =
+                [
+                    new PublicApplicationAnswerRequest
+                    {
+                        FieldId = "portfolio",
+                        Value = fileId.ToString(),
+                    },
+                ],
+            });
+
+        Assert.True(applied.Succeeded, applied.Refusal.ToString());
+
+        // The name, not the guid. Only the CV was ever looked up before, so a file
+        // answering one of HR's own questions reached the shortlist as a bare id.
+        ApplicationAnswer answer =
+            Assert.Single(await AnswersAsync(applied.Application!.CandidateId!.Value));
+
+        Assert.Equal("ada-cv.pdf", answer.FileName);
+    }
+
+    [SkippableFact]
+    public async Task AnApplicationCannotNameSomebodyElsesFile()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        await AccountAsync(_adaId);
+
+        // Uploaded by a colleague, named by Ada.
+        Guid theirUserId = await AccountAsync(_salesPersonId);
+        Guid theirFile = await FileAsync(theirUserId, "chidi-fit-note.pdf");
+
+        InternalApplicationResult refused = await Jobs(provider).ApplyAsync(
+            vacancyId, _adaId, new InternalApplicationRequest { CvFileId = theirFile });
+
+        Assert.Equal(InternalApplicationRefusal.UnknownFile, refused.Refusal);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Empty(await read.InternalApplications.ToListAsync());
+    }
+
+    [SkippableFact]
+    public async Task AnApplicationCannotNameAFileThatDoesNotExist()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        await AccountAsync(_adaId);
+
+        InternalApplicationResult refused = await Jobs(provider).ApplyAsync(
+            vacancyId, _adaId, new InternalApplicationRequest { CvFileId = Guid.NewGuid() });
+
+        Assert.Equal(InternalApplicationRefusal.UnknownFile, refused.Refusal);
+    }
+
+    private async Task<Guid> AccountAsync(Guid employeeId)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+        {
+            Id = userId,
+            Email = $"{userId:N}@acme.com",
+            UserName = $"{userId:N}@acme.com",
+            NormalizedEmail = $"{userId:N}@ACME.COM",
+            NormalizedUserName = $"{userId:N}@ACME.COM",
+            SecurityStamp = Guid.NewGuid().ToString(),
+            FirstName = "Staff",
+            LastName = "Member",
+        });
+
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = userId,
+            EmployeeId = employeeId,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return userId;
+    }
+
+    private async Task<Guid> FileAsync(Guid uploadedByUserId, string name)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.StoredFiles.Add(new Motee.Domain.Files.StoredFile
+        {
+            Id = id,
+            TenantId = _tenantId,
+            Purpose = Motee.Domain.Files.FilePurpose.CandidateDocument,
+            FileName = name,
+            ContentType = "application/pdf",
+            SizeBytes = 2048,
+            StorageKey = $"{_tenantId:N}/candidates/{id:N}.pdf",
+            UploadedByUserId = uploadedByUserId,
+            UploadedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return id;
+    }
+
+    private async Task FormAsync(Guid vacancyId, params ApplicationFormField[] fields)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Vacancy vacancy = await seed.Vacancies.FirstAsync(row => row.Id == vacancyId);
+
+        vacancy.ApplicationForm = [.. fields];
+
+        await seed.SaveChangesAsync();
+    }
+
+    private async Task<IReadOnlyList<ApplicationAnswer>> AnswersAsync(Guid candidateId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.Candidates.AsNoTracking()
+            .FirstAsync(row => row.Id == candidateId)).Answers;
+    }
+
+    private async Task<CandidateStatus> CandidateStatusAsync(Guid candidateId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.Candidates.FirstAsync(row => row.Id == candidateId)).Status;
+    }
+
     private async Task<InternalApplicationStatus> StatusAsync(Guid employeeId)
     {
         await using MoteeDbContext read = fixture.CreateContext(_tenantId);
 
         return (await read.InternalApplications
             .FirstAsync(row => row.EmployeeId == employeeId)).Status;
+    }
+
+    // By application rather than by person, for the cases that deliberately have two.
+    private async Task<InternalApplicationStatus> StatusOfAsync(Guid applicationId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.InternalApplications
+            .FirstAsync(row => row.Id == applicationId)).Status;
     }
 }

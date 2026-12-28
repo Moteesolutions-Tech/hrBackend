@@ -107,6 +107,23 @@ public class PerformanceReview : ITenantScoped
 
     public DateTimeOffset? CompletedAt { get; set; }
 
+    // ── put away ────────────────────────────────────────────────────────────
+
+    // Out of the way and kept, which is what deleting a review now does.
+    //
+    // It used to erase the row outright, whatever state it was in — a completed
+    // review, with both halves written, the manager's rating and HR's calibration,
+    // gone on one click with nothing to undo it. That is the evidence anybody
+    // arguing about a rating would need, and the reason the calibrated rating is
+    // kept beside the manager's in the first place; erasing the record while
+    // carefully preserving one number inside it was the same mistake twice.
+    //
+    // A timestamp rather than a flag, so the archive can be ordered and so "when
+    // did this leave the list" has an answer. Null is the live list.
+    public DateTimeOffset? ArchivedAt { get; set; }
+
+    public Guid? ArchivedByUserId { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset UpdatedAt { get; set; }
@@ -126,6 +143,8 @@ public static class PerformanceReviews
     // calibration never silently becomes the only number anybody can see.
     public static int? FinalRating(PerformanceReview review) =>
         review.CalibratedRating ?? review.ManagerRating;
+
+    public static bool IsArchived(PerformanceReview review) => review.ArchivedAt is not null;
 
     public static bool IsOverdue(PerformanceReview review, DateOnly today) =>
         review.DueDate < today && review.Status != ReviewStatus.Completed;

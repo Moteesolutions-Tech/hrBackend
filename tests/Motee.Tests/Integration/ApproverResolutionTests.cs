@@ -1,6 +1,8 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Approvals;
 using Motee.Domain.Approvals;
+using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
@@ -294,4 +296,133 @@ public class ApproverResolutionTests(PostgresFixture fixture)
 
         Assert.False(resolved.Found);
     }
+
+    // ── chains the leaver was holding up ────────────────────────────────────
+
+    // Re-resolving already knew how to spot a step named on somebody who can no longer
+    // act. Nothing ever told it to look.
+    //
+    // So a chain waiting on somebody who left sat in nobody's queue — not blocked, not
+    // visibly stuck, simply ageing — until a person noticed and pressed the button by
+    // hand. This is that telling, and deleting the approver is the ordinary way it
+    // happens.
+    [SkippableFact]
+    public async Task DeletingAnApproverMovesTheChainsTheyWereHoldingUp()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid departmentId = await AddDepartmentAsync();
+        Guid managerId = await AddEmployeeAsync("Cara", departmentId: departmentId);
+        Guid subjectId = await AddEmployeeAsync(
+            "Bola", managerId: managerId, departmentId: departmentId);
+
+        await ChainAsync(provider);
+
+        ApprovalResult started = await Resolve<IApprovalService>(provider)
+            .StartAsync(new StartApprovalRequest
+            {
+                DocumentType = ApprovalDocumentTypes.TrainingRequest,
+                SubjectType = "test",
+                SubjectId = Guid.NewGuid(),
+                SubjectEmployeeId = subjectId,
+                Title = "A course",
+            });
+
+        Assert.True(started.Succeeded, started.Outcome.ToString());
+
+        // Waiting on the manager, by name.
+        Assert.Equal(managerId, started.Approval!.CurrentStep!.ResolvedEmployeeId);
+
+        Assert.True((await Resolve<Application.Employees.IEmployeeService>(provider)
+            .ChangeStatusAsync(managerId, EmployeeStatus.Deleted)).Succeeded);
+
+        ApprovalDto? after = await Resolve<IApprovalService>(provider)
+            .GetAsync(started.Approval.Id, Viewer.Everything);
+
+        // No longer theirs. Nobody else can answer a line-manager step for this person —
+        // the manager was the manager — so the step is now visibly waiting on nobody
+        // rather than invisibly waiting on somebody who has gone.
+        Assert.NotEqual(managerId, after!.CurrentStep?.ResolvedEmployeeId);
+        Assert.True(after.IsBlocked);
+        Assert.NotNull(after.BlockedReason);
+    }
+
+    // A decision already made is not unmade by the person leaving. Only pending steps are
+    // asked to look again.
+    [SkippableFact]
+    public async Task ADecisionAlreadyTakenSurvivesTheApproverLeaving()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid departmentId = await AddDepartmentAsync();
+        Guid managerId = await AddEmployeeAsync("Cara", departmentId: departmentId);
+        Guid subjectId = await AddEmployeeAsync(
+            "Bola", managerId: managerId, departmentId: departmentId);
+
+        await ChainAsync(provider);
+
+        ApprovalResult started = await Resolve<IApprovalService>(provider)
+            .StartAsync(new StartApprovalRequest
+            {
+                DocumentType = ApprovalDocumentTypes.TrainingRequest,
+                SubjectType = "test",
+                SubjectId = Guid.NewGuid(),
+                SubjectEmployeeId = subjectId,
+                Title = "A course",
+            });
+
+        Guid approverUserId = await AccountOfAsync(managerId);
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            approverUserId.ToString();
+
+        Assert.True((await Resolve<IApprovalService>(provider)
+            .DecideAsync(started.Approval!.Id, ApprovalStepStatus.Approved)).Succeeded);
+
+        Assert.True((await Resolve<Application.Employees.IEmployeeService>(provider)
+            .ChangeStatusAsync(managerId, EmployeeStatus.Deleted)).Succeeded);
+
+        ApprovalDto? after = await Resolve<IApprovalService>(provider)
+            .GetAsync(started.Approval.Id, Viewer.Everything);
+
+        Assert.Equal(ApprovalStatus.Approved, after!.Status);
+        Assert.Equal(managerId, after.Steps[0].ResolvedEmployeeId);
+    }
+
+    // A one-step chain asking the line manager, for the two above.
+    private static async Task ChainAsync(ServiceProvider provider)
+    {
+        ApprovalTemplateResult created = await Resolve<IApprovalTemplateService>(provider)
+            .CreateAsync(new ApprovalTemplateRequest
+            {
+                DocumentType = ApprovalDocumentTypes.TrainingRequest,
+                Name = "Training sign-off",
+                IsDefault = true,
+                Steps =
+                [
+                    new ApprovalTemplateStepRequest
+                    {
+                        Label = "Line manager",
+                        Approver = ApproverResolver.LineManager,
+                        Required = true,
+                    },
+                ],
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+    }
+
+    private async Task<Guid> AccountOfAsync(Guid employeeId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.TenantMemberships
+            .IgnoreQueryFilters()
+            .FirstAsync(membership => membership.EmployeeId == employeeId)).UserId;
+    }
+
+    private static T Resolve<T>(ServiceProvider provider) where T : notnull =>
+        provider.CreateScope().ServiceProvider.GetRequiredService<T>();
 }

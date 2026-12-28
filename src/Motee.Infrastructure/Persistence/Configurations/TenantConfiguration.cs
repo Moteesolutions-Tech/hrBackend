@@ -48,7 +48,6 @@ internal sealed class TenantConfiguration : IEntityTypeConfiguration<Tenant>
                     value => JsonSerializer.Deserialize<TenantSettings>(
                         JsonSerializer.Serialize(value, SerializerOptions), SerializerOptions)!))
             .IsRequired();
-        builder.Property(tenant => tenant.LogoUrl).HasMaxLength(500);
         builder.Property(tenant => tenant.PrimaryColor).HasMaxLength(20);
         builder.Property(tenant => tenant.BillingEmail).HasMaxLength(320);
 

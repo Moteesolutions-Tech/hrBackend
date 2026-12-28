@@ -150,6 +150,7 @@ public class LeaveController(
         // a server problem — so they are all 4xx and the message carries the detail.
         LeaveRequestOutcome.Overlaps
             or LeaveRequestOutcome.NotCancellable
+            or LeaveRequestOutcome.AlreadyStarted
             or LeaveRequestOutcome.NotAmendable
             or LeaveRequestOutcome.AlreadyDecided =>
             MoteeStatusCodes.Conflict,
@@ -171,6 +172,9 @@ public class LeaveController(
         LeaveRequestOutcome.InsufficientBalance => "There are not enough days left.",
         LeaveRequestOutcome.Overlaps => "There is already leave booked over those dates.",
         LeaveRequestOutcome.NotCancellable => "That request can no longer be cancelled.",
+        LeaveRequestOutcome.AlreadyStarted =>
+            "This leave has already started, so you cannot cancel it yourself. "
+            + "Ask HR if it needs to be changed.",
         LeaveRequestOutcome.NotAmendable =>
             "That request can no longer be changed. Cancel it and book again.",
         LeaveRequestOutcome.AlreadyDecided =>

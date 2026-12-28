@@ -840,7 +840,7 @@ internal sealed class EmployeeProfileRecordService(
     {
         var reviews = await dbContext.PerformanceReviews
             .AsNoTracking()
-            .Where(review => review.EmployeeId == employeeId)
+            .Where(review => review.EmployeeId == employeeId && review.ArchivedAt == null)
             .Select(review => new
             {
                 review.Id,

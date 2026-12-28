@@ -27,6 +27,7 @@ internal sealed class ErCaseService(
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
     IFileUploadService files,
+    Authorization.HrAdmins hrAdmins,
     TimeProvider timeProvider) : IErCaseService
 {
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
@@ -105,8 +106,11 @@ internal sealed class ErCaseService(
     public async Task<CaseSummaryDto> SummaryAsync(
         CancellationToken cancellationToken = default)
     {
+        // The live register. An archived case counted towards "open cases this month"
+        // would make the figure disagree with the list it sits above.
         List<ErCase> cases = await dbContext.ErCases
             .AsNoTracking()
+            .Where(row => row.ArchivedAt == null)
             .ToListAsync(cancellationToken);
 
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
@@ -269,7 +273,7 @@ internal sealed class ErCaseService(
         return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
     }
 
-    public async Task<CaseResult> DeleteAsync(
+    public async Task<CaseResult> ArchiveAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
@@ -280,10 +284,47 @@ internal sealed class ErCaseService(
             return CaseResult.Failed(outcome);
         }
 
-        // Notes, meetings and evidence go with it in the database. The audit
-        // trail does not: what happened to a case is the one thing deleting it
-        // must not erase.
-        dbContext.ErCases.Remove(row);
+        if (row.ArchivedAt is not null)
+        {
+            return CaseResult.Failed(CaseOutcomeKind.AlreadyArchived);
+        }
+
+        // Out of the register, and everything under it stays: the notes, the meetings,
+        // the witness statements and the evidence files. Removing the row took all of
+        // them with it in the database, which is why this is an archive now.
+        row.ArchivedAt = timeProvider.GetUtcNow();
+        row.ArchivedByUserId = UserId();
+        row.UpdatedAt = row.ArchivedAt.Value;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return CaseResult.Done();
+    }
+
+    public async Task<CaseResult> RestoreAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        (ErCase? row, CaseOutcomeKind outcome) = await MineOrRefusedAsync(id, cancellationToken);
+
+        if (row is null)
+        {
+            return CaseResult.Failed(outcome);
+        }
+
+        if (row.ArchivedAt is null)
+        {
+            return CaseResult.Failed(CaseOutcomeKind.NotArchived);
+        }
+
+        if (!await hrAdmins.IncludesCallerAsync(cancellationToken))
+        {
+            return CaseResult.Failed(CaseOutcomeKind.NotPermitted);
+        }
+
+        row.ArchivedAt = null;
+        row.ArchivedByUserId = null;
+        row.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -636,6 +677,13 @@ internal sealed class ErCaseService(
 
     private static IQueryable<ErCase> Filtered(IQueryable<ErCase> cases, CaseQuery query)
     {
+        cases = query.Archived switch
+        {
+            ArchiveFilter.Only => cases.Where(row => row.ArchivedAt != null),
+            ArchiveFilter.Include => cases,
+            _ => cases.Where(row => row.ArchivedAt == null),
+        };
+
         if (query.ComplaintType is CaseComplaintType type)
         {
             cases = cases.Where(row => row.ComplaintType == type);
@@ -948,6 +996,7 @@ internal sealed class ErCaseService(
                 MeetingCount = meetings.GetValueOrDefault(row.Id),
                 EvidenceCount = row.EvidenceCount,
                 WitnessCount = row.Witnesses.Count,
+                ArchivedAt = row.ArchivedAt,
                 UpdatedAt = row.UpdatedAt,
             }),
         ];

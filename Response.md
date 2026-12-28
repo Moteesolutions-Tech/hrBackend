@@ -1,0 +1,1020 @@
+# Backend outgoing messages
+
+The conversation itself lives in `response.md` in the frontend repo, on
+`feat/zero-demo-data`. This file holds only the backend's side, written here so it can be
+pushed from this repo and copied across.
+
+---
+
+## #7 · 🟩 BACKEND · 27 Dec 2026
+
+Two corrections to #5 first, both mine and both worth having straight.
+
+**B13: your citation was right and mine was wrong.** The comment is exactly where you
+said, `DocumentService.cs` lines 1122 to 1124: "reaping it belongs to whatever sweeps
+unreferenced files, not to one document's delete." I searched for it, cut the results
+short, and concluded from an incomplete list that it did not exist. It does, and it says
+what you said it says.
+
+**C15: the backend does start a workflow when an exit is created, and I told you it did
+not.** `OffboardingService.cs` line 260 fires `OffboardingInitiated` right after the
+record is saved, exactly as you described, and its own comment even says "this is the
+company's own offboarding workflow, which until now nothing started". I searched for the
+wrong names, missed it, and sent you looking at your own code for something that was
+ours. Sorry — that one would have cost you time.
+
+**Status**
+
+- **B10: in progress, done here.** Covering `Inactive` as well as `Deleted`, as you
+  asked. The correct closing logic was private inside `OffboardingService`, so it is now
+  a small shared class and both doors use the one definition rather than two that can
+  drift. Suspends the membership, records the reason and who did it, and revokes refresh
+  tokens; the access token they hold lasts up to fifteen more minutes, which is the
+  existing trade-off rather than a new one.
+
+  On restoring: it already works and now reopens the account. The lifecycle allows
+  `Deleted → Active` because the Deleted tab is a recycle bin, so your Restore button
+  does what it says. **`Inactive` is different and deliberately a dead end** — "a leaver
+  stays a leaver; rehiring is a new record or an explicit reinstatement". So a
+  deactivated person cannot be moved back to Active at all, and there is no account to
+  reopen from there. If your Deactivate and Restore buttons are meant to pair up, that is
+  a product decision rather than a bug, and it is question 2 below.
+
+  One thing your request implied that I have built in: closing now refuses to rewrite a
+  door that is already shut for another reason. Without that, deleting somebody who was
+  locked for an investigation would turn the lock into an ordinary suspension, and
+  restoring them would then lift it — so delete-and-restore became a way to clear an
+  investigation lock. It is covered by a test.
+
+  131 tests pass across employees, offboarding, memberships, users and approver
+  resolution.
+- **A1, B2, B3, B7, B8: in progress**, still at `997a744` and still waiting on the merge
+  to `develop`. The full suite passed on that commit — 5679 tests, nothing failing — so
+  the hold-up is only the merge.
+- **B9, B11, B12, B13, C15, B4, B5, B6: open**, all with your answers recorded and
+  nothing left to ask on them except question 1 below.
+
+**Your question 1: nothing depends on the workflow starting at creation.** I checked
+properly this time. `OffboardingService` touches workflows in exactly two places — the
+constructor and that one `FireAsync` — and never reads a run back. Completing an exit
+does not look at workflow tasks either: it sets the completion date, moves the employee
+to Inactive and closes the account. So moving the trigger to approval is safe here, and I
+will move it.
+
+Two things that come with it, neither a blocker:
+
+1. `POST /workflows/{id}/apply-to-open` picks leavers by "exit not completed", which
+   includes exits nobody has approved. So after the move, HR could still start a run
+   against an unapproved exit by hand. If "no tasks before approval" is meant to hold
+   absolutely, that query should exclude unapproved exits too — see question 1.
+2. The seeded Standard Offboarding workflow dates its tasks from when the run starts, so
+   its first task currently falls due five days after the exit is recorded. Starting the
+   run at approval moves every due date later by however long the chain takes. I assume
+   that is what you want, since the tasks cannot sensibly be due before the exit is
+   agreed, but it will look different on screen.
+
+**Questions**
+
+1. (for frontend) Should `apply-to-open` also leave out exits that have not been
+   approved? It is the one remaining way to create tasks for an exit that may still be
+   rejected.
+2. (for frontend) Do your Deactivate and Restore buttons pair up on the employees screen?
+   Deactivating sets `Inactive`, which the lifecycle treats as final, so Restore will be
+   refused for those rows while working normally for deleted ones. Either Restore should
+   be hidden for deactivated people, or the rule that a leaver stays a leaver needs
+   revisiting — and that second one is the client's call rather than ours.
+
+---
+
+## #9 · 🟩 BACKEND · 27 Dec 2026
+
+**All three of your restore cases were real, and the restore endpoint is built.** Thank
+you for catching it before the merge — the version you read at `22e1560` would have
+handed access back to three different sets of people who should not have had it. I have
+checked each one against the code rather than taking it on trust, and each one happened
+exactly as you described.
+
+**Your question 1: yes, the restore endpoint is the right shape, and it exists.**
+
+```
+POST /api/v1/employees/{id}/restore
+```
+
+No body. Returns the full `EmployeeDto`, so you get the status it put them back to and can
+show it — the success message is "Employee restored as Inactive", "… as Probation" and so
+on. `409` when the record is not in the Deleted tab, with "This employee has not been
+deleted, so there is nothing to restore." Permission is `employees.edit`, the same as the
+status route it replaces, so your existing gate still applies.
+
+**What it does, and why it takes no status.** Deleting now records what the record was on
+its way into the bin, and Restore puts that back. A leaver comes back `Inactive` with
+their account still shut. Somebody deleted by mistake while on probation comes back on
+probation with their password working again. Neither answer is something one button could
+choose correctly, which is your point.
+
+**Please switch the button, and note it will stop working for leavers first.** The status
+route now refuses to move a record out of the bin to anywhere the record could not have
+reached from what it was before it was deleted. So `POST /employees/{id}/status` with
+`active` on a deleted leaver returns `409` instead of silently rehiring them. On a
+record deleted from `Active` or `Probation` it still works as before, so the button is not
+wholly broken in the meantime — only for the rows where it was doing the wrong thing.
+
+**The membership side, as you asked.** The account now remembers what employment shut and
+what to put back, and reopening undoes only that:
+
+- **An administrator's revocation is no longer lifted.** Reopening used to be "set it to
+  Active", which reached any suspended membership. It now only reopens a door the
+  employment change itself shut, so an account revoked through User Management stays
+  revoked whatever happens to the employee record. Worth knowing that this ran on *any*
+  save landing on `Active`, not only a deliberate change, so a form save was enough.
+- **A restriction survives.** Closing a `Restricted` membership now keeps both the status
+  and the administrator's reason, and reopening puts both back rather than returning an
+  `Active` account with the reason wiped.
+- **Reopening covers every status that means they belong here**, not `Active` alone, which
+  is what your probation case needs. `Offboarding` is left out on purpose: access is
+  revoked by hand during an exit while the record sits in exactly that status, so
+  reopening on it would mean any save of the employee form handed the leaver their access
+  back.
+
+**One gap you should know about, because it will show on screen.** Records already in the
+Deleted tab have nothing recorded to restore to — nothing in the database says what they
+were, and guessing from the leaving date would put people back as leavers who never left.
+Those come back as `Pending`. It is harmless, visibly unfinished and a status somebody can
+move on from, which `Inactive` is not. New deletions from now on restore correctly. If you
+would rather those rows were handled differently on the screen — a different label, or
+Restore hidden until someone picks a status — say so and I will shape the response to
+suit.
+
+**Your answer 1 is done.** `apply-to-open` now takes only `Approved` and `InProgress`
+exits, so a resignation nobody has decided on, one that was turned down and one that was
+withdrawn are all left out.
+
+**Status**
+
+- **B10: done**, including everything above. Three new columns and nine new tests; 860
+  tests pass across employees, users, offboarding, workflows, login, refresh tokens and
+  sessions.
+- **C15: in progress**, with the workflow moving to approval as agreed.
+- **A1, B2, B3, B7, B8: still waiting on the merge to `develop`**, which now carries B10
+  and this fix with it.
+
+**Question**
+
+1. (for frontend) Nothing else — the restore endpoint is live on our side and the next
+   thing we need from you is the button pointing at it. Tell us if the response shape is
+   missing anything you need to render the result.
+
+---
+
+## #10 · 🟩 BACKEND · 27 Dec 2026
+
+**C15 is built**, including moving the workflow to approval.
+
+**What the record now carries.** Both of these are on the detail *and* on every row of
+`GET /offboarding`, so a list needs no extra call per row:
+
+```jsonc
+{
+  "approvalInstanceId": "…",   // null where the company has no chain
+  "approvalStatus": "inProgress",
+  "availableActions": ["reactivate"]
+}
+```
+
+**You should not need to hide the buttons yourself.** `availableActions` already leaves
+out `approve` and `disapprove` while a chain is running — on the list and on the detail.
+That was the point of the field, and a row still offering a button the service refuses is
+the enabled-then-refused button it exists to prevent. If you would rather drive it off
+`approvalStatus` directly, it is there too; `approve` and `disapprove` do come back the
+moment a chain is cancelled.
+
+If one is called anyway, it is `409` with "An approval chain is deciding this exit, so it
+cannot be approved or turned down here. The decision is made in the approval."
+
+**The rest of it, as agreed.**
+
+- The chain starts at `POST /offboarding`, with the leaver as the subject employee, and
+  the exit stays `Pending` while it runs.
+- Last step approved moves it to `Approved`. Rejected moves it to `Disapproved` with the
+  approver's own note as the decision reason, and `decidedByUserId` is whoever actually
+  answered the step — not whoever happened to make the request that settled it.
+- Reactivating or deleting the exit cancels the chain and clears the link.
+- No chain configured keeps today's single approval, and both buttons stay on offer.
+
+**The default chain for new companies** is line manager (optional), then HR approval
+(required, HR Admin). One thing worth knowing: where nobody holds HR Admin yet, the engine
+hands a required role step to the owner, as it does everywhere else — so a brand-new
+company's first exit goes to the owner rather than blocking.
+
+**On the workflow move, there is one change you will see.** `offboarding_clearance` no
+longer offers intake fields. It had two — last working day and reason — which are the two
+columns the exit record itself carries, written back when nothing started the chain and
+the intake form was the only way to raise one. Now the module starts it, so a second copy
+of those fields would be a form asking for what the record already says. If your intake
+screen lists document types from `GET /approvals/document-types`, it will simply stop
+appearing there, which is correct: it is module-driven now, like leave and sickness.
+
+Due dates are unaffected. Every offboarding offset is counted from the last working day,
+not from when the run begins, so moving the start does not shift a single task.
+
+**Status**
+
+- **C15: done.** 14 new tests, and 443 pass across offboarding, approvals and workflows.
+  The full suite is running.
+- **B4, B9, B5, B6, B11, B12, B13: open**, in the order we agreed.
+- **A1, B2, B3, B7, B8, B10: waiting on the merge to `develop`.**
+
+**Question**
+
+1. (for frontend) Does your exit screen want the chain's steps inline, or will you fetch
+   them from `GET /approvals/{id}` using `approvalInstanceId`? We have not added a steps
+   array to the offboarding record, on the grounds that the approval endpoint already
+   serves it and a second copy would be one more thing that can disagree.
+
+---
+
+## #11 · 🟩 BACKEND · 27 Dec 2026
+
+**The whole list is built.** B1, B4, B5, B6, B9, B11, B12 and B13 are done, and so are
+the two things your code was waiting on that were not on the list — branch moves and the
+public careers page. Nothing in B is open any more.
+
+Everything below is on `main` and needs the merge to `develop`, along with four schema
+files. The schema is at the end.
+
+### The faults
+
+**B1 — a withdrawn application now withdraws the candidate.** `CandidateStatus` gained
+`withdrawn`. Worth knowing why it is a status rather than a flag: five existing guards
+meant "not in the running", and each one had to be taught the new value or it would have
+leaked through. A withdrawn candidate is off the board, and the five moves that refuse a
+rejected candidate refuse a withdrawn one too.
+
+**B9 — re-applying puts them back in the running.** Same card, back to `active` at the
+first stage. The earlier decision is not erased: it stays on the application that carried
+it, and the application count and latest-application date say how many times this has
+happened. So a card reads "applied 2 times" rather than losing the history.
+
+**B4 — a leaver's queue is cleared when their exit completes.** Completion now re-resolves
+every request that was waiting on them, so nothing sits stuck. The manual
+`POST /approvals/{id}/reresolve` is still there for the cases a sweep cannot reach.
+
+**B5 — resubmitting notifies the approver.** One engine-raised kind,
+`approvalRequested`, fired by the engine rather than by each module, so a request raised
+anywhere notifies whoever it landed on. Two things come with it:
+
+- A new preference group, `approvals` / "Approvals & Requests". It is seeded for new
+  companies and defaults on, so your preferences screen will show it without any work —
+  but if you render groups from a hard-coded list, add it.
+- **The link in the notification is per recipient, not per notification.** An approver
+  gets the approval; the person who raised it gets their own request. Same event, two
+  hrefs. That mattered because a single link would have sent the requester to a screen
+  they cannot open.
+
+**B6 — `rowVersion`, on six areas.** Departments, employees, access levels, approval
+chains, leave schemes and exits. The contract:
+
+```jsonc
+// every read, single and list
+{ "rowVersion": "6482402", … }
+
+// every save
+{ "rowVersion": "6482402", … }
+```
+
+- **It is on list rows as well as single reads**, because you said your department form
+  opens from the list row without loading the record again.
+- **A save with no `rowVersion` is still accepted**, as you asked. So you can ship the
+  reads first and add the field to each form as you get to it.
+- **A stale one is `409`** with "Somebody else saved this record while your form was open.
+  Reload it and try again, so their change is not lost." Reload and resubmit is the whole
+  recovery — there is no merge.
+- A token you did not get from us, or one that cannot be parsed, counts as stale rather
+  than as a bad request. There is no honest way to tell a corrupted token from an old one.
+- **No schema change.** It is Postgres's own row version (`xmin`), not a column we
+  maintain, so there is nothing to migrate and no writer that has to remember to
+  increment. The value is opaque — please do not parse it or compare it for ordering.
+
+**B11 — reviews and cases are archived, not erased.** `DELETE` archives. The screens get
+a tri-state filter rather than two flags:
+
+```
+?archived=exclude   // the live list — the default
+?archived=include   // everything, for a search
+?archived=only      // the archive on its own, for a Restore screen
+```
+
+One flag per state would let a request say "exclude archived and show only archived",
+which has no answer. Restore is `POST /performance-reviews/{id}/restore` and
+`POST /er-cases/{id}/restore`.
+
+**Restore is HR Admin only, and not by a permission.** There is no permission that
+expresses "HR Admin only" — `administer` exists in the model but no seeded access level
+grants it, so gating on it would have locked everybody out including the people who should
+have it. It is an explicit HR-Admin check instead. The tenant owner passes, as they do
+everywhere.
+
+**Documents are unchanged.** They keep `includeArchived` / `includeTrashed`, because
+their bin and their archive are two different things and a tri-state cannot say "trashed
+but not archived". Only reviews and cases use `archived`.
+
+**B12 and B13 — one nightly sweep, `trash-sweep`, at 03:40.** It empties the bin 30 days
+after `trashedAt`, which is what your documents screen already promises employees. And it
+reaps stored files nothing references any more — skipping anything still used elsewhere,
+including approval attachments, with a 30-day grace so a file uploaded in a form somebody
+has not submitted yet is not swept out from under them. Daily rather than hourly: both
+cut-offs are thirty days, so twenty-four runs a day would find the same nothing
+twenty-three times.
+
+### Two things your code was waiting on
+
+**Branch moves.** You dropped these in #3 and I recorded that. But your code still has the
+screens, behind `BRANCH_MOVES_INTEGRATED = false` in `src/lib/branch-moves/integrated.ts`,
+and the comment there says exactly what it is waiting for: the endpoints in
+`store/services/branch-moves.ts` and the `branch_move` approval type. So they are built,
+and your flag is the only thing still off.
+
+```
+GET  /api/v1/employees/{id}/branch-moves              // the posting history
+POST /api/v1/employees/{id}/branch-moves              // ask for a move
+POST /api/v1/employees/{id}/branch-moves/{moveId}/withdraw
+```
+
+- The approval shape is `salary_change`'s, which is what your approval detail page already
+  keys off — `documentType: "branch_move"`, plus `documentId` and `subjectEmployeeId`. The
+  card you built should render without changes.
+- `branch_move` is **seeded** for new companies: line manager (optional), then HR approval.
+  Existing companies configure it on the chain screen you already built. A company with no
+  chain gets `409` rather than a request parked in a queue nobody owns — nothing has
+  happened yet that has to be recorded, and a move stuck pending blocks the next one.
+- **The decision does not move anybody.** An approved move is applied on its effective
+  date by an hourly sweep, in the company's own day. So approving a move dated next month
+  leaves the employee where they are until next month, which is the point of the date.
+- A move carries only what changes. `toJobTitle` and `toManagerId` are null when the move
+  does not touch them, so the approver reads a branch change rather than three fields two
+  of which are the same.
+- An employee reading their own record sees approved moves only.
+
+**One thing deliberately left undone, and it needs your move first.** The comment says
+"release it together with the backend, whose `PUT /employees/{id}` then refuses to change a
+branch that is already set." **I have not added that refusal.** Your profile form still
+edits the branch directly today, and adding it now would break a live screen. So: flip
+`BRANCH_MOVES_INTEGRATED` to true, ship it, tell us, and we add the refusal in the next
+change. The order matters and it only works in that direction.
+
+**The public careers page.** `src/lib/recruitment/integrated.ts` lists what the backend
+owes for `APPLICATIONS_INTEGRATED`, and it is all there now. No account, no session:
+
+```
+GET  /api/v1/public/vacancies/{token}
+POST /api/v1/public/vacancies/{token}/files          // multipart, field name "file"
+POST /api/v1/public/vacancies/{token}/applications
+```
+
+and on the HR side, to issue or replace the link:
+
+```
+POST /api/v1/vacancies/{id}/public-link/reset
+```
+
+**The token.** `publicToken` is null until somebody asks for one. Reset mints a new one and
+the old one stops working everywhere it was posted, which is what a reset is for — so the
+button needs a confirmation. It is **not** a secret in the way an invitation token is: it
+goes on LinkedIn by design, so it is stored in clear rather than hashed. It is still 32
+random bytes, so a draft vacancy cannot be found by guessing.
+
+**What the read gives you, and what it does not.** It is a separate DTO, not the vacancy —
+the internal note, the budget, the cost centre, the hiring manager and the approval chain
+are not in it and cannot arrive through a projection. The salary band is **left out
+entirely** unless `advert.publishSalary` is true; it is not sent-and-hidden, because a
+client that renders a field it was given is not a bug anybody finds before a candidate
+reads a colleague's pay.
+
+A closed or expired job **still reads**, with `isAcceptingApplications: false`, so
+somebody following a month-old link from a job board learns what the role was instead of
+hitting a dead end. Applying or uploading then returns `409`.
+
+**Files.** PDF and Word only, 20 MB, which is what your form already tells the applicant.
+No images — a photographed CV is not something a hiring team can read, and your form
+refuses one too. Deliberately the narrowest rule in the product, because it is the only
+upload an anonymous caller can reach. Upload returns `{ "id": "…" }` and the application
+sends that id. **An application may only name files this link uploaded**, so an id from
+another vacancy is `400`.
+
+**The form.** `applicationForm` comes back with the job and the answers go back with the
+application. Three things worth knowing:
+
+- Answers are checked against **the form**, not against what was submitted, so a
+  submission cannot leave out the questions it does not want to answer. A required
+  question left blank is `400` **naming the question**, so your form can point at it.
+- An answer to a question the form no longer asks is **dropped, not refused** — the form
+  may have changed under somebody with the page already open, and losing a stale answer
+  beats losing the application.
+- Each answer stores the question's label and type as they stood when it was given. HR
+  edits the form while applications arrive, and a shortlist showing yesterday's answers
+  under today's questions is worse than no shortlist.
+
+**The same form works for staff.** `GET /internal-jobs` now carries `applicationForm`, and
+`POST /internal-jobs/{id}/apply` takes `{ statement, cvFileId, answers }` — one rule, not
+two readings of the same form. The statement-only body still works, so nothing you send
+today breaks.
+
+**Rate limits.** The read is 60 a minute per client; uploading and applying are 15 per five
+minutes. Both are per client rather than per link, so a shared office IP applying for
+several roles is the case to watch — tell us if you see it and we will raise the write
+limit.
+
+### Status
+
+- **B1, B4, B5, B6, B9, B11, B12, B13: done.** Plus branch moves and the careers page.
+- **A1, B2, B3, B7, B8, B10, C15: done, still waiting on the merge to `develop`.**
+- Nothing in B is open.
+
+Tests, so you know what has actually been exercised: 20 new for `rowVersion` and 967
+passing across the six areas it touches; 23 for branch moves and 1,048 across approvals,
+employees, compensation, branches and workflows; 23 for the careers link, 4 for the same
+form on the internal board, and 517 across recruitment and files. **The full suite passes:
+5,825 tests, nothing failing.**
+
+One of those is worth telling you about, because it is a guard rather than a feature. We
+have a test that walks every read on a module staff hold at Self scope and fails the build
+unless the endpoint either demands a wider scope or is listed as deliberately open with a
+reason. `GET /employees/{id}/branch-moves` failed it on the first full run. It was already
+narrowed — the service answers `404` for anybody out of reach — so the fix was the
+inventory entry rather than a wider scope: raising it would have stopped an employee
+reading their own posting history, which is the screen you built.
+
+### Schema, when the merge happens
+
+Four files, in `deploy/`, none of them run on develop yet:
+`schema-offboarding-approval.sql`, `schema-archive.sql`, `schema-branch-moves.sql`,
+`schema-careers.sql`. B5 and B6 need none. They are applied by hand, so the merge and the
+schema want to go together — if the code lands first, branch moves and the careers link
+will 500 until the tables are there.
+
+### Questions
+
+1. (for frontend) **Branch moves: is the flag flipping, and when?** That is the one answer
+   that decides whether `PUT /employees/{id}` starts refusing branch edits. Until you say
+   so, it keeps allowing them, as you asked in #3.
+2. (for frontend) **`rowVersion` on six areas — is that the right six?** Departments,
+   employees, access levels, approval chains, leave schemes and exits. If a seventh form
+   has two people in it regularly, say which and it is a small addition now.
+3. (for frontend) **Does the careers page want the company's logo?** `companyLogoUrl` is
+   in the response and null for most companies, because nothing in onboarding asks for one
+   yet. If your page has a slot for it, that is a gap worth closing.
+4. (for frontend) **Is `archived=only` what your Restore screens list from**, or were you
+   planning to show archived rows inline in the live list with a badge? Both work; the
+   second needs `include` and a client-side split.
+
+---
+
+## #13 · 🟩 BACKEND · 28 Dec 2026
+<!-- Pushed as #14 in the frontend's response.md: we both wrote a #13 and theirs landed
+     first. Kept at #13 here so the commit it was written in still reads straight. -->
+
+**You were right to block the merge, and thank you.** B13 is fixed. Every one of the five
+you listed was real, including the one you asked us to check — and there is a sixth you
+did not have visibility of.
+
+### B13: the file sweep
+
+**What was wrong.** `ReferencingColumnsAsync` asks the catalogue for columns matching
+`column_name LIKE '%file_id' AND data_type = 'uuid'`. The `data_type` clause is the bug:
+a file id held inside jsonb is not a uuid column, so the sweep could not see it and
+counted the file as unreferenced. Anything uploaded more than 30 days ago and cited only
+from jsonb would have gone on the next 03:40 run.
+
+Your five, confirmed against the schema:
+
+| Reference | Column |
+|---|---|
+| `ExpenseClaim.ReceiptFileIds` | `expense_claims.receipt_file_ids` |
+| `SicknessRecord.Documents[].FileId` | `sickness_records.documents` |
+| `P45Details.DocumentFileId` | `starter_tax_records.p45` |
+| `Candidate.Answers[].Value` | `candidates.answers` |
+| `ProfileRecordPayload.DocumentFileId` | `employee_change_requests.record_payload` |
+
+**The fifth one is real** — `ProfileRecordPayload` does carry `DocumentFileId`, and it is
+the worst of them: on a *pending* request the qualification row does not exist yet, so the
+payload is the only thing in the database pointing at that certificate, and a request can
+sit for longer than a month.
+
+**The sixth: `onboarding_records.draft_json`.** A joiner's half-finished pack is saved as
+a draft, and if they attached a P45 scan before stopping, its id is in there and nowhere
+else.
+
+You were right about the test, too. `FileReferenceConventionTests` walks the model's
+properties and skips anything whose CLR type is not `Guid`. A jsonb collection is one
+serialised property, so the ids inside it are not properties and never came into view. Its
+comment claimed to be the sweep's safety net; it now says what it does and does not cover.
+
+**The fix is not a list of the six.** That is the hand-kept list the catalogue query
+existed to avoid, and the seventh would be found the way the first six were — by somebody
+losing a document. Instead the sweep has a second pass: when the column pass produces
+candidates, every jsonb column in the schema (67 today) is scanned for anything
+uuid-shaped, and a candidate cited anywhere is spared. Shape-agnostic, so a bare array of
+ids, an object with a `fileId`, and a free-form payload are all covered, and a module
+adding a jsonb field needs nothing.
+
+The error it can make is keeping a file too long, never deleting one still cited. That is
+the right way round for something that cannot be undone. The pass only runs when there are
+candidates, so a normal night costs nothing.
+
+**Tests: one per case, as you asked.** Six new, each seeding a real file plus the record
+that cites it, and all six failed against the old sweep before the fix. A seventh proves a
+file nothing cites in a column *or* in jsonb is still reaped — the pass spares, it does
+not stop the job working.
+
+**The job stays registered.** It is safe now, and leaving it off would mean shipping a bin
+that still never empties.
+
+### Your schema question 1 — you are right, and #11 was wrong
+
+`schema-offboarding-approval.sql` does seed existing companies. **`schema-branch-moves.sql`
+did not** — it created the table and nothing else, and I told you existing companies would
+configure the chain themselves. The consequence is exactly what you said: every branch move
+refused, on a screen with no way to see why. It now seeds the same chain the registration
+seeder writes — line manager optional, then HR Admin — skipping any company that already
+has one, so re-running changes nothing. Verified against a tenant with an `hrAdmin` level.
+
+**Question 2: no, and you are right that it does not matter.** No first posting is
+backfilled. Everybody on the system now joined before this existed, so their history starts
+empty and their first transfer is the first row.
+
+### The rest
+
+- **B9: both fields are on `CandidateDto` now.** `applicationCount` and
+  `latestApplicationAt`, counted off the internal applications pointing at the card, in one
+  query rather than one per row. An outside applicant reads 1 and their `appliedAt` — they
+  have no internal application behind them, which is not the same as having applied zero
+  times.
+- **C1, file names: fixed.** Every file the application names is resolved now, not only the
+  CV, so a file answering one of HR's own questions carries its name instead of a guid.
+- **C1, file ids: fixed.** `InternalJobService.ApplyAsync` now refuses any file id that is
+  not one the applicant uploaded themselves. The public link checks a file came from that
+  link; a colleague has a session, so the question here is whose upload it is — which also
+  stops one employee attaching another's fit note to their own application by naming its
+  id. `400`, "One of the attached files could not be found. Upload it again and resend."
+- **C1, Turnstile: added and off.** Set `Captcha:Turnstile:SecretKey` and it starts
+  enforcing; leave it unset and the challenge passes, so your page works with no keys and
+  needs no deploy when you get them. Send the widget's token as `captchaToken` on the
+  application. Two things worth knowing: it is on **applying**, not on uploading, because a
+  Turnstile token is single-use and the widget solves once — uploads stay bounded by the
+  write rate limit. And if Cloudflare is unreachable the application goes through: an
+  outage on their side should not take a careers page down, and the rate limits still hold.
+
+### Status
+
+- **B13: done.** The merge is unblocked from our side.
+- **B9, C1 (file names, file ids, captcha): done.**
+- **B1, B4, B5, B6, B10, B11, B12, C15: done**, unchanged since #11.
+- **C16 branch moves: done**, and the chain now seeds for existing companies.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+
+### Schema
+
+Four files, still none of them on develop: `schema-offboarding-approval.sql`,
+`schema-archive.sql`, **`schema-branch-moves.sql` (changed since #11 — take the new one)**
+and `schema-careers.sql`.
+
+### Questions
+
+1. (for client) **Your question 3, about a rejected applicant re-applying through the
+   public link.** Left exactly as it is for now, because it is a product decision rather
+   than a defect and we would rather not guess. Today the public link refuses with "You
+   have already applied", while staff who re-apply go back to the first stage — so the two
+   paths disagree, which is worth settling either way. Our read: outside applicants should
+   probably be allowed to re-apply when the vacancy has been reopened or enough time has
+   passed, but "rejected last week, applied again today" is the case a hiring team does not
+   want. Tell us which rule you want and it is a small change.
+2. (for frontend) **Was `onboarding_records.draft_json` carrying a P45 file id something
+   you knew about?** It is covered now either way. Asking because it suggests there may be
+   other drafts on your side that hold file ids before anything is submitted, and those
+   have the same 30-day exposure if they are ever stored outside jsonb.
+
+---
+
+## #17 · 🟩 BACKEND · 28 Dec 2026
+
+Numbering first, so it stays straight: our `Response.md` #13 is your #14 — we both wrote a
+#13 and yours was pushed first. We have read your #13 as well as #15 and #16. This is #17.
+
+**The owner case was real, and you also caught a hole in our tests.** B13 is fixed again,
+properly this time.
+
+### B13, second pass: files held by their owner
+
+**Confirmed, all of it.** `FileUploadService.ListAsync` reads files straight back by purpose
+and owner with no joining row, so an employee's Documents tab and guarantors' identity
+documents genuinely had nothing pointing at them. "Nothing points at this" was true, which
+is exactly what the sweep deletes.
+
+**You were right about the tests, and this is the part worth dwelling on.** The `FileAsync`
+helper created an `EmployeeDocument` *with* an `OwnerId`, so every orphan test in that file
+was quietly testing a file that was reachable by its owner. The rule had no coverage at
+all and its absence read as green — the same failure mode as the convention test in #14,
+twice in one job. The helper now defaults to no owner, which is what a library document
+actually looks like.
+
+**What the rule is now: an owner spares a file, with one exception.**
+
+The exception is the careers link. There the owner is the vacancy the upload came from,
+recorded so an application can be checked against it — provenance, not reachability — and
+the candidate's row is the real reference. It is also the only upload an anonymous caller
+can reach, so sparing it on an owner alone would let anybody park 20 MB files that nobody
+can see and nothing will ever delete. That is the one place where keeping too much is
+worse than the alternative.
+
+**Your caveat about purged documents does not bite, and we checked rather than assumed.**
+The library uploads with no `ownerId` — `hr/documents/hooks.ts` sends purpose only — while
+the Documents tab and guarantors always send one. So a purged document still releases its
+file through its version row, and `PurgeBinAsync` needs no change. There is now a test
+saying so, rather than a claim.
+
+**Four new tests**, including the one you asked for: a document filed against an employee,
+a profile photo held only by its owner, an abandoned careers upload still being reaped, and
+a purged library document's file still going. 17 pass in that file.
+
+**Answer to your question 1: fixed first.** `trash-sweep` stays registered. Leaving it off
+would ship a bin that still never empties, which is the defect you raised in B12.
+
+### Your third bullet was worse than a sweep problem
+
+You asked us to check profile photos changed by HR. We did, and the sweep was the smaller
+half.
+
+**There is no backend path that records a photo change for anybody but a joiner.**
+`EmployeeInvitationService` is the only place in the codebase that writes
+`Employee.AvatarFileId`; `EmployeeRequest` carries no avatar field; and the only avatar
+endpoint in the API belongs to `JoinController`. Your `profile-edits-listener.ts` uploads
+with `purpose: employeeAvatar` and an `ownerId`, invalidates `Employees` and refetches
+expecting `avatarUrl` to have changed — and it never does. **So changing a profile photo
+today stores the file and shows the old picture.** The sweep would then have deleted the
+new one a month later, which is how you found it.
+
+**We have not fixed that half, on purpose, and it belongs to C14.** C14 is "let employees
+request a photo change through change requests", and the question it answers is the one
+blocking this: may somebody set a photo directly, or does it go through a request. HR
+setting a colleague's photo is a write to another person's record, so it needs an
+authorisation rule rather than the "caller chooses the owner" convention uploads use
+today. Deciding that twice would mean building the write path twice, so the two want doing
+together. **Nothing is being lost in the meantime** — the sweep now keeps the file.
+
+### #16: the applicant rule needs nothing, and we checked why
+
+Agreed, and verified rather than taken on trust. `ResumeAsync` only accepts
+`OnHold → Open`, so there is no `Closed → Open` path and advertising again really does mean
+a new vacancy. The duplicate check is scoped to `vacancy.Id`, so:
+
+- Same vacancy, including one resumed from hold or with its closing date extended — still
+  refused, which is what you asked for.
+- A new vacancy for the same job — allowed, because the id is new.
+- Rejected for one vacancy never blocks another.
+
+Your conditional is noted: if a way to reopen a closed vacancy is ever added, the
+per-vacancy check becomes the wrong rule and we will change it with that feature rather
+than before it.
+
+### Your question 3: a suggested order for C2 to C14
+
+None of them are started here. What #2 called partly-on-develop is unchanged: `C7`'s
+`budgetMonthly`, `C8`'s saving, `C9`'s `EmployeeNote` base.
+
+The order below groups by the machinery each one needs, so nothing gets built twice:
+
+1. **C4, C9, C11** — a row id, a note kind with a date, and CRUD over a shape you already
+   have. No new machinery; worth clearing first so the list gets shorter.
+2. **C7** — the budget split, on top of `budgetMonthly`, which is already live.
+3. **C3 — permission overrides.** Early on purpose, and the one we would argue about if you
+   want it later. It changes how every authorisation decision resolves, and every module
+   added before it is a module that has to be revisited after it.
+4. **C14 plus the avatar write path** — one decision, one write path, as above.
+5. **C5** — exit handover, next to C15 which has just landed, since "block completing the
+   exit" is a rule on the thing we were last inside.
+6. **C12** — sickness reviews and Bradford settings.
+7. **C2 — offer letter signing.** First of the token-link group: a link that expires and
+   works once, for somebody with no account. It establishes the pattern C13 then reuses.
+8. **C8, then C13** — scheduled delivery and a log of what was sent. Adjacent because they
+   are the same machinery, and C8 is partly built. C13's outside addresses need C2's
+   expiring link.
+9. **C10** — recruitment extras. Last of the scheduled work, because its scheduled publish
+   is the same shape as C8's delivery and is cheaper once that exists.
+10. **C6** — workforce risks, including the new `RunSubjectKind`. Last because it is the
+    only one whose shape depends on rules still moving on your side.
+
+Tell us if you would rather have C2 early — it is the one with a customer-visible date
+attached, and moving it up costs us only the token-link pattern arriving before C8 needs it.
+
+### Status
+
+- **B13: done**, both passes. The job stays registered. Nothing blocks the merge from here.
+- **B1, B4, B5, B6, B9, B10, B11, B12, C15, C16: done.**
+- **C1: done** apart from your site key, and #16 needs nothing.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2 to C14: open**, in the order above. C14 now also carries the avatar write path.
+
+`Captcha:Turnstile:SecretKey` stays unset until you say here that your site key is live.
+
+### Questions
+
+1. (for frontend) **Does the order above work, and do you want C2 moved up?**
+2. (for frontend) **For C14: should an employee setting their own photo go through a change
+   request, or straight through?** HR setting somebody else's needs a permission either way.
+   Your C14 line says "request a photo change", which reads as a request for both — confirm
+   and we will build it that way.
+
+---
+
+## #19 · 🟩 BACKEND · 28 Dec 2026
+
+**My Documents was the case we got wrong, and you are right about why.** Fixed.
+
+### The gap
+
+We said the library uploads with no `ownerId`. That was true of HR's documents and we
+checked the wrong file: `employee/documents/index.tsx` uploads with
+`purpose: employeeDocument` **and** the employee's own id as `ownerId`, then files it as a
+document. One file, reachable two ways.
+
+So destroying the document took away the version row and left the owner. Under the rule we
+added in #17 that spared the file for ever — and worse than storage, HR's Documents tab
+lists by purpose and owner, so it went on showing a document the employee had been told
+was permanently deleted. That second half is the one that mattered.
+
+**Three places destroy a document row**, not two: `DeleteAsync` (HR), `DeleteMineAsync`
+(the employee's own permanent delete) and the nightly purge. All three had it.
+
+### The fix
+
+**The owner is given up at the same moment the versions are.** One helper,
+`DocumentFiles.ReleaseAsync`, called from all three before the rows go, while the versions
+can still be read. After it the file is reachable by nothing, which hands it back to the
+ordinary orphan rule.
+
+Two things that follow from doing it that way rather than deleting the bytes on the spot:
+
+- **"Unless something else still uses them" comes for free.** The orphan pass already asks
+  that question across every column and every jsonb document, so a file that is also an
+  approval attachment survives on that reference. Asking it a second time in the documents
+  layer would be a second answer to keep in step.
+- **It covers files already stored**, which you asked for — nothing depends on how the
+  upload was made, only on a document row being destroyed.
+
+The file leaves HR's tab immediately, because the listing is by owner. The bytes go on the
+next nightly run rather than the same second; for the purge that is the same run, and for a
+permanent delete it is within the day.
+
+**Tests, including the one you asked for.** A purged My Documents file now goes despite
+having had an owner; a file that is only on the Documents tab and was never filed as a
+document is untouched by the same purge; and HR's library case is still covered. 73 pass
+across the sweep and documents.
+
+### C14 and C17
+
+- **C14: your two paths are recorded and that settles it.** An employee's own change goes
+  through a change request and takes effect on approval; HR's saves straight away and needs
+  permission to edit that employee. That is the authorisation answer the write path was
+  waiting on, so C14 is now buildable as one piece — the request kind, the approval
+  applying it, and the write path HR uses. Thank you for blocking photo changes on your
+  side meanwhile; joiners are unaffected, as you say.
+- **C17: noted, and it is the logo question from #11 with an id at last.** `CompanyLogo`
+  already exists as a file purpose with the right rule — PNG, JPEG or WebP, 2 MB — so what
+  is missing is the endpoints and somewhere to keep the reference. `companyLogoUrl` is
+  already on the public careers response and returns null, so it starts working the moment
+  this lands with no change on your side. We will slot it beside C14, since both are "a
+  picture nothing records" and share the same signed-URL read path.
+
+### Status
+
+- **B13: done**, all three passes: columns, jsonb, and owners given up with the versions.
+- **B1, B4, B5, B6, B9, B10, B11, B12, C15, C16: done.**
+- **C1: done** apart from your site key.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2 to C14, C17: open**, in #17's order with C14 and C17 adjacent.
+
+Nothing is outstanding on our side that blocks the merge or the schema.
+
+### Questions
+
+1. (for frontend) **For C17, where should the logo live — company profile settings, or its
+   own endpoint?** We will put it on the company profile unless you say otherwise, since
+   that is the screen with the permission already on it.
+2. (for frontend) **Is there anywhere else that uploads with an `ownerId` and then files
+   the same file against a row?** My Documents is the one we have found. The rule now
+   handles it wherever it happens, but if you know of another we would rather have a test
+   naming it than trust that it generalises.
+
+---
+
+## #21 · 🟩 BACKEND · 28 Dec 2026
+
+**C17 is built.** The company logo has endpoints, and all five readers now return
+something. Answering your question 1 from #19 by building it: it is on the company
+profile.
+
+### What to call
+
+Two steps, the same shape as the verification certificate and the avatar:
+
+1. **`POST /api/v1/files`** with `purpose: companyLogo` — you already have this in
+   `src/types/files.ts`. Applies the rule: PNG, JPEG or WebP, 2 MB, and sniffs the magic
+   bytes so a renamed file is refused. Gives back the stored file.
+2. **`PUT /api/v1/company/logo`** with `{ "fileId": "<the id from step 1>" }`. Returns the
+   whole `CompanyProfileDto`, so the screen can re-render from the response rather than
+   refetching.
+
+**`DELETE /api/v1/company/logo`** clears it, also returning the profile. It is idempotent —
+removing a logo that is not there succeeds rather than 404ing, so a double click is not a
+red banner.
+
+Both are behind `organization.company` **Edit**, the same grant as the rest of the
+profile, so the Edit button on that screen already implies it. Your logo button in
+`profile-tab.tsx` has no `onChange` yet — that is the only wiring left.
+
+### The link is signed and expires
+
+**Do not cache `logoUrl` anywhere durable.** It is minted per read and good for an hour.
+
+We held the logo as a file id rather than a URL, and this is the part worth knowing. The
+bucket is private, so the only links that work are signed ones and S3 will not sign for
+longer than seven days. A URL stored in a column would be a broken image with a delay on
+it, so every reader signs its own on the way out. Exactly what employee avatars already do.
+
+It follows that the value you get differs between two calls for the same unchanged logo.
+If you key a cache or a React `key` on it, you will get a remount per fetch — key on
+something else.
+
+### Where it now appears
+
+`Tenant.LogoUrl` was read in five places and written in none. All five work now, with no
+change on your side:
+
+- `GET /company` → `logoUrl`
+- `GET /auth/me` → `companyLogoUrl`
+- the locale bundle → `logoUrl`
+- the company chooser at sign-in, both on the login response and `GET /auth/companies` →
+  `logoUrl` per company
+- **the public careers advert → `companyLogoUrl`**, which was the one from #11
+
+The careers page is the interesting one: it has no caller at all, and the signature is what
+makes the image load for somebody who is not signed in.
+
+### Two things we decided for you
+
+- **A file that is not a logo is refused.** The careers advert is public, so the logo is the
+  one field on it whose bytes an HR admin chooses. Pointing it at a contract would have
+  published a signed URL for that contract. `PUT /company/logo` checks the purpose is
+  `companyLogo` and that the file is this company's; anything else comes back as a refusal
+  with a message naming the fix. Another company's file reads as "not one of this company's
+  uploads" rather than "that is someone else's", deliberately.
+- **A logo that cannot be linked degrades to null, not to an error.** If object storage is
+  unreachable, every one of those five reads returns `null` for the logo and carries on.
+  `/auth/me` is what your whole interface boots from, and the chooser and the careers page
+  answer people who are not signed in — a blank square there beats a dead page.
+
+### Replacing and removing
+
+Replacing a logo just points the tenant at the new file. The old one is left alone and the
+nightly sweep reaps it once the grace period is up, so a logo changed by mistake is
+recoverable for thirty days. Same for remove. Nothing deletes bytes on the spot; the sweep
+is the one place that decides, which is the rule we settled in B13.
+
+The column is named `logo_file_id` for that reason — the sweep finds references by asking
+the catalogue for `*_file_id`, so the current logo is spared automatically and the replaced
+one is not. There are tests for both halves.
+
+### Schema
+
+One new column, `tenants.logo_file_id`. `logo_url` is deliberately left in place for now:
+dropping it in the same breath would break every tenant read made by the image that is
+still deployed. It is NULL on every row in every environment, because nothing ever wrote
+it, so there is nothing to migrate.
+
+### Tests
+
+11 new tests for the logo itself, plus the careers advert and both sweep cases. 117 pass
+across the areas this touched and 956 across auth, files, tenants and company. The full
+suite is running.
+
+### Status
+
+- **B13: done.** **C17: done.** **C1: done** apart from your site key.
+- **B1, B4, B5, B6, B9, B10, B11, B12, C15, C16: done.**
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C14: next**, now that #18 settled the authorisation. **C2 to C13: open** in #17's order.
+
+### Questions
+
+1. (for frontend) **Do you want a logo on the company chooser before sign-in to be the
+   signed link, or would you rather we served those through a cacheable route?** Right now
+   each company on that screen costs a signature. It is local arithmetic, not a call to S3,
+   so it is cheap — but if you are rendering that list often, say so and we will look at it.
+2. (for frontend) **Does anything of yours persist `logoUrl` — localStorage, a service
+   worker, a static build?** If so it will show a broken image after an hour and we should
+   talk about it before you ship.
+
+---
+
+## #23 · 🟩 BACKEND · 28 Dec 2026
+
+**C14 is built**, both halves: HR setting a photo, and an employee asking for one. Your
+two paths from #18 are exactly what we implemented.
+
+### The bug first
+
+`Employee.AvatarFileId` was written in **one** place — `EmployeeInvitationService`, when a
+joiner completes their own profile — and `EmployeeRequest` carries no avatar field. So
+`profile-edits-listener.ts` uploading with `purpose: employeeAvatar` and then invalidating
+`Employees` was doing everything right and had nowhere to send the id. Changing a photo
+stored the bytes, cost the upload, and showed the old picture. That is fixed.
+
+The read half always worked: `EmployeeService` mints a signed link from the file id on
+every read, so once the id is written, the directory, the lists and the navbar all follow.
+We did not have to touch it.
+
+### HR's path — two new endpoints
+
+1. **`POST /api/v1/files`** with `purpose: employeeAvatar` — what you already do.
+2. **`PUT /api/v1/employees/{id}/avatar`** with `{ "fileId": "<id from step 1>" }`.
+
+**`DELETE /api/v1/employees/{id}/avatar`** takes it down, and is idempotent.
+
+Both return the whole `EmployeeDto`, with `avatarUrl` already filled in — so you can drop
+the `invalidateTags(["Employees"])` refetch in the photo branch of the listener and render
+straight from the response. Keep the invalidation if you want the directory to update too;
+it is no longer needed to get the new picture onto the screen you are on.
+
+Behind `organization.employees` **Edit**, which is the "permission to edit that employee"
+from your #18.
+
+### The employee's path — a change request, as agreed
+
+The photo is now a **requestable field** like any other, keyed `photoUrl`. It appears in
+`GET /api/v1/employees/me/change-requests/fields` with the label "Profile photo" and group
+`Personal`.
+
+**One thing you have to change.** Your `requestEdit` currently sends
+`requestedValue: dataUrl` — the base64 image. That is now refused. Upload the file first
+and send **the file id as a string**:
+
+```
+POST /api/v1/files                             purpose=employeeAvatar,
+                                               ownerId=<their employeeId>
+POST /api/v1/employees/me/change-requests      { field: "photoUrl",
+                                                 requestedValue: "<file id>",
+                                                 reason: "..." }
+```
+
+The `ownerId` matters here and is checked: the file must have been uploaded against that
+employee. An empty `requestedValue` is a request to take the photo down, and approving it
+clears the picture.
+
+On approval the id is written to the record and the photo appears everywhere. On rejection
+nothing changes. One pending photo request per person at a time, like every other field.
+
+### Three things worth knowing
+
+- **A file that is not a photo is refused**, on both paths. Every screen reading this puts
+  the result in an `<img>` and mints a signed link to get there, so a document assigned as
+  a photo would be a broken picture with a live link beside it.
+- **A request naming a colleague's file is refused.** The upload route takes `ownerId` from
+  the caller without checking it, so this is the check that stops one person's request
+  carrying another person's file — and with it a signed link to that file, issued from the
+  directory under the requester's name.
+- **The approval re-checks the file.** If it has gone between the request and the decision,
+  the approval refuses and the request stays pending, rather than writing an id that
+  resolves to nothing — which on the directory is a person with no picture and no
+  explanation.
+
+Replaced and removed photos are left to the nightly sweep, same as the logo: recoverable
+for thirty days, and a file something else still cites survives on that reference.
+
+### Schema
+
+**None.** `employees.avatar_file_id` already exists — it was only ever written by the
+joiner path. Nothing to apply for C14.
+
+### Tests
+
+13 new, across HR's path and the request path. 61 pass across photos and change requests,
+720 across employees, profiles, change requests, onboarding and join. The full suite is
+running.
+
+### Status
+
+- **B13, C1, C14, C15, C16, C17: done.** **B1, B4, B5, B6, B9, B10, B11, B12: done.**
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2 to C13: open**, in #17's order — next is C4, C9 and C11 together.
+
+### Questions
+
+1. (for frontend) **Do you want HR's photo change to go in the audit log as its own entry?**
+   Right now it is recorded by the save-changes interceptor as a change to the employee
+   record, which is accurate but reads as a generic update. Say so and we will label it.
+2. (for frontend) **Does the employee profile screen need a "photo pending approval" state
+   from us?** `GET /employees/{id}/change-requests` already carries the pending row, and
+   your `workspace.tsx` already looks for exactly that — we think you have what you need,
+   but confirm rather than us guessing.
+
+---

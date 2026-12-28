@@ -56,6 +56,7 @@ public static class DependencyInjection
             .AddInterceptors(provider.GetRequiredService<Audit.AuditSaveChangesInterceptor>()));
 
         services.AddScoped<ITenantRepository, TenantRepository>();
+        services.AddScoped<ITenantLogoLinker, Tenancy.TenantLogoLinker>();
         services.AddScoped<ITenantSlugGenerator, TenantSlugGenerator>();
         services.AddScoped<Authorization.AccessLevelSeeder>();
         services.AddMemoryCache();
@@ -86,6 +87,7 @@ public static class DependencyInjection
         services.AddScoped<Application.Approvals.IApprovalDelegationService, Approvals.ApprovalDelegationService>();
         services.AddScoped<Approvals.ApprovalTemplateSeeder>();
         services.AddScoped<Approvals.ApprovalAttachmentLinker>();
+        services.AddScoped<Approvals.ApprovalNotices>();
         services.AddScoped<Leave.LeaveSeeder>();
         services.AddScoped<Attendance.WorkScheduleSeeder>();
         services.AddScoped<Leave.LeaveYearResolver>();
@@ -94,6 +96,11 @@ public static class DependencyInjection
         // "Today, where the company is." Scoped because it remembers the zone for the
         // company it was asked about, and a request serves one company.
         services.AddScoped<Common.TenantDay>();
+
+        // Opening and shutting somebody's way in, as one answer rather than one per
+        // module. Offboarding had the only correct version and kept it private, so
+        // deleting an employee closed nothing.
+        services.AddScoped<Common.AccountDoor>();
 
         // Keeps a staff applicant's own view level with the candidate record the
         // hiring team is working.
@@ -133,6 +140,9 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Compensation.ICompensationService,
             Compensation.CompensationService>();
+        services.AddScoped<
+            Application.Organisation.IBranchMoveService,
+            Organisation.BranchMoveService>();
         services.AddScoped<
             Application.Documents.IDocumentService, Documents.DocumentService>();
         services.AddScoped<
@@ -274,6 +284,10 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Recruitment.ICandidateService, Recruitment.CandidateService>();
         services.AddScoped<
+            Application.Recruitment.IPublicVacancyService, Recruitment.PublicVacancyService>();
+
+        AddCaptcha(services, configuration);
+        services.AddScoped<
             Application.Recruitment.IInterviewService, Recruitment.InterviewService>();
         services.AddScoped<
             Application.Recruitment.IRecruitmentSettingsService,
@@ -293,6 +307,14 @@ public static class DependencyInjection
             Application.Approvals.IApprovalObserver, Onboarding.OnboardingApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Compensation.SalaryApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Offboarding.OffboardingApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Organisation.BranchMoveApprovalObserver>();
+
+        // Starting the exit workflow, which both routes to the same decision need: the
+        // module's own approve button and the last step of a chain.
+        services.AddScoped<Offboarding.ExitWorkflow>();
         services.AddScoped<Application.Platform.IPlatformService, Platform.PlatformService>();
         services.AddScoped<ICurrentEmployee, Common.CurrentEmployee>();
         services.AddScoped<IAssetService, AssetService>();
@@ -308,6 +330,7 @@ public static class DependencyInjection
         // The one copy of "which employees does this scope reach", used by every
         // register that narrows.
         services.AddScoped<Authorization.EmployeeReach>();
+        services.AddScoped<Authorization.HrAdmins>();
 
         services.AddScoped<Reports.ReportRowProviders>();
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();
@@ -391,6 +414,28 @@ public static class DependencyInjection
     // join request, not merely the uploads.
     // Slack when a webhook is configured, nothing otherwise.
     //
+    // The careers link's captcha, off until somebody configures a secret.
+    //
+    // Same shape as alerting below, and for the same reason: off is a registration rather
+    // than a flag each caller tests. A missing secret means the challenge passes, so the
+    // page works with no keys and starts enforcing the moment they are set — no deploy,
+    // no code change, and nothing to remember to turn on.
+    private static void AddCaptcha(IServiceCollection services, IConfiguration configuration)
+    {
+        if (string.IsNullOrWhiteSpace(configuration["Captcha:Turnstile:SecretKey"]))
+        {
+            services.AddSingleton<Application.Common.ICaptchaVerifier, Common.NoCaptcha>();
+            return;
+        }
+
+        // Short timeout. An applicant is waiting on this, and Cloudflare being slow must
+        // not hold the request open — the verifier treats an outage as a pass.
+        services.AddHttpClient(Common.TurnstileVerifier.HttpClientName, client =>
+            client.Timeout = TimeSpan.FromSeconds(5));
+
+        services.AddSingleton<Application.Common.ICaptchaVerifier, Common.TurnstileVerifier>();
+    }
+
     // Decided here rather than inside the sink so the no-op is a real registration: a
     // caller asking "is alerting on" each time is a caller that can forget to.
     private static void AddAlerting(IServiceCollection services, IConfiguration configuration)

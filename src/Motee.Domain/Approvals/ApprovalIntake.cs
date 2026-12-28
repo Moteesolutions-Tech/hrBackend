@@ -66,6 +66,7 @@ public static class ApprovalIntake
         ApprovalDocumentTypes.WorkforceRequest,
         ApprovalDocumentTypes.SicknessAbsence,
         ApprovalDocumentTypes.SalaryChange,
+        ApprovalDocumentTypes.OffboardingClearance,
     ];
 
     public static bool IsModuleDriven(string? documentType) =>
@@ -98,13 +99,12 @@ public static class ApprovalIntake
                 Date("endDate", "End date"),
             ],
 
-            [ApprovalDocumentTypes.OffboardingClearance] =
-            [
-                Date("lastDay", "Last working day", required: true),
-                Choice("reason", "Reason",
-                    ["Resignation", "Dismissal", "Redundancy", "Retirement", "End of contract"]),
-            ],
-
+            // No schema for offboarding_clearance. It had one — last day and reason —
+            // which are the two columns the offboarding record itself carries, written
+            // when nothing started the chain and the intake form was the only way to
+            // raise one. Now that the module starts it, a second copy of those fields
+            // would be a form asking for what the record already says, and whichever
+            // answer somebody typed here would be the one nothing acts on.
             [ApprovalDocumentTypes.PromotionRequest] =
             [
                 Text("newTitle", "Proposed new title", required: true),

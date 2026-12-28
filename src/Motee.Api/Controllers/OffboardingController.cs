@@ -159,8 +159,10 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
             or OffboardingOutcome.EmployeeNotFound
             or OffboardingOutcome.ClearanceItemNotFound => MoteeStatusCodes.NotFound,
         OffboardingOutcome.AlreadyOffboarding => MoteeStatusCodes.Conflict,
-        OffboardingOutcome.NotAllowed => MoteeStatusCodes.Conflict,
+        OffboardingOutcome.NotAllowed
+            or OffboardingOutcome.AwaitingApproval => MoteeStatusCodes.Conflict,
         OffboardingOutcome.ReasonRequired => MoteeStatusCodes.InvalidRequest,
+        OffboardingOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -178,6 +180,14 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         OffboardingOutcome.NotAllowed =>
             "That is not possible for this record in its current state.",
         OffboardingOutcome.ReasonRequired => "A reason is required when turning down an exit.",
+
+        // Names the chain rather than only refusing, because the caller has a button in
+        // front of them that looks like it should work: the approval is on the record
+        // and the screen can show whose desk it is on.
+        OffboardingOutcome.AwaitingApproval =>
+            "An approval chain is deciding this exit, so it cannot be approved or turned "
+            + "down here. The decision is made in the approval.",
+        OffboardingOutcome.StaleVersion => StaleRecord,
         _ => "Could not update the offboarding record.",
     };
 }

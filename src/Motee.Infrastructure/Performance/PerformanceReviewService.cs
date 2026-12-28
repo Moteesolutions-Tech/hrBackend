@@ -14,6 +14,8 @@ internal sealed class PerformanceReviewService(
     ICurrentEmployee currentEmployee,
     ICurrentTenant currentTenant,
     Authorization.EmployeeReach reach,
+    Authorization.HrAdmins hrAdmins,
+    IRequestContext requestContext,
     TimeProvider timeProvider) : IPerformanceReviewService
 {
     public async Task<IReadOnlyList<PerformanceReviewDto>> MineAsync(
@@ -24,9 +26,12 @@ internal sealed class PerformanceReviewService(
             return [];
         }
 
+        // Archived ones left out, and no filter offered here: an employee's own list is
+        // what they are being asked to write, and HR putting an old cycle away is
+        // precisely the act of saying it is no longer that.
         List<PerformanceReview> mine = await dbContext.PerformanceReviews
             .AsNoTracking()
-            .Where(review => review.EmployeeId == employeeId)
+            .Where(review => review.EmployeeId == employeeId && review.ArchivedAt == null)
             .OrderByDescending(review => review.DueDate)
             .ToListAsync(cancellationToken);
 
@@ -133,6 +138,13 @@ internal sealed class PerformanceReviewService(
         DateOnly today = await TodayAsync(cancellationToken);
 
         IQueryable<PerformanceReview> source = dbContext.PerformanceReviews.AsNoTracking();
+
+        source = query.Archived switch
+        {
+            ArchiveFilter.Only => source.Where(review => review.ArchivedAt != null),
+            ArchiveFilter.Include => source,
+            _ => source.Where(review => review.ArchivedAt == null),
+        };
 
         // Before the caller's own filters: reach is not something a filter can widen.
         if (!viewer.ReachesEveryone)
@@ -376,7 +388,7 @@ internal sealed class PerformanceReviewService(
         return ReviewResult.Ok((await DescribeAsync([review], cancellationToken))[0]);
     }
 
-    public async Task<ReviewOutcome> DeleteAsync(
+    public async Task<ReviewOutcome> ArchiveAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
@@ -388,11 +400,57 @@ internal sealed class PerformanceReviewService(
             return ReviewOutcome.NotFound;
         }
 
-        dbContext.PerformanceReviews.Remove(review);
+        if (PerformanceReviews.IsArchived(review))
+        {
+            return ReviewOutcome.AlreadyArchived;
+        }
+
+        review.ArchivedAt = timeProvider.GetUtcNow();
+        review.ArchivedByUserId = UserId();
+        review.UpdatedAt = review.ArchivedAt.Value;
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return ReviewOutcome.Succeeded;
     }
+
+    public async Task<ReviewOutcome> RestoreAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        PerformanceReview? review = await dbContext.PerformanceReviews
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (review is null)
+        {
+            return ReviewOutcome.NotFound;
+        }
+
+        if (!PerformanceReviews.IsArchived(review))
+        {
+            return ReviewOutcome.NotArchived;
+        }
+
+        // Asked after the record is found, so somebody without the right still cannot
+        // use this to discover whether an id exists — a refusal and a miss are the same
+        // 404 and 403 either way, and the order here keeps the reasons honest rather
+        // than leaking one through the other.
+        if (!await hrAdmins.IncludesCallerAsync(cancellationToken))
+        {
+            return ReviewOutcome.NotPermitted;
+        }
+
+        review.ArchivedAt = null;
+        review.ArchivedByUserId = null;
+        review.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ReviewOutcome.Succeeded;
+    }
+
+    private Guid? UserId() =>
+        Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
 
     private async Task<IReadOnlyList<PerformanceReviewDto>> DescribeAsync(
         IReadOnlyList<PerformanceReview> reviews,
@@ -465,6 +523,7 @@ internal sealed class PerformanceReviewService(
                 CalibratedRating = review.CalibratedRating,
                 Rating = PerformanceReviews.FinalRating(review),
                 CompletedAt = review.CompletedAt,
+                ArchivedAt = review.ArchivedAt,
                 CreatedAt = review.CreatedAt,
             }),
         ];

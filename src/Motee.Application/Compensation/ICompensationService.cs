@@ -25,12 +25,15 @@ public enum CompensationOutcome
     // one can finish.
     NoApprovalChain,
 
-    // A starting salary raised through the approval path.
+    // A starting salary raised against a record that already has history.
     //
-    // "Starting" means the figure they were hired on, which RecordStartingAsync writes
-    // once and only as the first entry. Letting one through here would put a second
-    // starting salary after changes that already happened, so a record would claim
-    // somebody started twice on different money.
+    // "Starting" means the figure they were hired on, so it is the first entry or it is
+    // nothing. A second one would land after changes that already happened and leave
+    // the record claiming somebody started twice, on different money.
+    //
+    // Allowed where there is no history, which is not the same case: intake writes the
+    // only other starting salary there is, and everybody already on the system joined
+    // before any of this existed.
     NotAStartingSalary,
 
     // A raise cannot be backdated past the figure it replaces. The history would

@@ -90,6 +90,15 @@ public enum OffboardingOutcome
     ReasonRequired,
 
     ClearanceItemNotFound,
+
+    // A chain is deciding this exit, so the direct approve and disapprove buttons are
+    // not the way it gets decided. Refused rather than allowed alongside the chain,
+    // because one click past a chain the company deliberately built is the same as not
+    // having built it — and it was how somebody approved an exit they had raised.
+    AwaitingApproval,
+
+    // The record moved on after the form was loaded.
+    StaleVersion,
 }
 
 public sealed record OffboardingQuery : PagedQuery
@@ -140,6 +149,10 @@ public sealed record UpdateOffboardingRequest
     public required DateOnly LastWorkingDate { get; init; }
 
     public string? Notes { get; init; }
+
+    // The version the form was opened at, from the DTO. Optional: a form that does not
+    // send one is still saved.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record OffboardingResult
@@ -183,13 +196,27 @@ public sealed record OffboardingListItemDto
 
     // What the interface may offer from here, straight from the lifecycle. Sent so the
     // client never has to keep its own copy of the rules in step with the backend's.
+    //
+    // Already narrowed for a chain: a row a chain is deciding does not offer Approve or
+    // Disapprove, because the service refuses them.
     public required IReadOnlyList<OffboardingAction> AvailableActions { get; init; }
+
+    // The chain deciding this exit, on the list as well as the detail, so a row can link
+    // to it without a call per row.
+    public Guid? ApprovalInstanceId { get; init; }
+
+    public Domain.Approvals.ApprovalStatus? ApprovalStatus { get; init; }
 
     // On the list as well as the detail, because the leavers report charts the share
     // who would recommend and a report should not have to fetch each record to do it.
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public required DateTimeOffset InitiatedAt { get; init; }
+
+    // Which version of this row you are looking at. On the list as well as the single
+    // read, because the exit form opens from a register row without loading the record
+    // again. Opaque: compare it, do not read it.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record OffboardingDto
@@ -228,6 +255,16 @@ public sealed record OffboardingDto
 
     public string? DecisionReason { get; init; }
 
+    // The chain deciding this exit, so a screen can show its steps and hide the direct
+    // Approve and Disapprove buttons. Both null where the company has no chain, which is
+    // the case the single approval still covers.
+    //
+    // The status is carried beside the id so the common question — is this still being
+    // decided — needs no second call for every row in a list.
+    public Guid? ApprovalInstanceId { get; init; }
+
+    public Domain.Approvals.ApprovalStatus? ApprovalStatus { get; init; }
+
     public DateTimeOffset? CompletedAt { get; init; }
 
     public DateTimeOffset? ReactivatedAt { get; init; }
@@ -251,6 +288,11 @@ public sealed record OffboardingDto
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
+
+    // Which version of this row you are looking at. Send it back on a save and a save
+    // against a version that has moved on is refused rather than silently overwriting
+    // whoever got there first. Opaque: compare it, do not read it.
+    public string? RowVersion { get; init; }
 }
 
 // A leaver's own copy of their exit.

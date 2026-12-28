@@ -95,6 +95,9 @@ public enum LeaveSchemeOutcome
 
     // A system scheme's name and identity are fixed.
     NotEditable,
+
+    // The scheme moved on after the form was loaded.
+    StaleVersion,
 }
 
 public sealed record LeaveSchemeRequest
@@ -138,6 +141,10 @@ public sealed record LeaveSchemeRequest
     public IReadOnlyList<string>? NotifyOnRequest { get; init; }
 
     public IReadOnlyList<string>? NotifyOnApproval { get; init; }
+
+    // The version the form was opened at, from the DTO. Optional: a form that does not
+    // send one is still saved.
+    public string? RowVersion { get; init; }
 }
 
 public sealed record AssignLeaveSchemeRequest
@@ -205,6 +212,11 @@ public sealed record LeaveSchemeDto
     public required DateTimeOffset CreatedAt { get; init; }
 
     public DateTimeOffset? UpdatedAt { get; init; }
+
+    // Which version of this row you are looking at. Send it back on a save and a save
+    // against a version that has moved on is refused rather than silently overwriting
+    // whoever got there first. Opaque: compare it, do not read it.
+    public string? RowVersion { get; init; }
 }
 
 // The entitlement with its leave type's name resolved, so a scheme reads as "Annual

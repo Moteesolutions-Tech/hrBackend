@@ -736,6 +736,56 @@ public class LeaveRequestTests(PostgresFixture fixture)
         Assert.Equal(LeaveRequestStatus.Cancelled, cancelled.Request!.Status);
     }
 
+    // Leave that has begun is not a plan any more, it is time off that was taken.
+    //
+    // Cancelling restores the days, so without this an employee could come back from a
+    // week away and hand themselves the week back. Nothing checked the dates at all,
+    // so leave that had entirely finished could be cancelled too.
+    [SkippableFact]
+    public async Task AnEmployeeCannotCancelTheirOwnLeaveOnceItHasStarted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ActAsAsync(provider, _employeeId);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        // Into the first morning of it.
+        _clock.Advance(monday.ToDateTime(new TimeOnly(9, 0)) - _clock.GetUtcNow());
+
+        Assert.Equal(
+            LeaveRequestOutcome.AlreadyStarted,
+            (await Resolve<ILeaveRequestService>(provider)
+                .CancelMineAsync(booked.Request!.Id)).Outcome);
+    }
+
+    // HR keeps the power, deliberately. Somebody recalled from holiday, or an absence
+    // being converted to sickness, is a real thing that happens midweek — and it is HR
+    // adjusting a record rather than an employee rewriting their own balance.
+    [SkippableFact]
+    public async Task HrCanStillCancelLeaveThatHasAlreadyStarted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ActAsAsync(provider, _employeeId);
+
+        DateOnly monday = NextMonday(SoonEnough());
+
+        LeaveRequestResult booked = await BookAsync(provider, monday, monday.AddDays(4));
+
+        _clock.Advance(monday.ToDateTime(new TimeOnly(9, 0)) - _clock.GetUtcNow());
+
+        LeaveRequestResult cancelled = await Resolve<ILeaveRequestService>(provider)
+            .CancelAsync(booked.Request!.Id, "Recalled from leave");
+
+        Assert.True(cancelled.Succeeded, $"{cancelled.Outcome} {cancelled.Reason}");
+        Assert.Equal(LeaveRequestStatus.Cancelled, cancelled.Request!.Status);
+    }
+
     [SkippableFact]
     public async Task AnEmployeeCannotCancelSomebodyElsesRequest()
     {
@@ -1221,6 +1271,39 @@ public class LeaveRequestTests(PostgresFixture fixture)
 
         Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
         Assert.Contains("14", booked.Reason!, StringComparison.Ordinal);
+    }
+
+    // Today is not notice.
+    //
+    // The check read StartDate > today, which excluded the first day from the rule
+    // altogether: a fortnight's notice could be satisfied by asking on the morning.
+    [SkippableFact]
+    public async Task LeaveStartingTodayDoesNotSatisfyTheNoticeRule()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // The seeded annual policy asks for 14 days. Pinned is a Monday, so this is a
+        // working day and the refusal can only be about notice.
+        LeaveRequestResult booked = await BookAsync(provider, Pinned, Pinned);
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
+    }
+
+    // Same hole, the other side of it: a past date skipped the rule too. Backdating is
+    // meant to be protected by a policy asking for no notice, not by any date at all
+    // escaping a policy that does.
+    [SkippableFact]
+    public async Task BackdatedLeaveDoesNotEscapeANoticeRule()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        DateOnly lastFriday = Pinned.AddDays(-3);
+
+        LeaveRequestResult booked = await BookAsync(provider, lastFriday, lastFriday);
+
+        Assert.Equal(LeaveRequestOutcome.InsufficientNotice, booked.Outcome);
     }
 
     // The rule that protects backdated sickness. The sick policy asks for no notice,

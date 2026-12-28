@@ -58,6 +58,15 @@ public enum FilePurpose
     // somebody asked for a spelling to be fixed.
     ProfileChangeEvidence,
 
+    // A CV, a cover letter, or a file answering a question on the application form.
+    //
+    // Its own purpose because of who uploads it: an applicant, with no account and no
+    // session, from the public careers link. That is the only door into this product that
+    // anybody on the internet may knock on, so what it admits is defined in one place and
+    // is narrower than the filing — documents only, no images, because a CV photographed
+    // is not something a hiring team can read and the form already refuses one.
+    CandidateDocument,
+
     Export,
 }
 
@@ -212,6 +221,21 @@ public static class FilePolicy
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "text/csv",
                 .. Images,
+            ],
+        },
+
+        // A CV, a cover letter, or a file answering one of HR's own questions. Twenty
+        // megabytes, matching what the careers form tells the applicant, and documents
+        // only: no images and no spreadsheets. This is the one purpose an anonymous
+        // caller can reach, so the list is the shortest that still does the job.
+        [FilePurpose.CandidateDocument] = new()
+        {
+            MaxBytes = 20 * Mb,
+            ContentTypes =
+            [
+                "application/pdf",
+                "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ],
         },
 

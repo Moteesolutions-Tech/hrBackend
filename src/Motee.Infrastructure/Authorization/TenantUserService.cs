@@ -14,6 +14,7 @@ internal sealed class TenantUserService(
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
     IRefreshTokenService refreshTokens,
+    Application.Approvals.IApprovalService approvals,
     TimeProvider timeProvider) : ITenantUserService
 {
     public async Task<IReadOnlyList<TenantUserDto>> ListAsync(
@@ -226,6 +227,13 @@ internal sealed class TenantUserService(
         membership.StatusChangedByUserId = CurrentUserId();
         membership.StatusChangedAt = timeProvider.GetUtcNow();
 
+        // An administrator has taken the row over, so employment's note of what to put
+        // back is void. Leaving it would mean a later employment change could reopen an
+        // account this administrator had just revoked, or undo a restriction they had
+        // just imposed, and restore the state they decided against — see AccountDoor.
+        membership.ClosedFromStatus = null;
+        membership.ClosedFromReason = null;
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         // Their refresh tokens go with it, or somebody locked out keeps working until
@@ -235,6 +243,20 @@ internal sealed class TenantUserService(
         if (membership.Status is MembershipStatus.Locked or MembershipStatus.Suspended)
         {
             await refreshTokens.RevokeForTenantAsync(userId, tenantId, cancellationToken);
+        }
+
+        // And anything waiting on them is now waiting on nobody.
+        //
+        // Restricted counts as well as the two above: a restricted account signs in and
+        // holds no permission, so it cannot approve anything either. The resolver already
+        // reads Active alone, and this just tells the chains to ask it again.
+        //
+        // After the save, because whether somebody can still act is read from the
+        // membership in the database rather than from the change tracker.
+        if (membership.EmployeeId is Guid employeeId
+            && membership.Status != MembershipStatus.Active)
+        {
+            await approvals.ReresolveAroundAsync(employeeId, cancellationToken);
         }
 
         TenantUserDto? updated = (await ListAsync(cancellationToken))

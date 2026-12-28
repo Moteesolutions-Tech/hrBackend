@@ -113,6 +113,23 @@ public static class NotificationGroups
                 NotificationKind.SicknessReturned,
             ],
         },
+
+        // Its own group, separate from absence, because they are different
+        // wishes: "tell me when my team is off" and "tell me when something is
+        // waiting on me" are set by different people for different reasons, and
+        // folding them together would make silencing one silence the other.
+        //
+        // Emailed by default, and the only event group that is. Everything else
+        // here is news; this is work, and work that sits unseen is the thing
+        // the group exists to prevent. A company whose approvers live in the
+        // product can turn it off.
+        new()
+        {
+            Key = "approvals",
+            Label = "Approvals & Requests",
+            Kinds = [NotificationKind.ApprovalRequested],
+            EmailByDefault = true,
+        },
     ];
 
     private static readonly IReadOnlyDictionary<NotificationKind, string> GroupByKind =

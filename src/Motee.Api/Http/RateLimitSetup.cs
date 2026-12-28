@@ -17,6 +17,15 @@ internal static class RateLimitSetup
     // and a lookup like verify-otp is wrong at one end or the other.
     public const string ExpensiveAuthPolicy = "auth-expensive";
 
+    // Reading a job from the careers link. Anonymous, and meant to be shared widely — a
+    // post that reaches a few thousand people is the point of the link existing, so this
+    // is the most generous limit here.
+    public const string CareersPolicy = "careers";
+
+    // Storing a file and writing an applicant. Both cost something real and neither is
+    // something a candidate does repeatedly, so this is tight.
+    public const string CareersWritePolicy = "careers-write";
+
     public static IServiceCollection AddMoteeRateLimiting(
         this IServiceCollection services,
         IConfiguration configuration)
@@ -34,8 +43,38 @@ internal static class RateLimitSetup
         // still stopping someone creating tenants or sending mail in bulk.
         int expensivePerWindow = configuration.GetValue<int?>("RateLimit:ExpensiveAuthPer5Min") ?? 10;
 
+        // Reading a careers page. Higher than the auth limit because a shared link is read
+        // by many people from one carrier address at once, which is the normal case rather
+        // than the attack.
+        int careersPerMinute = configuration.GetValue<int?>("RateLimit:CareersPerMinute") ?? 60;
+
+        // Applying and attaching. A candidate uploads a CV and a cover letter and sends one
+        // application, so five minutes of this is several times what anybody needs.
+        int careersWritePerWindow =
+            configuration.GetValue<int?>("RateLimit:CareersWritePer5Min") ?? 15;
+
         services.AddRateLimiter(options =>
         {
+            options.AddPolicy(CareersPolicy, context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: ClientKey(context),
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = careersPerMinute,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                    }));
+
+            options.AddPolicy(CareersWritePolicy, context =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: ClientKey(context),
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = careersWritePerWindow,
+                        Window = TimeSpan.FromMinutes(5),
+                        QueueLimit = 0,
+                    }));
+
             options.AddPolicy(AuthPolicy, context =>
                 RateLimitPartition.GetFixedWindowLimiter(
                     partitionKey: ClientKey(context),

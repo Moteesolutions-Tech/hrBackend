@@ -88,4 +88,16 @@ public class ClientRouteTests
         Assert.Equal($"/organization/employees/{id}", ClientRoutes.Employee(id));
         Assert.Equal($"/time-payroll/sickness/records/{id}", ClientRoutes.SicknessRecord(id));
     }
+
+    // One approval, two paths. Both exist and both render the same detail
+    // component; which one a notice carries depends on who is being told, so
+    // getting either wrong sends half the approvers to a 404.
+    [Fact]
+    public void AnApprovalHasAPathInEachPortal()
+    {
+        Guid id = Guid.NewGuid();
+
+        Assert.Equal($"/hr-action-center/submissions/{id}", ClientRoutes.Submission(id));
+        Assert.Equal($"/employee/submissions/{id}", ClientRoutes.MySubmission(id));
+    }
 }

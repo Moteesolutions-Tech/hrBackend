@@ -23,6 +23,8 @@ internal sealed class LeaveSchemeConfiguration : IEntityTypeConfiguration<LeaveS
 
         builder.HasKey(scheme => scheme.Id);
 
+        RowVersions.Track(builder);
+
         builder.Property(scheme => scheme.Name).HasMaxLength(200).IsRequired();
         builder.Property(scheme => scheme.Description).HasMaxLength(2000);
         builder.Property(scheme => scheme.Reference).HasMaxLength(100);

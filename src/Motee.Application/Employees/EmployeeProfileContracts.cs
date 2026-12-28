@@ -166,4 +166,12 @@ public sealed record MedicalDto
     public string? DoctorPhone { get; init; }
 
     public string? DoctorPractice { get; init; }
+
+    // The *employee's* version, not the medical row's.
+    //
+    // Health data is read on its own endpoint and saved through the employee form, so
+    // this is the token that form will be checked against. A version of the medical row
+    // would be the one thing a medical form could send that the save does not look at,
+    // and the employee row is written on every save of that form anyway.
+    public string? RowVersion { get; init; }
 }

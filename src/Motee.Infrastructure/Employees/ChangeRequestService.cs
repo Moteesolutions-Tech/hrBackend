@@ -300,6 +300,14 @@ internal sealed class ChangeRequestService(
             return ChangeRequestResult.Failed(ChangeRequestOutcome.UnknownFile);
         }
 
+        // The photo is the one field whose value is itself a file, so the value needs the
+        // same question asked of it that the evidence above does.
+        if (string.Equals(field.Key, ProfileFields.PhotoKey, StringComparison.Ordinal)
+            && !await IsOwnPhotoAsync(wanted, me, cancellationToken))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.UnknownFile);
+        }
+
         EmployeeChangeRequest row = new()
         {
             Id = Guid.NewGuid(),
@@ -784,6 +792,15 @@ internal sealed class ChangeRequestService(
             return ChangeRequestResult.Failed(ChangeRequestOutcome.NotFound);
         }
 
+        // Re-asked rather than trusted from the raise, for the same reason the field is
+        // re-found in the catalogue above: the file may have gone in between, and an
+        // approval that writes an id resolving to nothing is a silent one.
+        if (string.Equals(field.Key, ProfileFields.PhotoKey, StringComparison.Ordinal)
+            && !await IsOwnPhotoAsync(row.RequestedValue, row.EmployeeId, cancellationToken))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.UnknownFile);
+        }
+
         ProfileFieldOutcome applied = field.Apply(profile, row.RequestedValue);
 
         if (applied != ProfileFieldOutcome.Applied)
@@ -879,6 +896,8 @@ internal sealed class ChangeRequestService(
                 $"{field.Label} has to be a date, written as YYYY-MM-DD.",
             ProfileFieldOutcome.OutOfRange =>
                 $"{field.Label} cannot be in the future.",
+            ProfileFieldOutcome.NotAFile =>
+                $"{field.Label} has to be the id of a file that was uploaded first.",
             _ => $"{field.Label} could not be updated.",
         };
 
@@ -886,6 +905,41 @@ internal sealed class ChangeRequestService(
         await dbContext.StoredFiles.AnyAsync(
             file => file.Id == fileId && file.Purpose == FilePurpose.ProfileChangeEvidence,
             cancellationToken);
+
+    // Whether a value sent for the photo field names a photo uploaded for that person.
+    //
+    // Asked on the way in and again on the way out. The raise is the useful refusal —
+    // the employee finds out while they are looking at the screen — and the approval is
+    // the one that matters, because the file could have gone in between and writing an id
+    // that resolves to nothing leaves a person with no picture and nothing to explain it.
+    //
+    // A blank value is a request to take the photo down and names no file, so it passes.
+    // Anything that is not a guid is left to the catalogue, which refuses it by parse.
+    private async Task<bool> IsOwnPhotoAsync(
+        string? value,
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return true;
+        }
+
+        if (!Guid.TryParse(value.Trim(), out Guid fileId))
+        {
+            return false;
+        }
+
+        // Owned by that employee, not merely uploaded by anybody in the company. The
+        // upload route takes the owner from the caller without checking it, so this is
+        // the check that stops one person's request carrying another person's file — and
+        // with it a signed link to that file, issued from the directory.
+        return await dbContext.StoredFiles.AnyAsync(
+            file => file.Id == fileId
+                && file.Purpose == FilePurpose.EmployeeAvatar
+                && file.OwnerId == employeeId,
+            cancellationToken);
+    }
 
     private async Task<ChangeRequestDto> DescribeAsync(
         EmployeeChangeRequest row,

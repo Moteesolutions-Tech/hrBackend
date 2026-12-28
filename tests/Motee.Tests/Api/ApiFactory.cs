@@ -48,6 +48,10 @@ public sealed class ApiFactory(string connectionString) : WebApplicationFactory<
     // several of these tests exist to cover.
     public Guid? ActingEmployee { get; set; }
 
+    // Stands in for S3 where a test needs a link minted rather than refused. Left null,
+    // the host keeps its unset bucket and UnconfiguredFileStorage.
+    public Integration.PostgresFixture.InMemoryFileStorage? Storage { get; set; }
+
     // The acting account's company, when the test did not name one.
     //
     // Read straight through Npgsql rather than through a DbContext: this runs while the
@@ -120,6 +124,16 @@ public sealed class ApiFactory(string connectionString) : WebApplicationFactory<
                 .AddScheme<AuthenticationSchemeOptions, TestScheme>(TestScheme.Name, _ => { });
 
             services.AddSingleton(this);
+
+            // Opt-in, because an unset bucket is the right default for almost everything
+            // here. A test that reads a field built from a stored file — a logo link, an
+            // avatar — needs storage that answers instead of refusing, and the refusal is
+            // not what it is about.
+            if (Storage is not null)
+            {
+                services.AddSingleton(Storage);
+                services.AddSingleton<Motee.Application.Exports.IFileStorage>(Storage);
+            }
         });
     }
 

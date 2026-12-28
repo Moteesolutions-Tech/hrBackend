@@ -5,6 +5,7 @@ using Motee.Application.Employees;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
+using Motee.Domain.Files;
 using Motee.Domain.Onboarding;
 using Motee.Domain.Organisation;
 using Motee.Domain.Tenants;
@@ -22,6 +23,9 @@ internal sealed class EmployeeService(
     Application.Onboarding.IOnboardingDay day,
     Authorization.EmployeeReach reach,
     Application.Compensation.ICompensationService compensation,
+    Application.Organisation.IBranchMoveService branchMoves,
+    Common.AccountDoor accounts,
+    Application.Approvals.IApprovalService approvals,
     TimeProvider timeProvider) : IEmployeeService
 {
     public async Task<PagedResult<EmployeeListItemDto>> ListAsync(
@@ -291,6 +295,7 @@ internal sealed class EmployeeService(
                         && invitation.ConsumedAt == null
                         && invitation.RevokedAt == null)
                     .Max(invitation => (DateTimeOffset?)invitation.ExpiresAt),
+                RowVersion = EF.Property<uint>(employee, "xmin").ToString(),
             });
 
     public async Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
@@ -459,6 +464,11 @@ internal sealed class EmployeeService(
 
         await LinkExistingUserAsync(employee, cancellationToken);
 
+        // The branch they were hired into, as the first entry in their posting history.
+        // Does nothing when the company has no branches set up, which is why the result
+        // is not checked: a hire does not fail over a site record.
+        await branchMoves.RecordInitialAsync(employee.Id, cancellationToken);
+
         // The opening figure, where HR typed one in. After the save, because the pay
         // row has a foreign key to the employee — and the hire stands whatever happens
         // here, which is why the result is not checked: a refused salary must not
@@ -545,6 +555,13 @@ internal sealed class EmployeeService(
             return EmployeeResult.Failed(EmployeeOutcome.NotFound);
         }
 
+        // Before the validation, so a stale form is told it is stale rather than told
+        // about a clash with a value somebody else has already changed.
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, employee)))
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.StaleVersion);
+        }
+
         EmployeeOutcome? problem = await ValidateAsync(request, id, cancellationToken);
 
         if (problem is not null)
@@ -601,6 +618,22 @@ internal sealed class EmployeeService(
             return EmployeeResult.Failed(EmployeeOutcome.InvalidStatusChange);
         }
 
+        // Leaving the bin is measured from where they were when they went in, so the bin
+        // is not a way around the lifecycle. Deleting a leaver and restoring them was a
+        // rehire in two clicks — Inactive reaches nothing, but Deleted reaches Active —
+        // and it reopened their account on the way through.
+        //
+        // Only applies where we know what they were. Records deleted before that was
+        // recorded keep the old permissive behaviour, because the alternative is guessing
+        // at history and stranding records nobody can restore.
+        if (employee.Status == EmployeeStatus.Deleted
+            && status != EmployeeStatus.Deleted
+            && employee.StatusBeforeDeletion is EmployeeStatus was
+            && !EmployeeLifecycle.CanMove(was, status))
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.InvalidStatusChange);
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         // Leaving is the point at which the date is known, so it is recorded here
@@ -610,10 +643,169 @@ internal sealed class EmployeeService(
             employee.DateOfLeaving = DateOnly.FromDateTime(now.UtcDateTime);
         }
 
+        // What to put them back as, written on the way in and spent on the way out.
+        // Deleted to Deleted is excluded or the second delete would record the bin
+        // itself as the status to restore.
+        if (status == EmployeeStatus.Deleted && employee.Status != EmployeeStatus.Deleted)
+        {
+            employee.StatusBeforeDeletion = employee.Status;
+        }
+        else if (employee.Status == EmployeeStatus.Deleted)
+        {
+            employee.StatusBeforeDeletion = null;
+        }
+
         employee.Status = status;
         employee.UpdatedAt = now;
 
+        // The account follows the employment.
+        //
+        // Nothing in the authentication path reads this row, so without these two calls
+        // marking somebody Deleted changed HR's record of them and left their password
+        // working. Both ends matter: somebody taken back on and still locked out has no
+        // way to tell why, and no screen that explains it.
+        //
+        // Before the save, so the employee row and the door it controls land together.
+        //
+        // The reopen is narrow by design and the width is AccountDoor's to enforce: this
+        // runs on any move to Active, including a form saved with the status untouched,
+        // so it must not be able to lift an administrator's lock or revocation. See
+        // ReopenAsync, which only undoes a door employment shut.
+        if (status is EmployeeStatus.Deleted or EmployeeStatus.Inactive)
+        {
+            await accounts.CloseAsync(
+                id,
+                status == EmployeeStatus.Deleted
+                    ? "Employee record deleted."
+                    : "No longer employed here.",
+                cancellationToken);
+        }
+        // Every status that means they belong here, not Active alone. Restore puts
+        // somebody back as whatever they were, and a probationer deleted and restored
+        // would otherwise come back on the system with their password still dead.
+        //
+        // Offboarding is left out. Access is revoked by hand during an exit, deliberately
+        // and while the record sits in exactly that status, so reopening on it would mean
+        // any save of the employee form handed the leaver their access back.
+        else if (status is not EmployeeStatus.Offboarding)
+        {
+            await accounts.ReopenAsync(id, cancellationToken);
+        }
+
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Anything waiting on them is now waiting on nobody. Same reasoning as the exit
+        // path, and the same ordering — whether somebody can still act is read from the
+        // membership in the database, so the close above has to be committed first.
+        //
+        // Deleting and deactivating both count: an exit is the usual way somebody stops
+        // being able to act, but it is not the only one, and a chain stranded by a
+        // deletion is stranded exactly as hard.
+        if (status is EmployeeStatus.Deleted or EmployeeStatus.Inactive)
+        {
+            await approvals.ReresolveAroundAsync(id, cancellationToken);
+        }
+
+        return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
+    // Out of the bin and back to whatever they were, which is the whole point of it
+    // taking no status: the caller does not get to decide, because the Restore button is
+    // one button for every row and the right answer differs per row. A leaver comes back
+    // a leaver with their account still shut; somebody on probation comes back on
+    // probation with their password working again.
+    public async Task<EmployeeResult> RestoreAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await dbContext.Employees
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (employee is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Refused rather than treated as nothing to do. "Restore" against a record that
+        // is not deleted means the screen and the database disagree about which tab this
+        // row is on, and answering it with a cheerful 200 hides that.
+        if (employee.Status != EmployeeStatus.Deleted)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotDeleted);
+        }
+
+        return await ChangeStatusAsync(
+            id, employee.StatusBeforeDeletion ?? EmployeeStatus.Pending, cancellationToken);
+    }
+
+    public async Task<EmployeeResult> SetAvatarAsync(
+        Guid id,
+        Guid fileId,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await dbContext.Employees
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (employee is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Read through the tenant filter, so another company's file is indistinguishable
+        // from one that does not exist.
+        FilePurpose? purpose = await dbContext.StoredFiles
+            .AsNoTracking()
+            .Where(file => file.Id == fileId)
+            .Select(file => (FilePurpose?)file.Purpose)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (purpose is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.PhotoFileNotFound);
+        }
+
+        if (purpose != FilePurpose.EmployeeAvatar)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotAPhoto);
+        }
+
+        // Not narrowed to files whose owner is this employee. HR uploads and assigns in
+        // two calls and the owner on the upload is whatever the client sent, so requiring
+        // it would refuse a legitimate save over a field nothing validates. Everything
+        // reachable here is already a photo inside this company, which is a picture the
+        // person doing this can see anyway.
+        employee.AvatarFileId = fileId;
+        employee.UpdatedAt = timeProvider.GetUtcNow();
+
+        // No audit call here: this register is audited by the save-changes interceptor,
+        // which sees the column change on its own. Recording it twice would put two
+        // entries behind one act.
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
+    public async Task<EmployeeResult> RemoveAvatarAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await dbContext.Employees
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (employee is null)
+        {
+            return EmployeeResult.Failed(EmployeeOutcome.NotFound);
+        }
+
+        // Nothing to clear is a success, but not worth an audit entry.
+        if (employee.AvatarFileId is not null)
+        {
+            employee.AvatarFileId = null;
+            employee.UpdatedAt = timeProvider.GetUtcNow();
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
         return EmployeeResult.Ok((await GetAsync(id, cancellationToken))!);
     }
@@ -846,6 +1038,13 @@ internal sealed class EmployeeService(
                 DoctorName = medical.DoctorName,
                 DoctorPhone = medical.DoctorPhone,
                 DoctorPractice = medical.DoctorPractice,
+
+                // The employee's version, not this row's: the medical block is saved
+                // through the employee form, so that is the token the save checks.
+                RowVersion = dbContext.Employees
+                    .Where(employee => employee.Id == medical.EmployeeId)
+                    .Select(employee => EF.Property<uint>(employee, "xmin").ToString())
+                    .FirstOrDefault(),
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -1018,6 +1217,7 @@ internal sealed class EmployeeService(
                 .Max(invitation => (DateTimeOffset?)invitation.ExpiresAt),
             CreatedAt = employee.CreatedAt,
             UpdatedAt = employee.UpdatedAt,
+            RowVersion = EF.Property<uint>(employee, "xmin").ToString(),
         });
 
     private static string EscapeLike(string value) => value

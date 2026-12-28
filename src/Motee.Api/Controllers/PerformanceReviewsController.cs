@@ -117,15 +117,33 @@ public class PerformanceReviewsController(IPerformanceReviewService reviews) : A
             await reviews.CalibrateAsync(id, request.Rating, cancellationToken),
             "Rating calibrated.");
 
+    // Archives rather than erases, which is what this route has always been asked for
+    // and never did. The verb stays DELETE: it is what the client calls, and what the
+    // person clicking it means.
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Delete)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
-        ReviewOutcome outcome = await reviews.DeleteAsync(id, cancellationToken);
+        ReviewOutcome outcome = await reviews.ArchiveAsync(id, cancellationToken);
 
         return outcome == ReviewOutcome.Succeeded
-            ? Ok<object?>(null, "Review deleted.")
+            ? Ok<object?>(null, "Review archived. HR Admin can restore it.")
+            : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
+    }
+
+    // Behind the module's Delete permission as well, so somebody who cannot archive
+    // cannot restore either — and then behind HR Admin on top of that, which the
+    // service checks because it is a rule about the role rather than the permission.
+    [HttpPost("{id:guid}/restore")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken)
+    {
+        ReviewOutcome outcome = await reviews.RestoreAsync(id, cancellationToken);
+
+        return outcome == ReviewOutcome.Succeeded
+            ? Ok<object?>(null, "Review restored.")
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
 
@@ -139,7 +157,9 @@ public class PerformanceReviewsController(IPerformanceReviewService reviews) : A
         ReviewOutcome.NotFound or ReviewOutcome.EmployeeNotFound
             or ReviewOutcome.ReviewerNotFound => MoteeStatusCodes.NotFound,
         ReviewOutcome.AlreadySubmitted or ReviewOutcome.AlreadyCompleted
-            or ReviewOutcome.NotCompleted => MoteeStatusCodes.Conflict,
+            or ReviewOutcome.NotCompleted or ReviewOutcome.AlreadyArchived
+            or ReviewOutcome.NotArchived => MoteeStatusCodes.Conflict,
+        ReviewOutcome.NotPermitted => MoteeStatusCodes.Forbidden,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -160,6 +180,11 @@ public class PerformanceReviewsController(IPerformanceReviewService reviews) : A
         ReviewOutcome.NotCompleted =>
             "Only a completed review can be calibrated.",
         ReviewOutcome.PeriodRequired => "Say which period this review covers.",
+        ReviewOutcome.AlreadyArchived => "This review has already been archived.",
+        ReviewOutcome.NotArchived =>
+            "This review has not been archived, so there is nothing to restore.",
+        ReviewOutcome.NotPermitted =>
+            "Only an HR Admin can restore an archived review.",
         _ => "Could not save the review.",
     };
 }

@@ -196,6 +196,20 @@ public class ErCase : ITenantScoped
     // somebody answers rather than one this works out.
     public string? RetentionPeriod { get; set; }
 
+    // Out of the register and kept, which is what deleting a case now does.
+    //
+    // It used to remove the row, and the notes, meetings and evidence went with it
+    // in the database — the statements taken, the hearing, the outcome, the files.
+    // A case carries a retention period precisely because somebody has answered how
+    // long the file must be kept, and a delete button that ignored it was the one
+    // way to break that answer in a single click.
+    //
+    // The audit trail survived both before and now: what happened to a case is the
+    // one thing this must never erase.
+    public DateTimeOffset? ArchivedAt { get; set; }
+
+    public Guid? ArchivedByUserId { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset UpdatedAt { get; set; }

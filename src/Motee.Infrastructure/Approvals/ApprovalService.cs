@@ -13,6 +13,11 @@ internal sealed class ApprovalService(
     IApproverResolution resolution,
     ApprovalAttachmentLinker attachmentLinks,
     IEnumerable<IApprovalObserver> observers,
+
+    // The bell. Every move of a chain is the engine's doing, so telling the person it has
+    // moved on to is the engine's job too — see ApprovalNotices for why this is not eight
+    // copies in eight modules.
+    ApprovalNotices notices,
     IRequestContext requestContext,
 
     // For intake only: an intake request is about the person raising it, which is what
@@ -151,6 +156,8 @@ internal sealed class ApprovalService(
         {
             await NotifyAsync(started, cancellationToken);
         }
+
+        await notices.OnMovedAsync(started, cancellationToken: cancellationToken);
 
         return ApprovalResult.Ok(started);
     }
@@ -682,6 +689,7 @@ internal sealed class ApprovalService(
         ApprovalDto decided = (await GetAsync(id, Viewer.Everything, cancellationToken))!;
 
         await NotifyAsync(decided, cancellationToken);
+        await notices.OnMovedAsync(decided, cancellationToken: cancellationToken);
 
         return ApprovalResult.Ok(decided);
     }
@@ -835,17 +843,7 @@ internal sealed class ApprovalService(
         ];
     }
 
-    // "asset_request" becomes "Asset request". Derived rather than looked up, so a
-    // tenant's own category reads from its own words — a lookup table would not have it,
-    // and the fallback would be the raw key on screen.
-    private static string Humanise(string key)
-    {
-        string spaced = key.Replace('_', ' ').Replace('-', ' ').Trim();
-
-        return spaced.Length == 0
-            ? key
-            : char.ToUpperInvariant(spaced[0]) + spaced[1..].ToLowerInvariant();
-    }
+    private static string Humanise(string key) => ApprovalDocumentTypes.Humanise(key);
 
     public async Task<ApprovalResult> RaiseAsync(
         RaiseApprovalRequest request,
@@ -1101,7 +1099,14 @@ internal sealed class ApprovalService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
+        ApprovalDto resubmitted = (await GetAsync(id, Viewer.Everything, cancellationToken))!;
+
+        // reask, because this is a second round: the approver who returned it is being
+        // asked again, about a document they have already seen once, and the notice they
+        // read the first time is not a way of asking.
+        await notices.OnMovedAsync(resubmitted, reask: true, cancellationToken);
+
+        return ApprovalResult.Ok(resubmitted);
     }
 
     public async Task<ApprovalResult> RedescribeAsync(
@@ -1171,7 +1176,14 @@ internal sealed class ApprovalService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
+        ApprovalDto cancelled = (await GetAsync(id, Viewer.Everything, cancellationToken))!;
+
+        // Nothing is waiting on anybody any more, so the notice comes back off whoever
+        // was holding it. Withdrawing a request and leaving it in somebody's queue is how
+        // an approver spends a morning on a decision nobody needed.
+        await notices.OnMovedAsync(cancelled, cancellationToken: cancellationToken);
+
+        return ApprovalResult.Ok(cancelled);
     }
 
     // Snapshots the template into the run and works out who each step lands on.
@@ -1329,7 +1341,95 @@ internal sealed class ApprovalService(
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
+        ApprovalDto reresolved = (await GetAsync(id, Viewer.Everything, cancellationToken))!;
+
+        // Whoever the step landed on now. The point of re-resolving is that nobody could
+        // act before and somebody can now, which makes this the only thing that could
+        // ever tell them: the step had no approver, so no decision path ran against it.
+        //
+        // Unconditional rather than only when something moved, because a re-resolution
+        // that changed nothing raises nothing — the person already being waited on keeps
+        // the notice they have.
+        await notices.OnMovedAsync(reresolved, cancellationToken: cancellationToken);
+
+        return ApprovalResult.Ok(reresolved);
+    }
+
+    public async Task<int> ReresolveAroundAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        // The chains this person is holding up. Pending steps only — a step they have
+        // already answered is a decision, and nothing about them leaving unmakes it.
+        List<Guid> instanceIds = await dbContext.ApprovalStepInstances
+            .AsNoTracking()
+            .Where(step => step.ResolvedEmployeeId == employeeId
+                && step.Status == ApprovalStepStatus.Pending)
+            .Select(step => step.InstanceId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        if (instanceIds.Count == 0)
+        {
+            return 0;
+        }
+
+        List<ApprovalInstance> instances = await dbContext.ApprovalInstances
+            .Where(instance => instanceIds.Contains(instance.Id)
+                && instance.Status == ApprovalStatus.InProgress)
+            .ToListAsync(cancellationToken);
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        int moved = 0;
+        List<Guid> told = [];
+
+        foreach (ApprovalInstance instance in instances)
+        {
+            (int found, int lost) = await ReresolvePendingAsync(instance, cancellationToken);
+
+            if (found == 0 && lost == 0)
+            {
+                continue;
+            }
+
+            told.Add(instance.Id);
+
+            // Says why it happened, unlike the endpoint's wording. "Somebody asked this
+            // chain to look again" and "the person it was waiting on has left" are
+            // different facts, and the second is the one that explains the gap in the
+            // timeline to whoever reads it later.
+            Record(
+                instance,
+                ApprovalEventTypes.Reresolved,
+                null,
+                found > 0
+                    ? $"The approver left; {found} step(s) found somebody else."
+                    : $"The approver left; {lost} step(s) are now waiting on nobody.",
+                now);
+
+            instance.UpdatedAt = now;
+            moved++;
+        }
+
+        if (moved > 0)
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        // After the save, like every other notice: the step has to actually be pointing at
+        // its new approver before anybody is told it is theirs. Read back one by one
+        // rather than in a batch because the bell needs the projected chain — the title,
+        // the submitter, the step's own label — and there are seldom more than a handful.
+        foreach (Guid instanceId in told)
+        {
+            if (await GetAsync(instanceId, Viewer.Everything, cancellationToken)
+                is ApprovalDto chain)
+            {
+                await notices.OnMovedAsync(chain, cancellationToken: cancellationToken);
+            }
+        }
+
+        return moved;
     }
 
     // Asks again for every pending step there is nobody to ask, and reports how many

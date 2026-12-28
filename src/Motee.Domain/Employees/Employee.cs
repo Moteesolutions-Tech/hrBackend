@@ -93,6 +93,21 @@ public class Employee : ITenantScoped
 
     public EmployeeStatus Status { get; set; } = EmployeeStatus.Pending;
 
+    // What they were before the record went into the bin, so Restore puts them back
+    // there rather than somewhere chosen by whichever button was pressed.
+    //
+    // The Deleted tab is the one place the lifecycle lets a record leave from freely —
+    // it has to, or a mistaken delete would be permanent. That made it the way around
+    // every other rule: a leaver deleted and restored came back Active, which is the
+    // rehire the lifecycle refuses to do in one step, and their account reopened with
+    // them. Restoring to the recorded status closes that, and the guard in
+    // ChangeStatusAsync measures any other move out of the bin from here instead.
+    //
+    // Null on records deleted before this was written down. Nothing can recover what
+    // they were, so Restore puts those back as Pending: harmless, visibly unfinished,
+    // and a status somebody can move on from.
+    public EmployeeStatus? StatusBeforeDeletion { get; set; }
+
     public DateOnly? StartDate { get; set; }
 
     public DateOnly? DateOfLeaving { get; set; }
