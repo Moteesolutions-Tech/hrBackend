@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Exports;
 using Motee.Application.Tenancy;
 using Motee.Domain.Documents;
+using Motee.Domain.Files;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Api.Jobs;
@@ -146,15 +147,33 @@ public sealed class TrashSweepJob(
         // Every name comes from information_schema, quoted by quote_ident on the way out,
         // so nothing here is reachable from a request — which is what EF1002 is asking
         // about, and the cut-off, the only value, is a parameter.
+        // A file with an owner is the record, not a reference to one.
+        //
+        // The Documents tab on a profile, and guarantors' identity documents, are
+        // uploaded against an employee and listed straight back by purpose and owner —
+        // GET /files?purpose=employeeDocument&ownerId=… — so no row anywhere holds the
+        // id. Nothing pointed at them, which is exactly what this sweep deletes, and it
+        // would have taken every one of them thirty days after upload.
+        //
+        // The document library is not affected and never was: it uploads with no owner
+        // and its versions hold the id, so a purged document still releases its file.
+        //
+        // The exception is the careers link. There the owner is the vacancy the upload
+        // came from, recorded so an application can be checked against it — provenance,
+        // not reachability, and the candidate's row is the real reference. It is also
+        // the only upload an anonymous caller can reach, so sparing it on an owner alone
+        // would leave anybody able to park files nobody can ever see or delete.
 #pragma warning disable EF1002
         List<Guid> candidates = await dbContext.Database
             .SqlQueryRaw<Guid>(
                 $$"""
                   SELECT id AS "Value" FROM stored_files
                   WHERE uploaded_at < {0}
+                    AND (owner_id IS NULL OR purpose = {1})
                     AND id NOT IN (SELECT id FROM ({{referenced}}) AS referenced)
                   """,
-                cutoff)
+                cutoff,
+                nameof(FilePurpose.CandidateDocument))
             .ToListAsync(cancellationToken);
 #pragma warning restore EF1002
 

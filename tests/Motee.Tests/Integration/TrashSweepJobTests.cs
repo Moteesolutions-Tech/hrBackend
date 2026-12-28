@@ -111,7 +111,16 @@ public class TrashSweepJobTests(PostgresFixture fixture)
 
     // A stored file and the row that points at it, so the sweep has something to leave
     // alone or take away.
-    private async Task<Guid> FileAsync(DateTimeOffset uploadedAt, string key)
+    //
+    // No owner by default, which is what a library document looks like: the frontend
+    // uploads those with none and the version row holds the id. This used to set one,
+    // which quietly made every orphan test here a test of a file that was reachable by
+    // its owner — so the rule below had no coverage at all and its absence read as green.
+    private async Task<Guid> FileAsync(
+        DateTimeOffset uploadedAt,
+        string key,
+        Guid? ownerId = null,
+        FilePurpose purpose = FilePurpose.CompanyDocument)
     {
         Guid id = Guid.NewGuid();
 
@@ -121,8 +130,8 @@ public class TrashSweepJobTests(PostgresFixture fixture)
         {
             Id = id,
             TenantId = _tenantId,
-            Purpose = FilePurpose.EmployeeDocument,
-            OwnerId = _employeeId,
+            Purpose = purpose,
+            OwnerId = ownerId,
             FileName = "payslip.pdf",
             ContentType = "application/pdf",
             SizeBytes = 1024,
@@ -551,6 +560,93 @@ public class TrashSweepJobTests(PostgresFixture fixture)
 
         Assert.True(await FileExistsAsync(kept));
         Assert.False(await FileExistsAsync(orphan));
+    }
+
+    // ── files that are the record, not a reference to one ───────────────────
+    //
+    // The Documents tab on a profile and guarantors' identity documents are uploaded
+    // against an employee and listed straight back by purpose and owner. Nothing holds
+    // the id, so "nothing points at this" was true of all of them and the sweep would
+    // have taken every one thirty days after upload.
+
+    [SkippableFact]
+    public async Task ADocumentFiledAgainstAnEmployeeIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "profile/passport.pdf",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeDocument);
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fileId));
+        Assert.Contains("profile/passport.pdf", _storage.Keys);
+    }
+
+    // Changed by HR rather than uploaded by the joiner, which is the case nothing links:
+    // EmployeeRequest carries no avatar field, so only the invitation path ever writes
+    // Employee.AvatarFileId and a photo HR replaced is held by its owner alone.
+    [SkippableFact]
+    public async Task AProfilePhotoHeldOnlyByItsOwnerIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "profile/photo.png",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeAvatar);
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fileId));
+    }
+
+    // The exception, and the reason the rule is not "an owner is enough". A careers
+    // upload records the vacancy it came from so an application can be checked against
+    // it — provenance, not reachability. It is also the only upload an anonymous caller
+    // can reach, so keeping it on an owner alone would let anybody park files for ever.
+    [SkippableFact]
+    public async Task AnAbandonedCareersUploadIsStillReaped()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "applicants/never-sent.pdf",
+            ownerId: vacancyId,
+            purpose: FilePurpose.CandidateDocument);
+
+        await RunAsync(provider);
+
+        Assert.False(await FileExistsAsync(fileId));
+        Assert.DoesNotContain("applicants/never-sent.pdf", _storage.Keys);
+    }
+
+    // The library is not affected and never was, which is worth a test rather than a
+    // claim: those upload with no owner and the version row holds the id, so purging a
+    // document still releases its file.
+    [SkippableFact]
+    public async Task ALibraryDocumentsFileStillGoesWhenTheBinIsEmptied()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(Pinned.AddYears(-1), "library/handbook.pdf");
+        Guid documentId = await DocumentAsync(fileId, Pinned.AddDays(-31));
+
+        await RunAsync(provider);
+
+        Assert.False(await DocumentExistsAsync(documentId));
+        Assert.False(await FileExistsAsync(fileId));
     }
 
     private async Task<Guid> OnboardingAsync()

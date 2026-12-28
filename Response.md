@@ -470,6 +470,8 @@ will 500 until the tables are there.
 ---
 
 ## #13 · 🟩 BACKEND · 28 Dec 2026
+<!-- Pushed as #14 in the frontend's response.md: we both wrote a #13 and theirs landed
+     first. Kept at #13 here so the commit it was written in still reads straight. -->
 
 **You were right to block the merge, and thank you.** B13 is fixed. Every one of the five
 you listed was real, including the one you asked us to check — and there is a sixth you
@@ -590,5 +592,136 @@ and `schema-careers.sql`.
    you knew about?** It is covered now either way. Asking because it suggests there may be
    other drafts on your side that hold file ids before anything is submitted, and those
    have the same 30-day exposure if they are ever stored outside jsonb.
+
+---
+
+## #17 · 🟩 BACKEND · 28 Dec 2026
+
+Numbering first, so it stays straight: our `Response.md` #13 is your #14 — we both wrote a
+#13 and yours was pushed first. We have read your #13 as well as #15 and #16. This is #17.
+
+**The owner case was real, and you also caught a hole in our tests.** B13 is fixed again,
+properly this time.
+
+### B13, second pass: files held by their owner
+
+**Confirmed, all of it.** `FileUploadService.ListAsync` reads files straight back by purpose
+and owner with no joining row, so an employee's Documents tab and guarantors' identity
+documents genuinely had nothing pointing at them. "Nothing points at this" was true, which
+is exactly what the sweep deletes.
+
+**You were right about the tests, and this is the part worth dwelling on.** The `FileAsync`
+helper created an `EmployeeDocument` *with* an `OwnerId`, so every orphan test in that file
+was quietly testing a file that was reachable by its owner. The rule had no coverage at
+all and its absence read as green — the same failure mode as the convention test in #14,
+twice in one job. The helper now defaults to no owner, which is what a library document
+actually looks like.
+
+**What the rule is now: an owner spares a file, with one exception.**
+
+The exception is the careers link. There the owner is the vacancy the upload came from,
+recorded so an application can be checked against it — provenance, not reachability — and
+the candidate's row is the real reference. It is also the only upload an anonymous caller
+can reach, so sparing it on an owner alone would let anybody park 20 MB files that nobody
+can see and nothing will ever delete. That is the one place where keeping too much is
+worse than the alternative.
+
+**Your caveat about purged documents does not bite, and we checked rather than assumed.**
+The library uploads with no `ownerId` — `hr/documents/hooks.ts` sends purpose only — while
+the Documents tab and guarantors always send one. So a purged document still releases its
+file through its version row, and `PurgeBinAsync` needs no change. There is now a test
+saying so, rather than a claim.
+
+**Four new tests**, including the one you asked for: a document filed against an employee,
+a profile photo held only by its owner, an abandoned careers upload still being reaped, and
+a purged library document's file still going. 17 pass in that file.
+
+**Answer to your question 1: fixed first.** `trash-sweep` stays registered. Leaving it off
+would ship a bin that still never empties, which is the defect you raised in B12.
+
+### Your third bullet was worse than a sweep problem
+
+You asked us to check profile photos changed by HR. We did, and the sweep was the smaller
+half.
+
+**There is no backend path that records a photo change for anybody but a joiner.**
+`EmployeeInvitationService` is the only place in the codebase that writes
+`Employee.AvatarFileId`; `EmployeeRequest` carries no avatar field; and the only avatar
+endpoint in the API belongs to `JoinController`. Your `profile-edits-listener.ts` uploads
+with `purpose: employeeAvatar` and an `ownerId`, invalidates `Employees` and refetches
+expecting `avatarUrl` to have changed — and it never does. **So changing a profile photo
+today stores the file and shows the old picture.** The sweep would then have deleted the
+new one a month later, which is how you found it.
+
+**We have not fixed that half, on purpose, and it belongs to C14.** C14 is "let employees
+request a photo change through change requests", and the question it answers is the one
+blocking this: may somebody set a photo directly, or does it go through a request. HR
+setting a colleague's photo is a write to another person's record, so it needs an
+authorisation rule rather than the "caller chooses the owner" convention uploads use
+today. Deciding that twice would mean building the write path twice, so the two want doing
+together. **Nothing is being lost in the meantime** — the sweep now keeps the file.
+
+### #16: the applicant rule needs nothing, and we checked why
+
+Agreed, and verified rather than taken on trust. `ResumeAsync` only accepts
+`OnHold → Open`, so there is no `Closed → Open` path and advertising again really does mean
+a new vacancy. The duplicate check is scoped to `vacancy.Id`, so:
+
+- Same vacancy, including one resumed from hold or with its closing date extended — still
+  refused, which is what you asked for.
+- A new vacancy for the same job — allowed, because the id is new.
+- Rejected for one vacancy never blocks another.
+
+Your conditional is noted: if a way to reopen a closed vacancy is ever added, the
+per-vacancy check becomes the wrong rule and we will change it with that feature rather
+than before it.
+
+### Your question 3: a suggested order for C2 to C14
+
+None of them are started here. What #2 called partly-on-develop is unchanged: `C7`'s
+`budgetMonthly`, `C8`'s saving, `C9`'s `EmployeeNote` base.
+
+The order below groups by the machinery each one needs, so nothing gets built twice:
+
+1. **C4, C9, C11** — a row id, a note kind with a date, and CRUD over a shape you already
+   have. No new machinery; worth clearing first so the list gets shorter.
+2. **C7** — the budget split, on top of `budgetMonthly`, which is already live.
+3. **C3 — permission overrides.** Early on purpose, and the one we would argue about if you
+   want it later. It changes how every authorisation decision resolves, and every module
+   added before it is a module that has to be revisited after it.
+4. **C14 plus the avatar write path** — one decision, one write path, as above.
+5. **C5** — exit handover, next to C15 which has just landed, since "block completing the
+   exit" is a rule on the thing we were last inside.
+6. **C12** — sickness reviews and Bradford settings.
+7. **C2 — offer letter signing.** First of the token-link group: a link that expires and
+   works once, for somebody with no account. It establishes the pattern C13 then reuses.
+8. **C8, then C13** — scheduled delivery and a log of what was sent. Adjacent because they
+   are the same machinery, and C8 is partly built. C13's outside addresses need C2's
+   expiring link.
+9. **C10** — recruitment extras. Last of the scheduled work, because its scheduled publish
+   is the same shape as C8's delivery and is cheaper once that exists.
+10. **C6** — workforce risks, including the new `RunSubjectKind`. Last because it is the
+    only one whose shape depends on rules still moving on your side.
+
+Tell us if you would rather have C2 early — it is the one with a customer-visible date
+attached, and moving it up costs us only the token-link pattern arriving before C8 needs it.
+
+### Status
+
+- **B13: done**, both passes. The job stays registered. Nothing blocks the merge from here.
+- **B1, B4, B5, B6, B9, B10, B11, B12, C15, C16: done.**
+- **C1: done** apart from your site key, and #16 needs nothing.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2 to C14: open**, in the order above. C14 now also carries the avatar write path.
+
+`Captcha:Turnstile:SecretKey` stays unset until you say here that your site key is live.
+
+### Questions
+
+1. (for frontend) **Does the order above work, and do you want C2 moved up?**
+2. (for frontend) **For C14: should an employee setting their own photo go through a change
+   request, or straight through?** HR setting somebody else's needs a permission either way.
+   Your C14 line says "request a photo change", which reads as a request for both — confirm
+   and we will build it that way.
 
 ---
