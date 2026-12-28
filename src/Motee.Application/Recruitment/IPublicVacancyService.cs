@@ -36,6 +36,10 @@ public enum PublicVacancyOutcome
     // twice: a hiring team reading two identical cards cannot tell a keen applicant from
     // a double-clicked button.
     AlreadyApplied,
+
+    // The challenge did not pass. Only reachable where a Turnstile secret is configured;
+    // with none, verification is off and this never happens.
+    CaptchaFailed,
 }
 
 // What anybody holding the link may read about a vacancy.
@@ -120,6 +124,10 @@ public sealed record PublicApplicationRequest
     // because "the box was not ticked" and "the field was missing" are the same refusal
     // and should read as one.
     public bool Consent { get; init; }
+
+    // The Turnstile widget's token. Ignored entirely where no secret is configured, so
+    // the page works before anybody has keys and starts being checked when they do.
+    public string? CaptchaToken { get; init; }
 }
 
 public sealed record PublicVacancyResult

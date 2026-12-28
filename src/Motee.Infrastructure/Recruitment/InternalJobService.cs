@@ -161,17 +161,50 @@ internal sealed class InternalJobService(
                 InternalApplicationRefusal.AlreadyApplied);
         }
 
-        // The same questions an outside applicant answers, checked the same way. A CV a
-        // colleague attached is theirs, uploaded with their own session — unlike the
-        // public path there is no link to check it against, so the name is read off the
-        // file for the answer that quotes it and nothing else is asserted about it.
-        Dictionary<Guid, string> fileNames = asked.CvFileId is Guid cv
-            ? await dbContext.StoredFiles
+        // Every file the application names, not only the CV.
+        //
+        // Both halves of this were wrong before. Only the CV was looked up, so a file
+        // answering one of HR's own questions came back with no name and the shortlist
+        // showed a guid. And nothing checked whose file it was: an id the caller simply
+        // typed was attached, which is a read grant handed to anybody who could guess a
+        // guid.
+        //
+        // The public link checks a file came from that link. A colleague has a session,
+        // so the question here is whether they uploaded it themselves — which is also
+        // what keeps one employee from attaching a colleague's medical note to their own
+        // application.
+        Guid[] claimed = [.. new[] { asked.CvFileId }
+            .Concat(asked.Answers.SelectMany(FileIdsOf))
+            .OfType<Guid>()
+            .Distinct()];
+
+        Dictionary<Guid, string> fileNames = [];
+
+        if (claimed.Length > 0)
+        {
+            // Their account, read from the membership, as everything else that asks
+            // "who is this person here" does.
+            Guid? applicantUserId = await dbContext.TenantMemberships
                 .AsNoTracking()
-                .Where(file => file.Id == cv)
-                .Select(file => new { file.Id, file.FileName })
-                .ToDictionaryAsync(row => row.Id, row => row.FileName, cancellationToken)
-            : [];
+                .Where(membership => membership.EmployeeId == employeeId)
+                .Select(membership => (Guid?)membership.UserId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            fileNames = applicantUserId is Guid uploader
+                ? await dbContext.StoredFiles
+                    .AsNoTracking()
+                    .Where(file => claimed.Contains(file.Id)
+                        && file.UploadedByUserId == uploader)
+                    .Select(file => new { file.Id, file.FileName })
+                    .ToDictionaryAsync(row => row.Id, row => row.FileName, cancellationToken)
+                : [];
+
+            if (fileNames.Count != claimed.Length)
+            {
+                return InternalApplicationResult.Refused(
+                    InternalApplicationRefusal.UnknownFile);
+            }
+        }
 
         if (ApplicationForms.Build(
             vacancy.ApplicationForm,
@@ -485,6 +518,14 @@ internal sealed class InternalJobService(
 
     private static string? Trimmed(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    // A file question answers with the file's id, so any answer value that parses as one
+    // is a claim on a file and has to be checked like the CV.
+    private static IEnumerable<Guid?> FileIdsOf(PublicApplicationAnswerRequest answer) =>
+        (answer.Values is { Count: > 0 } many
+            ? many
+            : answer.Value is string one ? [one] : Array.Empty<string>())
+        .Select(value => Guid.TryParse(value, out Guid id) ? id : (Guid?)null);
 
     private async Task<DateOnly> TodayAsync(CancellationToken cancellationToken) =>
         TenantClock.DayOf(timeProvider.GetUtcNow(), await ZoneAsync(cancellationToken));

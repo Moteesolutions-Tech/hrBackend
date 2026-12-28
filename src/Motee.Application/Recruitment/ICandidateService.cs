@@ -164,6 +164,17 @@ public sealed record CandidateDto
 
     public required DateTimeOffset AppliedAt { get; init; }
 
+    // How many times this person has applied for this role, and when they last did.
+    //
+    // One card per person is deliberate — two rows for one applicant is a shortlist that
+    // double-counts — but it meant a card that had been rejected and re-applied looked
+    // identical to one nobody had ever decided on. These say why somebody is back.
+    //
+    // 1 and AppliedAt for an applicant who has applied once, which is almost all of them.
+    public required int ApplicationCount { get; init; }
+
+    public required DateTimeOffset LatestApplicationAt { get; init; }
+
     public required DateTimeOffset UpdatedAt { get; init; }
 
     // How long they have sat where they are. The number that says somebody has

@@ -20,6 +20,16 @@ namespace Motee.Tests.Integration;
 // If this fails: either rename the property so it ends in FileId, or — if it genuinely is
 // not a stored-file reference — add it to the exceptions below with a note saying what it
 // is instead.
+//
+// What this test does NOT cover, and once wrongly appeared to: a file id held inside
+// jsonb. It walks the model's properties, and a jsonb collection or record is one
+// serialised property, so the Guids inside it are not properties here and never come into
+// view. Six references live that way — receipts on an expense claim, documents on a
+// sickness record, a P45 scan, an answer to an application question, a pending change
+// request's payload, a half-finished joiner pack — and the first version of the sweep
+// deleted all six as unreferenced. They are covered by the sweep's second pass, which
+// scans every jsonb column for anything uuid-shaped, and by TrashSweepJobTests. Adding a
+// seventh needs nothing here; the scan is shape-agnostic on purpose.
 [Collection(PostgresCollection.Name)]
 public class FileReferenceConventionTests(PostgresFixture fixture)
 {

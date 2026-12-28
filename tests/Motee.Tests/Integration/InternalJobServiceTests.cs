@@ -1011,6 +1011,218 @@ public class InternalJobServiceTests(PostgresFixture fixture)
         Assert.Empty(await AnswersAsync(applied.Application!.CandidateId!.Value));
     }
 
+    // HR reads the board, not the internal application. The card is reused when somebody
+    // re-applies — one person, one shortlist entry — which meant a card that had been
+    // rejected and come back looked exactly like one nobody had ever decided on. These
+    // two fields are what tells them apart, and they were only on the employee's own view.
+    [SkippableFact]
+    public async Task HrsBoardSaysHowManyTimesSomebodyHasApplied()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+
+        InternalApplicationResult first = await Jobs(provider)
+            .ApplyAsync(vacancyId, _adaId, Saying("First go."));
+
+        Guid candidateId = first.Application!.CandidateId!.Value;
+
+        CandidateDto once = (await Resolve<ICandidateService>(provider)
+            .GetAsync(candidateId))!;
+
+        Assert.Equal(1, once.ApplicationCount);
+
+        await Jobs(provider).WithdrawAsync(first.Application.Id, _adaId);
+
+        _clock.Advance(TimeSpan.FromDays(3));
+
+        await Jobs(provider).ApplyAsync(vacancyId, _adaId, Saying("Circumstances changed."));
+
+        CandidateDto twice = (await Resolve<ICandidateService>(provider)
+            .GetAsync(candidateId))!;
+
+        Assert.Equal(2, twice.ApplicationCount);
+        Assert.Equal(_clock.GetUtcNow(), twice.LatestApplicationAt);
+    }
+
+    // An outside applicant has no internal application behind them at all, and that is
+    // not the same as having applied zero times.
+    [SkippableFact]
+    public async Task AnOutsideApplicantCountsAsHavingAppliedOnce()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        Guid candidateId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Candidates.Add(new Candidate
+            {
+                Id = candidateId,
+                TenantId = _tenantId,
+                VacancyId = vacancyId,
+                FirstName = "Bola",
+                LastName = "Adeyemi",
+                Email = "bola@example.com",
+                AppliedAt = _clock.GetUtcNow(),
+                UpdatedAt = _clock.GetUtcNow(),
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        CandidateDto card = (await Resolve<ICandidateService>(provider)
+            .GetAsync(candidateId))!;
+
+        Assert.Equal(1, card.ApplicationCount);
+        Assert.Equal(card.AppliedAt, card.LatestApplicationAt);
+    }
+
+    // ── the files an application names ───────────────────────────────────────
+    //
+    // A file reference is a read grant. The public link checks a file came from that
+    // link; a colleague has a session, so the question here is whether they uploaded it
+    // themselves — which is what stops one employee attaching another's medical note to
+    // their own application by naming its id.
+
+    [SkippableFact]
+    public async Task AColleagueCanAttachTheirOwnCvAndItKeepsItsName()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        Guid userId = await AccountAsync(_adaId);
+        Guid fileId = await FileAsync(userId, "ada-cv.pdf");
+
+        await FormAsync(
+            vacancyId,
+            new ApplicationFormField
+            {
+                Id = "portfolio",
+                Type = FormFieldType.File,
+                Label = "Portfolio",
+                Required = true,
+            });
+
+        InternalApplicationResult applied = await Jobs(provider).ApplyAsync(
+            vacancyId,
+            _adaId,
+            new InternalApplicationRequest
+            {
+                CvFileId = fileId,
+                Answers =
+                [
+                    new PublicApplicationAnswerRequest
+                    {
+                        FieldId = "portfolio",
+                        Value = fileId.ToString(),
+                    },
+                ],
+            });
+
+        Assert.True(applied.Succeeded, applied.Refusal.ToString());
+
+        // The name, not the guid. Only the CV was ever looked up before, so a file
+        // answering one of HR's own questions reached the shortlist as a bare id.
+        ApplicationAnswer answer =
+            Assert.Single(await AnswersAsync(applied.Application!.CandidateId!.Value));
+
+        Assert.Equal("ada-cv.pdf", answer.FileName);
+    }
+
+    [SkippableFact]
+    public async Task AnApplicationCannotNameSomebodyElsesFile()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        await AccountAsync(_adaId);
+
+        // Uploaded by a colleague, named by Ada.
+        Guid theirUserId = await AccountAsync(_salesPersonId);
+        Guid theirFile = await FileAsync(theirUserId, "chidi-fit-note.pdf");
+
+        InternalApplicationResult refused = await Jobs(provider).ApplyAsync(
+            vacancyId, _adaId, new InternalApplicationRequest { CvFileId = theirFile });
+
+        Assert.Equal(InternalApplicationRefusal.UnknownFile, refused.Refusal);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Empty(await read.InternalApplications.ToListAsync());
+    }
+
+    [SkippableFact]
+    public async Task AnApplicationCannotNameAFileThatDoesNotExist()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid vacancyId = await VacancyAsync();
+        await AccountAsync(_adaId);
+
+        InternalApplicationResult refused = await Jobs(provider).ApplyAsync(
+            vacancyId, _adaId, new InternalApplicationRequest { CvFileId = Guid.NewGuid() });
+
+        Assert.Equal(InternalApplicationRefusal.UnknownFile, refused.Refusal);
+    }
+
+    private async Task<Guid> AccountAsync(Guid employeeId)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+        {
+            Id = userId,
+            Email = $"{userId:N}@acme.com",
+            UserName = $"{userId:N}@acme.com",
+            NormalizedEmail = $"{userId:N}@ACME.COM",
+            NormalizedUserName = $"{userId:N}@ACME.COM",
+            SecurityStamp = Guid.NewGuid().ToString(),
+            FirstName = "Staff",
+            LastName = "Member",
+        });
+
+        seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            UserId = userId,
+            EmployeeId = employeeId,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return userId;
+    }
+
+    private async Task<Guid> FileAsync(Guid uploadedByUserId, string name)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.StoredFiles.Add(new Motee.Domain.Files.StoredFile
+        {
+            Id = id,
+            TenantId = _tenantId,
+            Purpose = Motee.Domain.Files.FilePurpose.CandidateDocument,
+            FileName = name,
+            ContentType = "application/pdf",
+            SizeBytes = 2048,
+            StorageKey = $"{_tenantId:N}/candidates/{id:N}.pdf",
+            UploadedByUserId = uploadedByUserId,
+            UploadedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return id;
+    }
+
     private async Task FormAsync(Guid vacancyId, params ApplicationFormField[] fields)
     {
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);

@@ -131,6 +131,9 @@ public class PublicVacanciesController(IPublicVacancyService vacancies) : ApiCon
             PublicVacancyOutcome.AlreadyApplied =>
                 "You have already applied for this job with this email address.",
 
+            PublicVacancyOutcome.CaptchaFailed =>
+                "Please complete the challenge again and resend.",
+
             _ => "The application could not be sent.",
         };
 

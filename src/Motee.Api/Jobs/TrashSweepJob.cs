@@ -37,6 +37,11 @@ public sealed class TrashSweepJob(
     // sweep with no grace period would race the form that is still being filled in.
     private static readonly TimeSpan OrphanGrace = TimeSpan.FromDays(30);
 
+    // A uuid as System.Text.Json writes one. Case-insensitive at the call site, because
+    // nothing guarantees every writer agrees on which case to use.
+    private const string UuidPattern =
+        "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
     [AutomaticRetry(Attempts = 2)]
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
@@ -142,7 +147,7 @@ public sealed class TrashSweepJob(
         // so nothing here is reachable from a request — which is what EF1002 is asking
         // about, and the cut-off, the only value, is a parameter.
 #pragma warning disable EF1002
-        List<Guid> orphans = await dbContext.Database
+        List<Guid> candidates = await dbContext.Database
             .SqlQueryRaw<Guid>(
                 $$"""
                   SELECT id AS "Value" FROM stored_files
@@ -152,6 +157,39 @@ public sealed class TrashSweepJob(
                 cutoff)
             .ToListAsync(cancellationToken);
 #pragma warning restore EF1002
+
+        if (candidates.Count == 0)
+        {
+            return 0;
+        }
+
+        // Second pass, and the reason this job is safe to run at all.
+        //
+        // A column pass answers "which columns hold a file id", and misses every id that
+        // lives inside jsonb — a receipt in a list on an expense claim, a fit note in a
+        // sickness record's documents, a P45 scan in a starter record, a file answering a
+        // question on an application form, a certificate inside a change request nobody
+        // has approved yet, a half-finished joiner pack's draft. Six today. The first
+        // version of this sweep would have deleted all six as unreferenced.
+        //
+        // Deliberately not a list of those six. That is the hand-kept list this job was
+        // written to avoid, one module away from going stale, and the seventh would be
+        // found the same way the first six were — by somebody losing a document. So every
+        // jsonb column in the schema is scanned for anything uuid-shaped, whatever its
+        // shape or nesting, and a candidate that appears anywhere is spared.
+        //
+        // The error this can make is keeping a file too long, never deleting one that is
+        // still cited. That is the right way round for a sweep that cannot be undone.
+        HashSet<Guid> spared = await SparedByJsonAsync(candidates, cancellationToken);
+
+        List<Guid> orphans = [.. candidates.Where(id => !spared.Contains(id))];
+
+        if (spared.Count > 0)
+        {
+            logger.LogInformation(
+                "Trash sweep: {Spared} files kept because json still cites them.",
+                spared.Count);
+        }
 
         if (orphans.Count == 0)
         {
@@ -189,6 +227,75 @@ public sealed class TrashSweepJob(
 
         return orphans.Count;
     }
+
+    // Which of these candidates something in jsonb still cites.
+    //
+    // Matched on the text of the document rather than on a known path, because the shape
+    // differs everywhere it appears: a bare array of ids, an object with a fileId, a
+    // free-form payload, a draft of a form somebody has not finished. A regex over the
+    // whole document covers all of them and keeps covering the next one.
+    private async Task<HashSet<Guid>> SparedByJsonAsync(
+        IReadOnlyList<Guid> candidates,
+        CancellationToken cancellationToken)
+    {
+        List<string> columns = await JsonColumnsAsync(cancellationToken);
+
+        if (columns.Count == 0)
+        {
+            return [];
+        }
+
+        // Narrowed to the candidates in SQL rather than pulled back and intersected here:
+        // one workflow payload can carry hundreds of ids that are not files at all.
+        //
+        // Written as literals, not parameters, because they are Guid values — there is no
+        // string here that came from anywhere but the database's own primary key, and a
+        // Guid cannot be formatted into anything but hex and dashes.
+        string wanted = string.Join(", ", candidates.Select(id => $"'{id}'"));
+
+        // The pattern is a parameter, not composed in, and that is not only hygiene: EF
+        // runs the SQL through string.Format to bind positional parameters, so a literal
+        // {8} in the text is read as a placeholder and the call throws before Postgres
+        // ever sees it. As a parameter the braces are a value and nothing formats them.
+        string scans = string.Join(
+            " UNION ALL ",
+            columns.Select(column =>
+                "SELECT (hit.parts[1])::uuid AS id FROM " + Table(column) + " AS source"
+                + " CROSS JOIN LATERAL regexp_matches(source." + Column(column)
+                + "::text, {0}, 'gi') AS hit(parts)"
+                + " WHERE source." + Column(column) + " IS NOT NULL"));
+
+        // EF1002 and EF1003 both ask the same question of composed SQL — can anything a
+        // caller controls reach it. Nothing can. The identifiers come from
+        // information_schema and are quoted by quote_ident on the way out; the values are
+        // Guid, which has no string form but hex and dashes; and the only caller is a
+        // nightly job that takes no arguments.
+#pragma warning disable EF1002, EF1003
+        List<Guid> found = await dbContext.Database
+            .SqlQueryRaw<Guid>(
+                "SELECT DISTINCT cited.id AS \"Value\" FROM (" + scans + ") AS cited"
+                + " WHERE cited.id IN (" + wanted + ")",
+                UuidPattern)
+            .ToListAsync(cancellationToken);
+#pragma warning restore EF1002, EF1003
+
+        return [.. found];
+    }
+
+    // Every jsonb column in the schema. Not filtered by name: a column holding a file id
+    // inside a document is named for what the document is, not for what is in it.
+    private async Task<List<string>> JsonColumnsAsync(CancellationToken cancellationToken) =>
+        await dbContext.Database
+            .SqlQuery<string>(
+                $"""
+                 SELECT quote_ident(table_name) || '.' || quote_ident(column_name) AS "Value"
+                 FROM information_schema.columns
+                 WHERE table_schema = 'public'
+                   AND table_name <> 'stored_files'
+                   AND data_type = 'jsonb'
+                 ORDER BY table_name, column_name
+                 """)
+            .ToListAsync(cancellationToken);
 
     // Every column in the schema whose name says it holds a stored file's id, as
     // "table"."column" pairs ready to compose with.

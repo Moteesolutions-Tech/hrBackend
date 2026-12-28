@@ -897,6 +897,27 @@ internal sealed class CandidateService(
                     employee => employee.FirstName + " " + employee.LastName,
                     cancellationToken);
 
+        // How many times each of these has applied, in one query rather than per card.
+        //
+        // Counted off the internal applications that point at the candidate, because that
+        // is where a re-application is recorded: the card is reused and put back in the
+        // running, and the earlier decision stays on the application that carried it.
+        List<Guid> candidateIds = [.. candidates.Select(candidate => candidate.Id)];
+
+        List<(Guid CandidateId, DateTimeOffset SubmittedAt)> submissions = candidateIds.Count == 0
+            ? []
+            : [.. (await dbContext.InternalApplications
+                .AsNoTracking()
+                .Where(application => application.CandidateId != null
+                    && candidateIds.Contains(application.CandidateId!.Value))
+                .Select(application => new
+                {
+                    CandidateId = application.CandidateId!.Value,
+                    application.SubmittedAt,
+                })
+                .ToListAsync(cancellationToken))
+                .Select(row => (row.CandidateId, row.SubmittedAt))];
+
         return
         [
             .. candidates.Select(candidate =>
@@ -904,6 +925,15 @@ internal sealed class CandidateService(
                 List<Scorecard> theirs =
                 [
                     .. scorecards.Where(scorecard => scorecard.CandidateId == candidate.Id),
+                ];
+
+                // None means an outside applicant, who applied once through the careers
+                // link — not a candidate with no applications at all.
+                List<DateTimeOffset> applied =
+                [
+                    .. submissions
+                        .Where(row => row.CandidateId == candidate.Id)
+                        .Select(row => row.SubmittedAt),
                 ];
 
                 return new CandidateDto
@@ -925,6 +955,10 @@ internal sealed class CandidateService(
                     CvFileId = candidate.CvFileId,
                     CoverLetterFileId = candidate.CoverLetterFileId,
                     Answers = [.. candidate.Answers],
+                    ApplicationCount = applied.Count == 0 ? 1 : applied.Count,
+                    LatestApplicationAt = applied.Count == 0
+                        ? candidate.AppliedAt
+                        : applied.Max(),
                     OwnerEmployeeId = candidate.OwnerEmployeeId,
                     OwnerName = candidate.OwnerEmployeeId is Guid owner
                         ? owners.GetValueOrDefault(owner)

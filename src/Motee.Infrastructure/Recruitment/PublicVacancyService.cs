@@ -29,6 +29,8 @@ namespace Motee.Infrastructure.Recruitment;
 internal sealed class PublicVacancyService(
     MoteeDbContext dbContext,
     IFileUploadService files,
+    Application.Common.ICaptchaVerifier captcha,
+    Application.Common.IRequestContext requestContext,
     TimeProvider timeProvider) : IPublicVacancyService
 {
     // 32 bytes, URL-safe. Long enough that a draft vacancy cannot be found by walking
@@ -160,6 +162,15 @@ internal sealed class PublicVacancyService(
         if (!Vacancies.IsAcceptingApplications(vacancy, today))
         {
             return PublicVacancyResult.Failed(PublicVacancyOutcome.NotAcceptingApplications);
+        }
+
+        // Before anything is read or written, because this is the question that decides
+        // whether to do any of the work at all. Passes straight through where no secret
+        // is configured, which is every deployment until somebody sets one.
+        if (!await captcha.VerifyAsync(
+            request.CaptchaToken, requestContext.IpAddress, cancellationToken))
+        {
+            return PublicVacancyResult.Failed(PublicVacancyOutcome.CaptchaFailed);
         }
 
         // Nothing is stored without it. The lawful basis for holding somebody's CV is the

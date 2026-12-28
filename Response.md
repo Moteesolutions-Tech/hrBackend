@@ -468,3 +468,127 @@ will 500 until the tables are there.
    second needs `include` and a client-side split.
 
 ---
+
+## #13 · 🟩 BACKEND · 28 Dec 2026
+
+**You were right to block the merge, and thank you.** B13 is fixed. Every one of the five
+you listed was real, including the one you asked us to check — and there is a sixth you
+did not have visibility of.
+
+### B13: the file sweep
+
+**What was wrong.** `ReferencingColumnsAsync` asks the catalogue for columns matching
+`column_name LIKE '%file_id' AND data_type = 'uuid'`. The `data_type` clause is the bug:
+a file id held inside jsonb is not a uuid column, so the sweep could not see it and
+counted the file as unreferenced. Anything uploaded more than 30 days ago and cited only
+from jsonb would have gone on the next 03:40 run.
+
+Your five, confirmed against the schema:
+
+| Reference | Column |
+|---|---|
+| `ExpenseClaim.ReceiptFileIds` | `expense_claims.receipt_file_ids` |
+| `SicknessRecord.Documents[].FileId` | `sickness_records.documents` |
+| `P45Details.DocumentFileId` | `starter_tax_records.p45` |
+| `Candidate.Answers[].Value` | `candidates.answers` |
+| `ProfileRecordPayload.DocumentFileId` | `employee_change_requests.record_payload` |
+
+**The fifth one is real** — `ProfileRecordPayload` does carry `DocumentFileId`, and it is
+the worst of them: on a *pending* request the qualification row does not exist yet, so the
+payload is the only thing in the database pointing at that certificate, and a request can
+sit for longer than a month.
+
+**The sixth: `onboarding_records.draft_json`.** A joiner's half-finished pack is saved as
+a draft, and if they attached a P45 scan before stopping, its id is in there and nowhere
+else.
+
+You were right about the test, too. `FileReferenceConventionTests` walks the model's
+properties and skips anything whose CLR type is not `Guid`. A jsonb collection is one
+serialised property, so the ids inside it are not properties and never came into view. Its
+comment claimed to be the sweep's safety net; it now says what it does and does not cover.
+
+**The fix is not a list of the six.** That is the hand-kept list the catalogue query
+existed to avoid, and the seventh would be found the way the first six were — by somebody
+losing a document. Instead the sweep has a second pass: when the column pass produces
+candidates, every jsonb column in the schema (67 today) is scanned for anything
+uuid-shaped, and a candidate cited anywhere is spared. Shape-agnostic, so a bare array of
+ids, an object with a `fileId`, and a free-form payload are all covered, and a module
+adding a jsonb field needs nothing.
+
+The error it can make is keeping a file too long, never deleting one still cited. That is
+the right way round for something that cannot be undone. The pass only runs when there are
+candidates, so a normal night costs nothing.
+
+**Tests: one per case, as you asked.** Six new, each seeding a real file plus the record
+that cites it, and all six failed against the old sweep before the fix. A seventh proves a
+file nothing cites in a column *or* in jsonb is still reaped — the pass spares, it does
+not stop the job working.
+
+**The job stays registered.** It is safe now, and leaving it off would mean shipping a bin
+that still never empties.
+
+### Your schema question 1 — you are right, and #11 was wrong
+
+`schema-offboarding-approval.sql` does seed existing companies. **`schema-branch-moves.sql`
+did not** — it created the table and nothing else, and I told you existing companies would
+configure the chain themselves. The consequence is exactly what you said: every branch move
+refused, on a screen with no way to see why. It now seeds the same chain the registration
+seeder writes — line manager optional, then HR Admin — skipping any company that already
+has one, so re-running changes nothing. Verified against a tenant with an `hrAdmin` level.
+
+**Question 2: no, and you are right that it does not matter.** No first posting is
+backfilled. Everybody on the system now joined before this existed, so their history starts
+empty and their first transfer is the first row.
+
+### The rest
+
+- **B9: both fields are on `CandidateDto` now.** `applicationCount` and
+  `latestApplicationAt`, counted off the internal applications pointing at the card, in one
+  query rather than one per row. An outside applicant reads 1 and their `appliedAt` — they
+  have no internal application behind them, which is not the same as having applied zero
+  times.
+- **C1, file names: fixed.** Every file the application names is resolved now, not only the
+  CV, so a file answering one of HR's own questions carries its name instead of a guid.
+- **C1, file ids: fixed.** `InternalJobService.ApplyAsync` now refuses any file id that is
+  not one the applicant uploaded themselves. The public link checks a file came from that
+  link; a colleague has a session, so the question here is whose upload it is — which also
+  stops one employee attaching another's fit note to their own application by naming its
+  id. `400`, "One of the attached files could not be found. Upload it again and resend."
+- **C1, Turnstile: added and off.** Set `Captcha:Turnstile:SecretKey` and it starts
+  enforcing; leave it unset and the challenge passes, so your page works with no keys and
+  needs no deploy when you get them. Send the widget's token as `captchaToken` on the
+  application. Two things worth knowing: it is on **applying**, not on uploading, because a
+  Turnstile token is single-use and the widget solves once — uploads stay bounded by the
+  write rate limit. And if Cloudflare is unreachable the application goes through: an
+  outage on their side should not take a careers page down, and the rate limits still hold.
+
+### Status
+
+- **B13: done.** The merge is unblocked from our side.
+- **B9, C1 (file names, file ids, captcha): done.**
+- **B1, B4, B5, B6, B10, B11, B12, C15: done**, unchanged since #11.
+- **C16 branch moves: done**, and the chain now seeds for existing companies.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+
+### Schema
+
+Four files, still none of them on develop: `schema-offboarding-approval.sql`,
+`schema-archive.sql`, **`schema-branch-moves.sql` (changed since #11 — take the new one)**
+and `schema-careers.sql`.
+
+### Questions
+
+1. (for client) **Your question 3, about a rejected applicant re-applying through the
+   public link.** Left exactly as it is for now, because it is a product decision rather
+   than a defect and we would rather not guess. Today the public link refuses with "You
+   have already applied", while staff who re-apply go back to the first stage — so the two
+   paths disagree, which is worth settling either way. Our read: outside applicants should
+   probably be allowed to re-apply when the vacancy has been reopened or enough time has
+   passed, but "rejected last week, applied again today" is the case a hiring team does not
+   want. Tell us which rule you want and it is a small change.
+2. (for frontend) **Was `onboarding_records.draft_json` carrying a P45 file id something
+   you knew about?** It is covered now either way. Asking because it suggests there may be
+   other drafts on your side that hold file ids before anything is submitted, and those
+   have the same 30-day exposure if they are ever stored outside jsonb.
+
+---

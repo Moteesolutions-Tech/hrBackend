@@ -121,6 +121,9 @@ public class InternalJobsController(
             InternalApplicationRefusal.AnswerRefused =>
                 result.Reason ?? "One of the answers could not be accepted.",
 
+            InternalApplicationRefusal.UnknownFile =>
+                "One of the attached files could not be found. Upload it again and resend.",
+
             _ => "Could not submit the application.",
         },
         _ => "Could not submit the application.",

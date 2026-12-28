@@ -75,6 +75,13 @@ public enum InternalApplicationRefusal
     // An answer the company's own form refuses — a required question left blank, a choice
     // that is not one of the options, a number outside its limits.
     AnswerRefused,
+
+    // A file id that is not theirs. Checked for the same reason the public link checks
+    // its own: a file reference is a read grant, and accepting an id because the caller
+    // named it would hand one out to anybody who could guess a guid. The public path
+    // checks the file came from that link; a colleague has a session, so the question
+    // here is whether they uploaded it themselves.
+    UnknownFile,
 }
 
 public static class InternalApplications
