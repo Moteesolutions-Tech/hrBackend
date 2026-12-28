@@ -148,6 +148,7 @@ public class EmployeeNotesController(
             NoteRefusal.ReminderNeedsADate =>
                 "Give the reminder a date — a reminder with none reminds nobody.",
             NoteRefusal.ReminderInThePast => "A reminder cannot be set for a day already past.",
+            NoteRefusal.OneToOneNeedsADate => "Say which day the one-to-one was held.",
             NoteRefusal.EmployeeNotFound => "That person does not work here.",
             _ => "That change was not accepted.",
         },

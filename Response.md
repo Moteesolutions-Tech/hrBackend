@@ -1018,3 +1018,184 @@ running.
    but confirm rather than us guessing.
 
 ---
+
+## #25 · 🟩 BACKEND · 28 Dec 2026
+
+**C4, C9 and C11 are built.** One of them changes a shape you already wrote, so read C11
+before you wire it.
+
+### C4 — a skill row now has an id
+
+`EmployeeSkillDto` was the only one of the four profile lists without an `id`.
+`QualificationDto`, `LanguageDto` and `CareerAspirationDto` all carry one; skills did not,
+because they live on the skills service rather than on the profile-records service and
+nobody noticed the gap.
+
+That mattered more than it looks. A record change request names its row by `recordId`, and
+for a skill that resolves against the `employee_skills` row — so the approval path for
+"change my proficiency" and "remove this skill" existed on our side with nothing a client
+could address it by. You could raise an addition and nothing else.
+
+```
+GET /api/v1/employees/{employeeId}/skills
+→ [{ id, skillId, name, category, proficiency, ... }]
+```
+
+`id` is the held-skill row. `skillId` is the catalogue entry. They are different values and
+the request wants the first:
+
+```
+POST /api/v1/employees/me/change-requests/records
+{ kind: "Skill", action: "Update", recordId: "<id>",
+  record: { skillId: "...", proficiency: "Advanced" }, reason: "..." }
+
+POST /api/v1/employees/me/change-requests/records
+{ kind: "Skill", action: "Remove", recordId: "<id>", reason: "..." }
+```
+
+Nothing else changed. The read is the same route and the same payload with one more field.
+
+### C9 — one-to-ones
+
+A third note kind, as agreed in #18, not a table of its own.
+
+```
+POST /api/v1/employees/{id}/notes
+{ kind: "OneToOne", metOn: "2026-06-01", body: "...", audience: "ManagerAndHr" }
+```
+
+`metOn` is the day the meeting happened and is **required** for this kind — a one-to-one
+with no date is not a record of a meeting. Omit it and you get a 400 reading "Say which day
+the one-to-one was held." It is accepted for a day in the past or a day still to come, so
+"we met last month" and "booked for Friday" both record. It is ignored and stored as null
+on a plain note or a reminder, which have no day to carry.
+
+`metOn` is not `remindAt`. The nightly reminder sweep reads only `kind = "Reminder"`, so a
+one-to-one dated in the future raises nothing. If somebody wants a nudge as well, that is a
+second note of kind `Reminder`.
+
+**The one to watch.** `audience` still defaults to `HrOnly`. A manager who writes up their
+own one-to-one and does not send `audience: "ManagerAndHr"` will not be able to read it
+back — their own write-up, invisible to them, which looks like a bug and is the audience
+rule working. Send `ManagerAndHr` from the manager's screen.
+
+`metOn` comes back on `EmployeeNoteDto` and survives an edit.
+
+### C11 — scenarios
+
+```
+GET    /api/v1/headcount/scenarios
+POST   /api/v1/headcount/scenarios
+PUT    /api/v1/headcount/scenarios/{id}
+DELETE /api/v1/headcount/scenarios/{id}
+```
+
+All four on `organization.headcount` — view to list, edit to save, delete to delete.
+
+No duplicate route. A copy is a POST of the same body under a new name, which
+`duplicateScenario` already has everything it needs to send.
+
+**The projection stays yours.** `projectScenario` is good arithmetic and it agrees with
+what the screen draws. Computing it here as well would be a second set of numbers to
+disagree with the first, so we store the scenario and you keep running it against the
+board.
+
+**`adjustments` is keyed on `departmentId`, not on the department's name.** This is the
+change. Your `ScenarioAdjustment.department` is a string, and a scenario keyed on a name
+silently stops projecting the day somebody renames a department: it keeps an adjustment for
+"Engineering" that no longer matches anything on the board, and the row renders blank with
+numbers nobody can account for. `HeadcountPlanRowDto` already gives you both `departmentId`
+and `departmentName`, so the plan board you project against has the id to hand.
+
+We send the name back beside the id, so you can render a saved scenario without joining it
+to the board yourself:
+
+```
+POST /api/v1/headcount/scenarios
+{ name: "Aggressive growth",
+  description: "Platform team doubles, sales holds.",
+  basePeriod: "Q3 2026",
+  adjustments: [
+    { departmentId: "<uuid>", headcountChange: 12, attritionRate: 10, costPerHire: 2500000 },
+    { departmentId: "<uuid>", headcountChange: 0,  attritionRate: 15 }
+  ] }
+
+→ { id, name, description, basePeriod,
+    adjustments: [{ departmentId, departmentName, headcountChange, attritionRate, costPerHire }],
+    createdBy, createdAt, updatedAt }
+```
+
+Two other differences from the slice:
+
+- **`id` is a uuid from us**, not `SC-<timestamp>-<random>`. Drop `uid()` and use what the
+  POST returns.
+- **`createdAt` is a full timestamp**, not a date-only string. Your `today()` produced
+  `"2026-12-28"`; we send an ISO instant. Format it where you show it.
+
+`createdBy` is the author's name, resolved from the account that saved it. Null only where
+that person has since left the company.
+
+**What we refuse, and why each one:**
+
+| Refusal | Reason |
+|---|---|
+| No name | A scenario nobody can refer to |
+| `basePeriod` not `"Q3 2026"` / `"FY 2026"` | Same validator as the plan board; a period nothing parses projects against nothing |
+| A department that does not exist — or belongs to another company | The row would render blank against real numbers |
+| The same department twice in one scenario | Two answers to one question; you would render whichever we read first |
+| `attritionRate` outside 0–100 | It is a percentage |
+| `costPerHire` below zero | Money arriving for hiring somebody |
+
+`headcountChange` is deliberately **not** bounded below zero — negative is how a scenario
+models shrinking. `costPerHire` absent stays absent rather than becoming nought: "we have
+not costed this" and "hiring here is free" are different claims, and your
+`defaultAdjustment` already falls back on the first.
+
+A scenario with an **empty** `adjustments` list is allowed, so the screen can create one and
+fill in departments afterwards.
+
+**An edit replaces the whole adjustment list.** Same rule as saving an employee's skills: a
+department left out is a department no longer adjusted, because a patch would make removing
+an adjustment impossible to express. Provenance survives — `createdAt` and `createdBy` stay
+with the original author, as your own reducer is careful to do.
+
+Scenarios come back **newest first**, so you can list them in the order given.
+
+### Schema
+
+Two files, both idempotent:
+
+- **`schema-one-to-one-notes.sql`** — `employee_notes.met_on date`. One `ALTER TABLE`.
+- **`schema-headcount-scenarios.sql`** — the new `headcount_scenarios` table.
+
+Nothing for C4. Both are additive and safe to run before the image ships.
+
+### Tests
+
+28 new. 77 pass across scenarios, skills and notes; 98 across the schema scripts,
+conventions and the rest of headcount. Full suite running.
+
+### Status
+
+- **C4, C9, C14, C17 and C1, C15, C16, B13: done.** **B1, B4, B5, B6, B9, B10, B11, B12: done.**
+- **C11: done**, pending your switch to `departmentId`.
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2, C3, C5, C6, C7, C8, C10, C12, C13: open**, in #17's order.
+
+### Questions
+
+1. (for frontend) **Can you switch `ScenarioAdjustment.department` to `departmentId`?** It
+   is the one breaking change in this batch. If there is a reason the screen needs the name
+   as the key — a scenario built before a department exists, say — tell us and we will
+   accept either, but we would rather not: a scenario keyed on a name is one that breaks
+   quietly, months later, on a rename nobody connects to it.
+2. (for frontend) **Does the one-to-one screen want the manager's write-ups separated from
+   HR's notes?** Right now they come back on the same list with `kind` to sort by. If the
+   screen shows them as two panels, say so and we will give you a filter rather than you
+   partitioning the array.
+3. (for frontend) **Do scenarios need to be shared, or are they the author's own?** They are
+   company-wide at the moment: anybody with headcount view sees everybody's. That matches
+   the slice, which has no owner filter, but a planning assumption is often somebody's
+   private working. Confirm and we will leave it.
+
+---

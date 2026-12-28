@@ -277,6 +277,42 @@ public class SkillServiceTests(PostgresFixture fixture)
         Assert.All(held, row => Assert.False(row.Stale));
     }
 
+    // C4. The row's own id, which this was the only one of the four profile lists not to
+    // return — qualifications, languages and aspirations all carry theirs, and skills
+    // differed only because its DTO lives on this service rather than beside them.
+    //
+    // Not cosmetic. A record change request names the row it is about by RecordId, and
+    // for a skill that is EmployeeSkill.Id — so without this an employee could ask to add
+    // a skill and never to change or remove one. The approval path for both has been
+    // there all along with no way for a client to address it.
+    [SkippableFact]
+    public async Task EachHeldSkillCarriesItsOwnRowId()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        Guid cloud = await SkillAsync(provider, "Cloud Architecture");
+
+        await Skills(provider).SaveForEmployeeAsync(
+            Viewer.Everything, _adaId, [Holds(cloud, SkillProficiency.Expert)]);
+
+        EmployeeSkillDto held = Assert.Single(
+            (await Skills(provider).ForEmployeeAsync(Viewer.Everything, _adaId))!);
+
+        Assert.NotEqual(Guid.Empty, held.Id);
+
+        // Its own id, not the catalogue skill's. Two people holding the same skill are
+        // two rows, and a request to remove "Cloud Architecture" has to say whose.
+        Assert.NotEqual(held.SkillId, held.Id);
+        Assert.Equal(cloud, held.SkillId);
+
+        // And it is the row the approval path would find.
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.True(await read.EmployeeSkills
+            .AsNoTracking()
+            .AnyAsync(row => row.Id == held.Id && row.EmployeeId == _adaId));
+    }
+
     // Submitted wholesale, so a skill left out is a skill removed. Patching one at a
     // time would make a removal indistinguishable from an omission.
     [SkippableFact]

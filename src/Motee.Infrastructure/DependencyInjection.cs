@@ -175,6 +175,9 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Headcount.IHeadcountService, Headcount.HeadcountService>();
         services.AddScoped<
+            Application.Headcount.IHeadcountScenarioService,
+            Headcount.HeadcountScenarioService>();
+        services.AddScoped<
             Application.Diversity.IDiversityService, Diversity.DiversityService>();
         services.AddScoped<
             Application.Workforce.IWorkforceRequestService,

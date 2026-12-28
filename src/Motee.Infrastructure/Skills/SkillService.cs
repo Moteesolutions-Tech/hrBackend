@@ -219,6 +219,7 @@ internal sealed class SkillService(
                 skill => skill.Id,
                 (row, skill) => new
                 {
+                    row.Id,
                     row.SkillId,
                     skill.Name,
                     skill.Category,
@@ -236,6 +237,7 @@ internal sealed class SkillService(
                 .ThenBy(row => row.Name)
                 .Select(row => new EmployeeSkillDto
                 {
+                    Id = row.Id,
                     SkillId = row.SkillId,
                     Skill = row.Name,
                     Category = row.Category,

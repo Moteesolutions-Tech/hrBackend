@@ -179,6 +179,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<HeadcountPlan> HeadcountPlans => Set<HeadcountPlan>();
 
+    public DbSet<HeadcountScenario> HeadcountScenarios => Set<HeadcountScenario>();
+
     public DbSet<DiversityDeclaration> DiversityDeclarations => Set<DiversityDeclaration>();
 
     public DbSet<WorkforceRequest> WorkforceRequests => Set<WorkforceRequest>();
