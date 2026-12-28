@@ -328,6 +328,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     // Recruiter, and the two sets combine.
     public DbSet<UserAccessLevel> UserAccessLevels => Set<UserAccessLevel>();
 
+    // One person's adjustments on top of what they hold. Read beside the levels on
+    // every authorized request.
+    public DbSet<PermissionOverride> PermissionOverrides => Set<PermissionOverride>();
+
     public DbSet<BusinessUnit> BusinessUnits => Set<BusinessUnit>();
 
     public DbSet<EmployeeBankDetails> EmployeeBankDetails => Set<EmployeeBankDetails>();

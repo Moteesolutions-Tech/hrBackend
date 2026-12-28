@@ -70,10 +70,16 @@ internal sealed class AbsenceReviewService(
         Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        // Asked of the narrowed register rather than of ReachesAsync, which short-circuits
+        // for a whole-company viewer and so would answer yes for an id that is not an
+        // employee at all. This has to answer both halves — exists, and within reach —
+        // and one query over the narrowed set does.
+        //
         // Somebody out of reach reads as not working here, the same as the sickness
         // register's read by id. Opening a case against an id is how you would find out
         // who a company employs otherwise.
-        if (!await reach.ReachesAsync(viewer, request.EmployeeId, cancellationToken))
+        if (!await reach.Of(viewer)
+            .AnyAsync(employee => employee.Id == request.EmployeeId, cancellationToken))
         {
             return AbsenceReviewResult.Failed(AbsenceReviewOutcome.EmployeeNotFound);
         }

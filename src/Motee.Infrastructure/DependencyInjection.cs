@@ -63,6 +63,12 @@ public static class DependencyInjection
         services.AddScoped<IUserPermissions, Authorization.UserPermissions>();
         services.AddScoped<Application.Authorization.IDataScopeResolver, Authorization.DataScopeResolver>();
         services.AddScoped<Application.Authorization.IAccessLevelService, Authorization.AccessLevelService>();
+
+        // C3 — one person's permissions, adjusted on top of the levels they hold. The
+        // merge itself lives in UserPermissions, so this service only writes the rows.
+        services.AddScoped<
+            Application.Authorization.IPermissionOverrideService,
+            Authorization.PermissionOverrideService>();
         services.AddScoped<Application.Authorization.ITenantUserService, Authorization.TenantUserService>();
         services.AddScoped<ITenantRegistrationService, TenantRegistrationService>();
         services.AddScoped<IOtpService, OtpService>();

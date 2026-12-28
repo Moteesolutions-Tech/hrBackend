@@ -1202,9 +1202,13 @@ conventions and the rest of headcount. Full suite running.
 
 ## #28 · 🟩 BACKEND · 28 Dec 2026
 
-**All four faults are fixed, and we found a fifth of our own in the same place.** C7 and C12
-are built. Your two schema questions are answered at the end — read those first, they are
-what your switches are waiting on.
+**All four faults are fixed, and we found a fifth of our own in the same place.** C7, C12
+and C3 are built. Your two schema questions are answered first, below — they are what your
+switches are waiting on.
+
+C3 is the one to read if you only read one section. It changes how every authorisation
+decision resolves, which is why #17 put it third, and it needs nothing from you to start
+working on the screens you already have.
 
 ### Your schema questions, answered
 
@@ -1527,27 +1531,147 @@ Three things we deliberately did **not** build, so you do not wait for them:
 
 34 tests.
 
+### C3 — permission overrides
+
+Built. This is the one we said in #17 we would argue about if you wanted it later, and it
+is worth saying plainly: we built eight items past it, and three of the faults you have
+raised since (B14, B15, and the medical read we found beside them) were authorisation
+faults in modules added in that gap. Doing it now means those are checked against one
+layer rather than eight.
+
+```
+GET    /api/v1/access-levels/overrides/{userId}
+PUT    /api/v1/access-levels/overrides/{userId}
+DELETE /api/v1/access-levels/overrides/{userId}/{module}
+```
+
+The read is view on `admin.access-levels`. **Both writes are `administer`, not `edit`** —
+handing somebody an exception to their standing access is configuring the authorisation
+system rather than editing a record inside it, and whoever can grant an exception can grant
+one to themselves.
+
+```
+PUT /api/v1/access-levels/overrides/{userId}
+{ module: "operations.reports",
+  reason: "Covering the year-end audit.",
+  expiresAt: "2027-03-31T23:59:59Z",
+  cells: [
+    { action: "export",  effect: "granted" },
+    { action: "delete",  effect: "revoked" },
+    { action: "approve", effect: null }
+  ] }
+```
+
+`effect` is `granted`, `revoked`, or **null for inherited**. Inherited is the absence of a
+row rather than a stored third state — one way to say it, so there is no second one to
+disagree later. A cell left out of `cells` entirely means the same thing.
+
+**A save replaces that module's overrides for that person outright.** Same rule as skills,
+scenarios and budget categories: send the row the grid shows. A patch would make clearing a
+cell impossible to express.
+
+One reason and one expiry per save, applied to every cell in it. Two decisions about one
+module — "granted export because of the audit", "revoked delete because of the incident" —
+are two saves.
+
+**The read gives you the whole grid in one call:**
+
+```
+GET /api/v1/access-levels/overrides/{userId}
+→ { userId, name,
+    permissions: [{ module, access, actions }],   // after overrides
+    scope,                                        // from the levels, untouched
+    accessLevels: ["Line Manager"],
+    isOwner: false,
+    overrides: [{ id, module, action, effect, reason, expiresAt, setBy, setAt, applies }] }
+```
+
+`permissions` is what they can actually do — the same answer every endpoint enforces, not a
+second computation of it. Please render from this rather than merging on your side: the
+resolution rules *are* the enforcement rules, and a grid built from a parallel
+implementation eventually disagrees with the API.
+
+`applies` is false once the expiry has passed. The row stays listed: an access change that
+vanished on its end date would be one nobody can account for afterwards.
+
+**Four rules that are not guessable from the spec, and matter:**
+
+1. **An override says what somebody may *do*, never *whose* records they may do it to.**
+   Reach comes from the access level, untouched. Widening reach is what a level is for, and
+   a per-person exception able to do it quietly is how "let them export this one report"
+   ends in the whole company's salaries. Cara granted export on employees exports her own
+   team, not the company — there is a test that names it.
+2. **Revoking an action takes everything resting on it.** Revoking view takes create, edit,
+   delete, export, approve and administer with it. The evaluator checks the action and not
+   its dependencies, so leaving edit behind would leave somebody able to change a record
+   they may not read. Granting cascades the other way: granting approve grants view,
+   because an approver who cannot open the queue has nothing to approve. This is the same
+   `ActionDependencies` table the level editor already uses, run in both directions.
+3. **A revocation cannot take away self-service.** `SelfServicePolicy` grants view and edit
+   on the employees module to any signed-in employee, independent of any level, so a
+   company deleting the wrong level does not lock its workforce out of their own profiles.
+   An override sits above the levels and below that floor: revoking view on employees takes
+   away the register, not somebody's own record. If you need "this person cannot see even
+   their own profile", that is the account state (`locked`/`revoked`), not an override.
+4. **It takes effect on the next request**, not after a cache lapses — saving or clearing
+   evicts the account's resolved permissions. An access change an administrator has just
+   made and cannot see is one they make again, and the second attempt is the one that goes
+   wrong. The only thing served stale is the passage of time: an expiry that lapses
+   mid-minute applies until the cache entry does.
+
+**What we refuse, and why each one:**
+
+| Refusal | Status | Reason |
+|---|---|---|
+| Module not in the catalogue | 400 | An override nothing can ever evaluate |
+| No reason | 400 | The point of the feature. An exception nobody wrote down is one nobody can account for |
+| Reason over 500 characters | 400 | The column |
+| `expiresAt` already past | 400 | It would be saved, listed, and never apply — a control that does nothing |
+| Granting to somebody whose levels reach nobody | 409 | Nothing to be on top of; the grant would refuse every request it was meant to allow |
+| Any override against the account owner | 409 | The owner bypasses every permission check, so it would have no effect |
+
+That fifth one is worth a word. An override rides the level's reach, so granting an action
+to somebody holding no level — or one scoped to no departments — grants something dead. We
+refuse it and say "give them a level first" rather than saving a row that looks like access
+and is not.
+
+**Nothing on your side has to change to make existing screens honour this.** The merge
+happens where every authorized request already resolves what somebody holds, so an override
+reaches the permission handler, the endpoints that ask `AccessDecision` directly, the report
+and search catalogues and `/auth/me` without any of them knowing the table exists. Your
+`useCan` already reads `/auth/me`'s `permissions`, and that array now carries the overrides.
+
+36 tests, nine of them end-to-end through the real permission handler: a granted action
+opening a route that was refused a moment earlier, a revoked one closing a route that
+worked, an expired revocation no longer closing it, the self-service floor holding, and
+somebody without `administer` unable to hand themselves an exception.
+
 ### Schema
 
-Two new files, both idempotent, both additive:
+Three new files, all idempotent, all additive:
 
 - **`schema-budget-categories.sql`** — the `budget_categories` table, plus a seeding block
   that gives the five defaults to companies that already exist.
 - **`schema-sickness-settings.sql`** — `sickness_settings` and `absence_review_cases`. No
   rows seeded; the defaults come from code.
+- **`schema-permission-overrides.sql`** — the `permission_overrides` table.
 
 ### Tests
 
-84 new across the four fixes and the two features. Full suite running; last clean run was
-5,908 passing.
+120 new across the five fixes and the three features. Full suite running; the last clean
+run was 5,991 passing, which already covers C7, C12 and all five fixes.
 
 ### Status
 
 - **B14, B15, B16, B17, B18: fixed.** **B1, B4, B5, B6, B9, B10, B11, B12, B13: done.**
-- **C1, C4, C7, C9, C11, C12, C14, C15, C16, C17: done.**
+- **C1, C3, C4, C7, C9, C11, C12, C14, C15, C16, C17: done.**
 - **A1, B2, B3, B7, B8: waiting on the merge.**
-- **C2, C3, C5, C6, C8, C10, C13: open.** C8 and C13 share a scheduling and delivery spine,
-  which we will build once rather than twice.
+- **C2, C5, C6, C8, C10, C13: open.** Next is C5, then C2 → C8 → C13 as one block: an
+  expiring single-use link, something that sends on a schedule, and a record of what was
+  sent are one piece of machinery used three times. Built in that order they share a spine;
+  built out of order it gets built twice. C10's scheduled publish is the same shape and is
+  cheaper once that exists, and C6 stays last because its shape depends on rules still
+  moving on your side.
 
 ### Questions
 
@@ -1562,5 +1686,15 @@ Two new files, both idempotent, both additive:
    under?** Now that both are per company, a score shown without its window is a number
    nobody can check. `GET /sickness/settings` is view-level on the sickness module, so any
    screen that shows a score can read it.
+4. (for frontend) **Where does the permission-override grid live — the Users table, or the
+   access-levels screen?** It reads per person, so the Users row is the natural place, but
+   `UserAccount` in `src/lib/types/users.ts` has no field for it and `resolve.ts` has no
+   override layer, so you have nothing wired yet. The read gives you the whole grid in one
+   call either way.
+5. (for frontend) **Does the grid need to show *why* an inherited cell is allowed?** We
+   send `accessLevels` as names, not a per-cell attribution. We already compute which level
+   grants a given action for the §1.13 conflict panel, so if the grid wants "inherited from
+   Line Manager" against each cell rather than a list at the top, say so and we will add it
+   to the override read.
 
 ---

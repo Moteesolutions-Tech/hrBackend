@@ -9,11 +9,17 @@ namespace Motee.Infrastructure.Authorization;
 internal sealed class UserPermissions(
     MoteeDbContext dbContext,
     Application.Tenancy.ICurrentTenant currentTenant,
-    IMemoryCache cache) : IUserPermissions
+    IMemoryCache cache,
+    TimeProvider timeProvider) : IUserPermissions
 {
     // Short enough that a withdrawn level stops working within a minute even if the
     // eviction below is somehow missed, long enough that a burst of requests from one
     // page load costs a single query.
+    //
+    // It also bounds how late an override's expiry lands: one that lapses mid-minute
+    // keeps applying until the entry does. Saving or clearing an override evicts the
+    // entry outright, so only the passage of time is served stale, and only for a
+    // minute.
     private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
 
     public async Task<ResolvedPermissions> ForAsync(
@@ -98,6 +104,23 @@ internal sealed class UserPermissions(
                 (_, level) => level)
             .ToListAsync(cancellationToken);
 
+        // C3 — this person's own adjustments, applied on top of the merge.
+        //
+        // Here rather than at each call site, which is the whole argument for the layer:
+        // every endpoint already resolves through this method, so an override reaches
+        // the permission handler, the endpoints that ask AccessDecision directly, the
+        // report and search catalogues and /auth/me without any of them changing. Doing
+        // it per caller would be forty places to forget.
+        //
+        // Read on a restricted or withdrawn membership too, and that is deliberate: a
+        // revocation has to keep applying to somebody whose levels grant nothing anyway,
+        // and a grant to them is already dead because the merge below reaches nothing.
+        List<PermissionOverride> overrides = !grants ? [] : await dbContext.PermissionOverrides
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(entry => entry.UserId == userId && entry.TenantId == tenantId)
+            .ToListAsync(cancellationToken);
+
         if (held.Count == 0)
         {
             // Not a denial: AccessDecision still applies the self-service floor, so
@@ -105,7 +128,8 @@ internal sealed class UserPermissions(
             return new ResolvedPermissions
             {
                 IsOwner = isOwner,
-                Permissions = AccessLevelPermissions.Nothing,
+                Permissions = PermissionOverrides.Apply(
+                    AccessLevelPermissions.Nothing, overrides, timeProvider.GetUtcNow()),
                 LevelNames = [],
             };
         }
@@ -113,12 +137,15 @@ internal sealed class UserPermissions(
         return new ResolvedPermissions
         {
             IsOwner = isOwner,
-            Permissions = AccessLevelPermissions.Merge(held.Select(level =>
-                new AccessLevelPermissions
-                {
-                    Modules = level.Permissions,
-                    Scope = level.Scope,
-                })),
+            Permissions = PermissionOverrides.Apply(
+                AccessLevelPermissions.Merge(held.Select(level =>
+                    new AccessLevelPermissions
+                    {
+                        Modules = level.Permissions,
+                        Scope = level.Scope,
+                    })),
+                overrides,
+                timeProvider.GetUtcNow()),
             LevelNames = [.. held.Select(level => level.Name).Order(StringComparer.Ordinal)],
         };
     }

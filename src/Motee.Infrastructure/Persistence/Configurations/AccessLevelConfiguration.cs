@@ -110,6 +110,45 @@ internal sealed class UserAccessLevelConfiguration : IEntityTypeConfiguration<Us
     }
 }
 
+internal sealed class PermissionOverrideConfiguration : IEntityTypeConfiguration<PermissionOverride>
+{
+    public void Configure(EntityTypeBuilder<PermissionOverride> builder)
+    {
+        builder.ToTable("permission_overrides");
+
+        builder.HasKey(entry => entry.Id);
+
+        builder.Property(entry => entry.Module).HasMaxLength(100).IsRequired();
+        builder.Property(entry => entry.Action).HasConversion<string>().HasMaxLength(20);
+        builder.Property(entry => entry.Effect).HasConversion<string>().HasMaxLength(20);
+
+        builder.Property(entry => entry.Reason)
+            .HasMaxLength(PermissionOverrides.LongestReason)
+            .IsRequired();
+
+        builder.HasOne<Tenant>()
+            .WithMany()
+            .HasForeignKey(entry => entry.TenantId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne<ApplicationUser>()
+            .WithMany()
+            .HasForeignKey(entry => entry.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // One answer per cell. Two rows for the same person, module and action would be
+        // a conflict to arbitrate, and the one the merge happened to read first would
+        // decide somebody's access.
+        builder.HasIndex(entry => new { entry.UserId, entry.Module, entry.Action })
+            .HasDatabaseName("ix_permission_overrides_user_module_action")
+            .IsUnique();
+
+        // Read on every authorized request, beside the levels.
+        builder.HasIndex(entry => new { entry.TenantId, entry.UserId })
+            .HasDatabaseName("ix_permission_overrides_tenant_user");
+    }
+}
+
 internal sealed class BusinessUnitConfiguration : IEntityTypeConfiguration<BusinessUnit>
 {
     public void Configure(EntityTypeBuilder<BusinessUnit> builder)
