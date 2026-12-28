@@ -26,6 +26,7 @@ internal sealed class TenantRegistrationService(
     Attendance.WorkScheduleSeeder workSchedules,
     Organisation.EmploymentTypeSeeder employmentTypes,
     Organisation.OrganisationSeeder organisation,
+    Organisation.BudgetCategorySeeder budgetCategories,
     Documents.DocumentFolderSeeder documentFolders,
     Sickness.SicknessSchemeSeeder sicknessSchemes,
     Benefits.BenefitPlanSeeder benefitPlans,
@@ -237,6 +238,10 @@ internal sealed class TenantRegistrationService(
             // so an empty catalogue is one that stays empty, and every joiner finishes
             // onboarding being told HR can add their skills for them.
             skillCatalogue.Seed(tenant.Id);
+
+            // The five starter budget categories, so the department screen has
+            // a split to draw on the first day rather than an empty chart.
+            budgetCategories.Seed(tenant.Id);
 
             // Recruitment, preboarding, onboarding and offboarding, as
             // workflows the product fires itself. Seeded after the access

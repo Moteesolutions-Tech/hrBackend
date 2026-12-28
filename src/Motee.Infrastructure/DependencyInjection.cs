@@ -73,6 +73,7 @@ public static class DependencyInjection
         services.AddScoped<IPasswordResetService, PasswordResetService>();
         services.AddScoped<ISessionIssuer, SessionIssuer>();
         services.AddScoped<IDepartmentService, DepartmentService>();
+        services.AddScoped<IDepartmentBudgetService, Organisation.DepartmentBudgetService>();
         services.AddScoped<IBranchService, BranchService>();
         services.AddScoped<IBusinessUnitService, BusinessUnitService>();
         services.AddScoped<Application.Onboarding.IOnboardingService, Onboarding.OnboardingService>();
@@ -167,6 +168,15 @@ public static class DependencyInjection
         // list resolves them a page at a time.
         services.AddScoped<Sickness.SicknessRuleResolver>();
 
+        // The company's own absence rules, and the modules that score against them. The
+        // rules reader is what stops a 26-week window being saved and then ignored by
+        // every calculation.
+        services.AddScoped<
+            Application.Sickness.ISicknessSettingsService, Sickness.SicknessSettingsService>();
+        services.AddScoped<Sickness.AbsenceRules>();
+        services.AddScoped<
+            Application.Sickness.IAbsenceReviewService, Sickness.AbsenceReviewService>();
+
         // Tells whoever a leave or sickness scheme's notify list names. Shared by both
         // scheme types: four lists, one shape.
         services.AddScoped<Notifications.SchemeNotifier>();
@@ -192,6 +202,7 @@ public static class DependencyInjection
             Organisation.EmploymentTypeService>();
         services.AddScoped<Organisation.EmploymentTypeSeeder>();
         services.AddScoped<Organisation.OrganisationSeeder>();
+        services.AddScoped<Organisation.BudgetCategorySeeder>();
         services.AddScoped<Documents.DocumentFolderSeeder>();
         services.AddScoped<Sickness.SicknessSchemeSeeder>();
         services.AddScoped<

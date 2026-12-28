@@ -55,7 +55,7 @@ public class FilesController(IFileUploadService files) : ApiControllerBase
         [FromQuery] FilePurpose purpose,
         [FromQuery] Guid? ownerId,
         CancellationToken cancellationToken) =>
-        Ok(await files.ListAsync(purpose, ownerId, cancellationToken));
+        Ok(await files.ListAsync(purpose, ownerId, Caller(), cancellationToken));
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType<StoredFileDto>(StatusCodes.Status200OK)]
@@ -87,7 +87,7 @@ public class FilesController(IFileUploadService files) : ApiControllerBase
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken) =>
-        await files.DeleteAsync(id, cancellationToken)
+        await files.DeleteAsync(id, Caller(), cancellationToken)
             ? Ok<object?>(null, "File deleted.")
             : Failure<object?>(MoteeStatusCodes.NotFound, "File not found.");
 

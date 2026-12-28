@@ -170,22 +170,34 @@ public sealed class TrashSweepJob(
         // The document library is not affected and never was: it uploads with no owner
         // and its versions hold the id, so a purged document still releases its file.
         //
-        // The exception is the careers link. There the owner is the vacancy the upload
-        // came from, recorded so an application can be checked against it — provenance,
-        // not reachability, and the candidate's row is the real reference. It is also
-        // the only upload an anonymous caller can reach, so sparing it on an owner alone
-        // would leave anybody able to park files nobody can ever see or delete.
+        // Two exceptions, both cases where the owner is provenance rather than
+        // reachability.
+        //
+        // The careers link: the owner is the vacancy the upload came from, recorded so
+        // an application can be checked against it, and the candidate's row is the real
+        // reference. It is also the only upload an anonymous caller can reach, so
+        // sparing it on an owner alone would leave anybody able to park files nobody can
+        // ever see or delete.
+        //
+        // A profile photo: the owner says who the picture is of. It used to be the only
+        // record of one, because nothing but the invitation path wrote
+        // Employee.AvatarFileId — now HR's route and the change-request route both do,
+        // and the column pass holds whichever photo is actually on the record. An avatar
+        // with an owner and nothing citing it is therefore a replaced one, a rejected
+        // one, or a request somebody abandoned, and sparing those on the owner kept
+        // every photo anybody ever uploaded, for good.
 #pragma warning disable EF1002
         List<Guid> candidates = await dbContext.Database
             .SqlQueryRaw<Guid>(
                 $$"""
                   SELECT id AS "Value" FROM stored_files
                   WHERE uploaded_at < {0}
-                    AND (owner_id IS NULL OR purpose = {1})
+                    AND (owner_id IS NULL OR purpose IN ({1}, {2}))
                     AND id NOT IN (SELECT id FROM ({{referenced}}) AS referenced)
                   """,
                 cutoff,
-                nameof(FilePurpose.CandidateDocument))
+                nameof(FilePurpose.CandidateDocument),
+                nameof(FilePurpose.EmployeeAvatar))
             .ToListAsync(cancellationToken);
 #pragma warning restore EF1002
 
@@ -212,6 +224,26 @@ public sealed class TrashSweepJob(
         // The error this can make is keeping a file too long, never deleting one that is
         // still cited. That is the right way round for a sweep that cannot be undone.
         HashSet<Guid> spared = await SparedByJsonAsync(candidates, cancellationToken);
+
+        // Third pass, and the one neither of the others can do.
+        //
+        // An employee's photo request carries the file id in requested_value, which is a
+        // text column — not a uuid column named for a file, so the column pass walks past
+        // it, and not jsonb, so the json pass does too. A photo waiting on a decision is
+        // therefore an orphan by both measures, and reaping it would leave the request
+        // pointing at nothing: approve it and the record gets an id that resolves to no
+        // picture, which on the directory is a person with no photo and no explanation.
+        //
+        // Pending only. A decided request has nothing waiting on it — an approved one has
+        // already written the id onto the record, where the column pass holds it, and a
+        // rejected or withdrawn one is a photo nobody chose.
+        //
+        // Hand-written rather than found in the catalogue, which is a departure from how
+        // the rest of this job works and worth being plain about: the convention the
+        // catalogue query relies on is that a column referencing a file is named for one,
+        // and this column is not. It holds whatever value was asked for, for any field.
+        // There is no name to recognise it by, so it has to be named here.
+        spared.UnionWith(await SparedByPendingRequestsAsync(candidates, cancellationToken));
 
         List<Guid> orphans = [.. candidates.Where(id => !spared.Contains(id))];
 
@@ -265,6 +297,35 @@ public sealed class TrashSweepJob(
     // differs everywhere it appears: a bare array of ids, an object with a fileId, a
     // free-form payload, a draft of a form somebody has not finished. A regex over the
     // whole document covers all of them and keeps covering the next one.
+    // Files a change request is still waiting on.
+    //
+    // Parsed here rather than cast in SQL. requested_value holds whatever was asked for
+    // — a phone number, a job title, a file id — so most rows are not uuid-shaped, and a
+    // cast would have to be fenced off from the planner to stop it throwing on the first
+    // one that is not. Guid.TryParse says the same thing without the SQL gymnastics, and
+    // there is at most one pending request per person per field to read.
+    private async Task<HashSet<Guid>> SparedByPendingRequestsAsync(
+        IReadOnlyList<Guid> candidates,
+        CancellationToken cancellationToken)
+    {
+        List<string> pending = await dbContext.EmployeeChangeRequests
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(request => request.Status == Domain.Employees.ChangeRequestStatus.Pending
+                && request.RequestedValue != null)
+            .Select(request => request.RequestedValue!)
+            .ToListAsync(cancellationToken);
+
+        HashSet<Guid> wanted = [.. candidates];
+
+        return
+        [
+            .. pending
+                .Select(value => Guid.TryParse(value, out Guid id) ? id : Guid.Empty)
+                .Where(wanted.Contains),
+        ];
+    }
+
     private async Task<HashSet<Guid>> SparedByJsonAsync(
         IReadOnlyList<Guid> candidates,
         CancellationToken cancellationToken)

@@ -122,6 +122,7 @@ internal sealed class AuditSaveChangesInterceptor(
         };
 
         string? changes = null;
+        string? description = null;
 
         if (action == AuditAction.Update)
         {
@@ -143,6 +144,8 @@ internal sealed class AuditSaveChangesInterceptor(
             changes = AuditPolicy.RecordsValues(entityType)
                 ? Serialise(changed)
                 : null;
+
+            description = Named(entityType, changed);
         }
 
         return new AuditEntry
@@ -154,7 +157,7 @@ internal sealed class AuditSaveChangesInterceptor(
             Module = AuditPolicy.ModuleFor(entityType),
             EntityType = entityType,
             EntityId = KeyOf(entry),
-            Description = $"{action} {entityType}",
+            Description = description ?? $"{action} {entityType}",
             Changes = changes,
             Endpoint = requestContext.Endpoint,
             HttpMethod = requestContext.HttpMethod,
@@ -182,6 +185,32 @@ internal sealed class AuditSaveChangesInterceptor(
 
     // What genuinely moved. Separate from serialising it, because whether anything
     // changed and whether we may say what it changed to are different questions.
+    // A readable description for a change the trail would otherwise call "Update
+    // Employee" with a column name beside it.
+    //
+    // Only where the act is the whole of the save — one column, on its own — because
+    // that is the only time a name for it is not a guess. A form save that moves a
+    // department and a photo together is an update to the record, and calling it "Profile
+    // photo changed" would describe the smaller half of what happened.
+    //
+    // Deliberately a short list rather than a mechanism. There is one entry in it, asked
+    // for by name; if it grows past a handful it wants to be a table somewhere, and if a
+    // service ever needs to name its own save it wants a note on the request context
+    // instead of a rule guessed from the columns.
+    private static string? Named(string entityType, List<PropertyEntry> changed)
+    {
+        if (entityType != nameof(Domain.Employees.Employee) || changed.Count != 1)
+        {
+            return null;
+        }
+
+        PropertyEntry only = changed[0];
+
+        return only.Metadata.Name != nameof(Domain.Employees.Employee.AvatarFileId)
+            ? null
+            : only.CurrentValue is null ? "Profile photo removed" : "Profile photo changed";
+    }
+
     private static IEnumerable<PropertyEntry> Changed(EntityEntry entry) =>
         entry.Properties.Where(property =>
             property.IsModified

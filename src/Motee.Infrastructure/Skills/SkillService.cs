@@ -294,22 +294,47 @@ internal sealed class SkillService(
             .Where(row => row.EmployeeId == employeeId)
             .ToListAsync(cancellationToken);
 
-        dbContext.EmployeeSkills.RemoveRange(existing);
+        // Matched by SkillId, so a holding that survives the save keeps its row.
+        //
+        // This used to delete every row and insert new ones with fresh guids, untouched
+        // skills included. A pending change request names the row it is about by
+        // RecordId, which for a skill is EmployeeSkill.Id — so adding any unrelated
+        // skill to somebody renumbered the row their request was about and the approval
+        // could no longer find it. The employee still held the skill; the request was
+        // simply unanswerable.
+        //
+        // Removing a skill and adding it back is still a new row, and deliberately: a
+        // request raised against the first holding must not silently apply to a second.
+        Dictionary<Guid, EmployeeSkill> bySkill = existing
+            .GroupBy(row => row.SkillId)
+            .ToDictionary(group => group.Key, group => group.First());
+
+        List<EmployeeSkill> kept = [];
 
         foreach (EmployeeSkillRequest skill in skills)
         {
-            dbContext.EmployeeSkills.Add(new EmployeeSkill
+            if (!bySkill.TryGetValue(skill.SkillId, out EmployeeSkill? row))
             {
-                Id = Guid.NewGuid(),
-                EmployeeId = employeeId,
-                SkillId = skill.SkillId,
-                Proficiency = skill.Proficiency,
-                LastAssessedOn = skill.LastAssessedOn,
-                Notes = Trimmed(skill.Notes),
-                CreatedAt = now,
-                UpdatedAt = now,
-            });
+                row = new EmployeeSkill
+                {
+                    Id = Guid.NewGuid(),
+                    EmployeeId = employeeId,
+                    SkillId = skill.SkillId,
+                    CreatedAt = now,
+                };
+
+                dbContext.EmployeeSkills.Add(row);
+            }
+
+            row.Proficiency = skill.Proficiency;
+            row.LastAssessedOn = skill.LastAssessedOn;
+            row.Notes = Trimmed(skill.Notes);
+            row.UpdatedAt = now;
+
+            kept.Add(row);
         }
+
+        dbContext.EmployeeSkills.RemoveRange(existing.Except(kept));
 
         await dbContext.SaveChangesAsync(cancellationToken);
 

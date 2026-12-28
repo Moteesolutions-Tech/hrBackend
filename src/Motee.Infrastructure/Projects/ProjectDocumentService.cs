@@ -142,7 +142,11 @@ internal sealed class ProjectDocumentService(
         // The row goes first. A file left in storage with nothing pointing at
         // it is waste; a row pointing at a file that is gone is a broken
         // download.
-        await files.DeleteAsync(document.StoredFileId, cancellationToken);
+        // Viewer.Everything because this module has already decided: the
+        // document was resolved through the caller's own projects and the
+        // project's permission was checked at the edge.
+        await files.DeleteAsync(
+            document.StoredFileId, Viewer.Everything, cancellationToken);
 
         return ProjectDocumentResult.Done();
     }

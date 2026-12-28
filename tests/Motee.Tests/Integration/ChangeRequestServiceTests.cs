@@ -4,9 +4,11 @@ using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Application.Skills;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
+using Motee.Domain.Skills;
 using Motee.Infrastructure.Identity;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
@@ -80,6 +82,92 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
 
     private static IChangeRequestService Service(ServiceProvider provider) =>
         Resolve<IChangeRequestService>(provider);
+
+    // ── a skill request outliving an unrelated save ─────────────────────────
+    //
+    // The case the frontend found. A request names the row it is about by RecordId,
+    // which for a skill is EmployeeSkill.Id. Saving an employee's skills used to delete
+    // every row and reinsert with fresh guids, so adding any unrelated skill to that
+    // person renumbered the row the request was about and the approval could no longer
+    // find it — an employee asked to change their Excel level, HR added something else,
+    // and the request became unapprovable although the employee still held Excel.
+
+    [SkippableFact]
+    public async Task ASkillRequestSurvivesSomebodyElseSavingThatEmployeesSkills()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid excel = await SkillAsync(provider, "Excel");
+        Guid cloud = await SkillAsync(provider, "Cloud Architecture");
+
+        await Skills(provider).SaveForEmployeeAsync(
+            Viewer.Everything,
+            _adaId,
+            [new EmployeeSkillRequest { SkillId = excel, Proficiency = SkillProficiency.Awareness }]);
+
+        Guid rowId = Assert.Single(
+            (await Skills(provider).ForEmployeeAsync(Viewer.Everything, _adaId))!).Id;
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.Skill,
+                Action = ProfileRecordAction.Change,
+                RecordId = rowId,
+                Record = new ProfileRecordPayload
+                {
+                    SkillId = excel,
+                    SkillProficiency = SkillProficiency.Advanced,
+                },
+                Reason = "I have been doing a lot more of this.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        // Meanwhile HR adds an unrelated skill. Excel is untouched and still held.
+        await Skills(provider).SaveForEmployeeAsync(
+            Viewer.Everything,
+            _adaId,
+            [
+                new EmployeeSkillRequest { SkillId = excel, Proficiency = SkillProficiency.Awareness },
+                new EmployeeSkillRequest { SkillId = cloud, Proficiency = SkillProficiency.Expert },
+            ]);
+
+        ActAs(provider, _hrUserId);
+
+        ChangeRequestResult approved = await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything);
+
+        Assert.True(approved.Succeeded, $"{approved.Outcome} {approved.Reason}");
+
+        IReadOnlyList<Motee.Application.Skills.EmployeeSkillDto> held =
+            (await Skills(provider).ForEmployeeAsync(Viewer.Everything, _adaId))!;
+
+        Assert.Equal(
+            SkillProficiency.Advanced,
+            held.Single(row => row.SkillId == excel).Proficiency);
+
+        // And the unrelated one is still there, at what HR set.
+        Assert.Equal(
+            SkillProficiency.Expert,
+            held.Single(row => row.SkillId == cloud).Proficiency);
+    }
+
+    private static Motee.Application.Skills.ISkillService Skills(ServiceProvider provider) =>
+        Resolve<Motee.Application.Skills.ISkillService>(provider);
+
+    private static async Task<Guid> SkillAsync(ServiceProvider provider, string name)
+    {
+        SkillResult created = await Skills(provider)
+            .CreateAsync(new SkillRequest { Name = name, Category = SkillCategory.Technical });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        return created.Skill!.Id;
+    }
 
     // ── requests about a row, rather than a field ───────────────────────────
     //

@@ -138,6 +138,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<SicknessRecord> SicknessRecords => Set<SicknessRecord>();
 
+    public DbSet<SicknessSettings> SicknessSettings => Set<SicknessSettings>();
+
+    public DbSet<AbsenceReviewCase> AbsenceReviewCases => Set<AbsenceReviewCase>();
+
     public DbSet<Domain.Reports.SavedReport> SavedReports => Set<Domain.Reports.SavedReport>();
 
     public DbSet<SubscriptionInvoice> SubscriptionInvoices => Set<SubscriptionInvoice>();
@@ -335,6 +339,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<EmployeeMedical> EmployeeMedical => Set<EmployeeMedical>();
 
     public DbSet<Department> Departments => Set<Department>();
+
+    public DbSet<BudgetCategory> BudgetCategories => Set<BudgetCategory>();
 
     public DbSet<Branch> Branches => Set<Branch>();
 

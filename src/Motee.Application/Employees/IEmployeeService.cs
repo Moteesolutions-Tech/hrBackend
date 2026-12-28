@@ -30,6 +30,21 @@ public interface IEmployeeService
 
     Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // Whether this caller's grant reaches this one employee.
+    //
+    // For the by-id writes. The reads narrow by filtering the list this caller may
+    // see, which works because they only ever touch the living — but Restore is only
+    // ever called on a deleted record, and Delete on one about to be, so a check built
+    // from the list of the living would refuse exactly the rows those two exist for.
+    // This asks the question directly instead, archived rows included.
+    //
+    // It was missing, and every write by id was therefore unscoped: a Line Manager
+    // granted Edit over their direct reports could PUT any employee in the company by
+    // putting their id in the URL — a job title, a department, a manager, a status, or
+    // the record itself. The permission said they may edit an employee; nothing said
+    // which one.
+    Task<bool> ReachesAsync(Guid id, Viewer viewer, CancellationToken cancellationToken = default);
+
     // Health data, so it is never part of the employee record. The endpoint that
     // exposes it sits behind employee.medical, which only SuperAdmin and HrAdmin hold.
     Task<MedicalDto?> GetMedicalAsync(Guid employeeId, CancellationToken cancellationToken = default);

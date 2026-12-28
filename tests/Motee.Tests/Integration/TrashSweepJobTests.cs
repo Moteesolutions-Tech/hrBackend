@@ -587,11 +587,19 @@ public class TrashSweepJobTests(PostgresFixture fixture)
         Assert.Contains("profile/passport.pdf", _storage.Keys);
     }
 
-    // Changed by HR rather than uploaded by the joiner, which is the case nothing links:
-    // EmployeeRequest carries no avatar field, so only the invitation path ever writes
-    // Employee.AvatarFileId and a photo HR replaced is held by its owner alone.
+    // A photo nothing points at goes, owner or no owner.
+    //
+    // This test used to assert the opposite, and was right when it was written: nothing
+    // wrote Employee.AvatarFileId except the invitation path, so a photo held by its
+    // owner alone was the only record of it. Now that HR and the change-request path
+    // both write that column, an avatar with an owner and nobody citing it is a replaced
+    // one, a rejected one, or a request somebody abandoned — and sparing those on the
+    // owner kept every photo anybody ever uploaded, for good.
+    //
+    // The owner on an avatar is provenance, the same as the vacancy on a careers upload:
+    // it says who the picture is of, not that anything is using it.
     [SkippableFact]
-    public async Task AProfilePhotoHeldOnlyByItsOwnerIsKept()
+    public async Task AProfilePhotoNothingPointsAtIsReaped()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -604,7 +612,149 @@ public class TrashSweepJobTests(PostgresFixture fixture)
 
         await RunAsync(provider);
 
+        Assert.False(await FileExistsAsync(fileId));
+    }
+
+    // The photo actually on the record stays, which the column pass already covers:
+    // employees.avatar_file_id is a uuid column named for a file.
+    [SkippableFact]
+    public async Task ThePhotoOnTheRecordIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "profile/photo.png",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeAvatar);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Employees.Single(employee => employee.Id == _employeeId).AvatarFileId = fileId;
+
+            await seed.SaveChangesAsync();
+        }
+
+        await RunAsync(provider);
+
         Assert.True(await FileExistsAsync(fileId));
+    }
+
+    // The one the column pass cannot see. An employee's photo request holds the file id
+    // in requested_value, which is text — not a uuid column named for a file, and not
+    // jsonb — so neither of the two passes finds it. Reaping it would leave a pending
+    // request pointing at nothing, which on approval writes an id that resolves to no
+    // picture: a person with no photo and no explanation.
+    [SkippableFact]
+    public async Task APhotoWaitingOnAPendingRequestIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "profile/photo.png",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeAvatar);
+
+        await RequestAsync(fileId, ChangeRequestStatus.Pending);
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fileId));
+    }
+
+    // Decided, so there is nothing left waiting on it. An approved request has already
+    // written the id onto the record, where the column pass holds it; a rejected or
+    // withdrawn one is a photo nobody chose.
+    [SkippableTheory]
+    [InlineData(ChangeRequestStatus.Rejected)]
+    [InlineData(ChangeRequestStatus.Withdrawn)]
+    public async Task APhotoFromARequestThatWasDecidedAgainstIsReaped(ChangeRequestStatus status)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "profile/photo.png",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeAvatar);
+
+        await RequestAsync(fileId, status);
+
+        await RunAsync(provider);
+
+        Assert.False(await FileExistsAsync(fileId));
+    }
+
+    // A pending request about anything else does not accidentally spare files: the value
+    // is not uuid-shaped, so nothing matches it.
+    [SkippableFact]
+    public async Task APendingRequestThatIsNotAboutAFileSparesNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "profile/photo.png",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeAvatar);
+
+        await RequestAsync("0803 123 4567", ChangeRequestStatus.Pending, "phone");
+
+        await RunAsync(provider);
+
+        Assert.False(await FileExistsAsync(fileId));
+    }
+
+    // Named because the frontend asked for it by name.
+    //
+    // hr/contracts/hooks.ts uploads the signed letter as an employeeDocument against the
+    // employee, then calls POST /contracts/{id}/file-to-documents, which turns it into a
+    // document with a version holding the id. Two things could have reaped it: the owner
+    // rule, had employeeDocument been swept on an owner the way an avatar now is, and
+    // the document release, had filing it left the version without the id.
+    [SkippableFact]
+    public async Task AContractLetterFiledIntoDocumentsIsKept()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await FileAsync(
+            Pinned.AddDays(-45),
+            "contracts/letter.pdf",
+            ownerId: _employeeId,
+            purpose: FilePurpose.EmployeeDocument);
+
+        await RunAsync(provider);
+
+        Assert.True(await FileExistsAsync(fileId));
+        Assert.Contains("contracts/letter.pdf", _storage.Keys);
+    }
+
+    private Task RequestAsync(Guid fileId, ChangeRequestStatus status) =>
+        RequestAsync(fileId.ToString(), status, ProfileFields.PhotoKey);
+
+    private async Task RequestAsync(string value, ChangeRequestStatus status, string field)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        seed.EmployeeChangeRequests.Add(new EmployeeChangeRequest
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            EmployeeId = _employeeId,
+            Field = field,
+            RequestedValue = value,
+            Reason = "New picture.",
+            Status = status,
+            RequestedAt = Pinned.AddDays(-40),
+        });
+
+        await seed.SaveChangesAsync();
     }
 
     // The exception, and the reason the rule is not "an owner is enough". A careers

@@ -593,7 +593,11 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        await files.DeleteAsync(evidence.StoredFileId, cancellationToken);
+        // Viewer.Everything because this module has already decided: the
+        // evidence was resolved through the case and the case's permission was
+        // checked at the edge.
+        await files.DeleteAsync(
+            evidence.StoredFileId, Viewer.Everything, cancellationToken);
 
         return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
     }

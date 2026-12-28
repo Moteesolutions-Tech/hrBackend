@@ -253,10 +253,18 @@ internal sealed class FileUploadService(
     public async Task<IReadOnlyList<StoredFileDto>> ListAsync(
         FilePurpose purpose,
         Guid? ownerId,
-        CancellationToken cancellationToken = default) =>
-        await dbContext.StoredFiles
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<StoredFile> candidates = dbContext.StoredFiles
             .AsNoTracking()
-            .Where(file => file.Purpose == purpose && (ownerId == null || file.OwnerId == ownerId))
+            .Where(file => file.Purpose == purpose
+                && (ownerId == null || file.OwnerId == ownerId));
+
+        IQueryable<StoredFile> allowed = await Narrow(
+            candidates, purpose, viewer, cancellationToken);
+
+        return await allowed
             .OrderByDescending(file => file.UploadedAt)
             .Select(file => new StoredFileDto
             {
@@ -270,6 +278,60 @@ internal sealed class FileUploadService(
                 UploadedByUserId = file.UploadedByUserId,
             })
             .ToListAsync(cancellationToken);
+    }
+
+    // The same rule ReadableAsync applies to one file, written as a query so a
+    // list does not cost one round trip per row.
+    //
+    // Deliberately a mirror of that method and nothing cleverer. Where the two
+    // could disagree they are two rules, and whichever is looser is the one
+    // that decides what leaks — so each branch here names the branch of
+    // ReadableAsync it answers to.
+    private async Task<IQueryable<StoredFile>> Narrow(
+        IQueryable<StoredFile> files,
+        FilePurpose purpose,
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        // A caller that has already narrowed by its own module's rules.
+        if (viewer.ReachesEveryone)
+        {
+            return files;
+        }
+
+        Guid? caller = Guid.TryParse(requestContext.UserId, out Guid userId)
+            ? userId
+            : null;
+
+        // A face in a staff list. Refusing these would break every directory
+        // row while protecting nothing.
+        if (purpose == FilePurpose.EmployeeAvatar)
+        {
+            return files;
+        }
+
+        // Only the purposes where the owner column names a person can be
+        // narrowed by it. Everything else — a logo, an approval attachment, a
+        // file uploaded and never filed — has nobody behind it, so
+        // ReadableAsync allows it to the uploader alone and sends the rest
+        // through the module that owns the record.
+        if (purpose != FilePurpose.EmployeeDocument)
+        {
+            return files.Where(file =>
+                caller != null && file.UploadedByUserId == caller);
+        }
+
+        IQueryable<Guid> reachable = reach.IdsOf(
+            Viewer.Of(await EmployeesReachAsync(viewer, cancellationToken), viewer.EmployeeId));
+
+        Guid? self = viewer.EmployeeId;
+
+        return files.Where(file =>
+            (caller != null && file.UploadedByUserId == caller)
+            || (file.OwnerId != null
+                && (file.OwnerId == self || reachable.Contains(file.OwnerId.Value))));
+    }
+
 
     public async Task<FileContent?> OpenAsync(
         Guid id,
@@ -299,12 +361,32 @@ internal sealed class FileUploadService(
             };
     }
 
-    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
     {
         StoredFile? file = await dbContext.StoredFiles
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
         if (file is null)
+        {
+            return false;
+        }
+
+        // Stricter than the reads, because this one does not come back.
+        //
+        // Not ReadableAsync: that lets an employee read what is filed against
+        // them, and the same rule here would let somebody delete their own
+        // disciplinary letter. Whoever uploaded it may take it back — the
+        // two-step upload leaves a file referenced by nothing in between — and
+        // a caller who reaches everybody may remove one. Anybody else goes
+        // through the module that owns the record.
+        bool uploader = file.UploadedByUserId is Guid author
+            && Guid.TryParse(requestContext.UserId, out Guid caller)
+            && author == caller;
+
+        if (!viewer.ReachesEveryone && !uploader)
         {
             return false;
         }

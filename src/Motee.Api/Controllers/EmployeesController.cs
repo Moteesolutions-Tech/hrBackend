@@ -32,6 +32,24 @@ public class EmployeesController(
 
     private const string MedicalModule = "employee.medical";
 
+    // Whether this caller's grant reaches the employee named in the URL.
+    //
+    // [RequiresPermission] says they may edit *an* employee; it does not say which one,
+    // and every write by id here used to stop at that. A Line Manager granted Edit over
+    // their direct reports could change anybody's job title, department, manager, photo
+    // or status, delete the record or restore it, by putting the id in the URL.
+    //
+    // Asked of the register rather than built from the list the caller may see, because
+    // Restore only ever names a deleted row and a list of the living would refuse the
+    // one row it exists for.
+    private Task<bool> ReachesAsync(Guid id, CancellationToken cancellationToken) =>
+        employees.ReachesAsync(id, Caller(), cancellationToken);
+
+    // Not found rather than forbidden, the same answer the narrowed reads give: telling
+    // somebody a record exists but is not theirs is itself a disclosure.
+    private IActionResult NotReachable<T>() =>
+        Failure<T>(MoteeStatusCodes.NotFound, "Employee not found.");
+
     private const string PayModule = "employee.pay";
 
     // The filing module, not this one: what is on somebody's file is a documents
@@ -219,6 +237,16 @@ public class EmployeesController(
     [RequiresPermission(MedicalModule, PermissionAction.View)]
     public async Task<IActionResult> Medical(Guid id, CancellationToken cancellationToken)
     {
+        // Narrowed as well as permissioned. employee.medical says this caller may read
+        // health data; it does not say whose, and a grant at Department or DirectReports
+        // scope reached the whole company here by putting an id in the URL. Found while
+        // closing the same gap on the writes, and worth more than those: this is the one
+        // endpoint in the module that returns clinical information.
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<MedicalDto>();
+        }
+
         // An employee with nothing recorded is an empty block, not a 404 — the form
         // needs somewhere to write the first time too.
         MedicalDto? medical = await employees.GetMedicalAsync(id, cancellationToken);
@@ -396,6 +424,11 @@ public class EmployeesController(
         ChangeEmployeeStatusRequest request,
         CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<EmployeeDto>();
+        }
+
         EmployeeResult result = await employees.ChangeStatusAsync(id, request.Status, cancellationToken);
 
         return result.Succeeded
@@ -423,6 +456,11 @@ public class EmployeesController(
         EmployeeAvatarRequest request,
         CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<EmployeeDto>();
+        }
+
         EmployeeResult result = await employees.SetAvatarAsync(
             id, request.FileId, cancellationToken);
 
@@ -438,6 +476,11 @@ public class EmployeesController(
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> RemoveAvatar(Guid id, CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<EmployeeDto>();
+        }
+
         EmployeeResult result = await employees.RemoveAvatarAsync(id, cancellationToken);
 
         return result.Succeeded
@@ -454,6 +497,11 @@ public class EmployeesController(
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Restore(Guid id, CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<EmployeeDto>();
+        }
+
         EmployeeResult result = await employees.RestoreAsync(id, cancellationToken);
 
         return result.Succeeded
@@ -468,6 +516,11 @@ public class EmployeesController(
     [RequiresPermission(Module, PermissionAction.Delete)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<object?>();
+        }
+
         EmployeeResult result = await employees.ChangeStatusAsync(
             id, EmployeeStatus.Deleted, cancellationToken);
 
@@ -549,6 +602,11 @@ public class EmployeesController(
         [FromServices] IDebugMode debugMode,
         CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<object>();
+        }
+
         IssueInviteResult result = await invitations.IssueAsync(id, cancellationToken);
 
         return result.Succeeded
@@ -571,6 +629,11 @@ public class EmployeesController(
         [FromServices] IEmployeeInvitationService invitations,
         CancellationToken cancellationToken)
     {
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<object?>();
+        }
+
         IssueInviteResult result = await invitations.RevokeAsync(id, cancellationToken);
 
         return result.Succeeded
@@ -653,6 +716,13 @@ public class EmployeesController(
         EmployeeRequest request,
         CancellationToken cancellationToken)
     {
+        // Before the validation, deliberately. A caller who may not touch this record
+        // should not learn from us whether their payload would have been accepted.
+        if (!await ReachesAsync(id, cancellationToken))
+        {
+            return NotReachable<EmployeeDto>();
+        }
+
         ValidationResult validation = await validator.ValidateAsync(request, cancellationToken);
 
         if (!validation.IsValid)

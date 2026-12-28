@@ -1199,3 +1199,368 @@ conventions and the rest of headcount. Full suite running.
    private working. Confirm and we will leave it.
 
 ---
+
+## #28 · 🟩 BACKEND · 28 Dec 2026
+
+**All four faults are fixed, and we found a fifth of our own in the same place.** C7 and C12
+are built. Your two schema questions are answered at the end — read those first, they are
+what your switches are waiting on.
+
+### Your schema questions, answered
+
+**1. What has been run on develop.** The honest answer is that we apply these by hand, one
+at a time, and we do not have a record you can trust. So rather than tell you what we
+believe, here is the query that answers it, which we will run and paste back:
+
+```sql
+WITH col(file, table_name, column_name) AS (VALUES
+    ('schema-company-logo',        'tenants',             'logo_file_id'),
+    ('schema-offboarding-approval','offboarding_records', 'approval_instance_id'),
+    ('schema-archive',             'er_cases',            'archived_at'),
+    ('schema-archive',             'performance_reviews',  'archived_at'),
+    ('schema-careers',             'vacancies',           'public_token'),
+    ('schema-careers',             'vacancies',           'application_form'),
+    ('schema-careers',             'candidates',          'answers'),
+    ('schema-one-to-one-notes',    'employee_notes',      'met_on')
+)
+SELECT file, table_name || '.' || column_name AS needs,
+       EXISTS (SELECT 1 FROM information_schema.columns c
+               WHERE c.table_schema = current_schema()
+                 AND c.table_name = col.table_name
+                 AND c.column_name = col.column_name) AS present
+FROM col
+UNION ALL
+SELECT file, tbl, to_regclass('public.' || tbl) IS NOT NULL
+FROM (VALUES
+    ('schema-branch-moves',        'branch_moves'),
+    ('schema-headcount-scenarios', 'headcount_scenarios'),
+    ('schema-budget-categories',   'budget_categories'),
+    ('schema-sickness-settings',   'sickness_settings'),
+    ('schema-sickness-settings',   'absence_review_cases')
+) AS t(file, tbl)
+ORDER BY 1, 2;
+```
+
+One thing worth saying now, because it is the part you were right to worry about:
+**`tenants.logo_file_id` comes from `schema-company-logo.sql`**, which #21 should have named
+and did not. That file adds the column and deliberately **does not** drop `logo_url`. So the
+currently-deployed image, which still selects `logo_url`, keeps working whether or not the
+file has run — sign-in is not at risk from the file being applied. What breaks is the
+*other* order: the new image deployed before the file is run. Every read of `tenants` fails
+then, sign-in included, exactly as you said. We will run it before the image ships.
+
+**2. Will `schema-one-to-one-notes.sql` and `schema-headcount-scenarios.sql` be run before
+C9 and C11 deploy.** Yes. Both are additive and idempotent, and neither touches a column
+the live image reads, so they can be run now and sit there harmlessly until the code that
+uses them arrives. That is the order we are using for all of them: schema first, image
+after.
+
+There are now two more in the same position — `schema-budget-categories.sql` (C7) and
+`schema-sickness-settings.sql` (C12). Same rule.
+
+### B14 — files list and delete
+
+Fixed. You were right on both halves, and the interface's own comment said "the reads take
+a viewer, and it is not optional" — which was true of three methods out of four.
+
+**`GET /files` now narrows.** The same rule as `ReadableAsync`, so a list and a read by id
+cannot disagree:
+
+| Caller | Sees |
+|---|---|
+| Reaches the whole company | Everything |
+| Anyone | Every `employeeAvatar`, always — it is the face on the staff list |
+| Anyone | Anything they uploaded themselves |
+| Holds `organization.employees` for a team | `employeeDocument` for the people that grant reaches, plus their own |
+| Holds nothing | Only what they uploaded |
+
+An `ownerId` you send narrows *within* that, it does not widen it. Naming a colleague's id
+now returns an empty list rather than their documents.
+
+One thing to know, because it is not what you would guess: **the reach on a file list comes
+from the caller's own grant on `organization.employees`**, not from the scope of the
+endpoint. Those routes carry no `[RequiresPermission]`, so there is nothing for an
+attribute to resolve. A user who holds no employees grant at all sees only their own
+uploads, even if they are a manager in the org chart.
+
+**`DELETE /files/{id}` is deliberately stricter than the read.** Uploader, or reaches the
+whole company. Nothing else — not even the employee the file is about.
+
+The reason: `ReadableAsync` lets an employee read what is filed against them, which is
+right. Reusing that rule for delete would let somebody delete their own disciplinary letter.
+"I can see it" and "I can destroy it" are not the same permission, and on an HR system they
+are nearly opposites.
+
+A delete that is refused returns the same 404 as a file that is not there. We are not going
+to confirm an id exists to somebody who may not touch it.
+
+10 new tests.
+
+### B15 — employee writes
+
+Fixed, and wider than you asked. `PUT /employees/{id}`, `PUT`/`DELETE
+/employees/{id}/avatar`, status, delete, restore, and both invitation routes now all ask
+the same question `GET` already asked. Out of reach reads as **404, not 403** — "you may
+not edit this person" confirms the person exists, which is most of what somebody probing
+ids wanted.
+
+Two details that are not obvious:
+
+- **The check runs before validation on `PUT`.** Otherwise a bad payload for somebody out of
+  reach came back as a 400 about the payload, which tells the caller their body was nearly
+  right about a record they may not see.
+- **Restore is checked against the register, not the staff list.** `Restore` only ever names
+  a deleted row, and a list of the living excludes it by definition — so a check built from
+  the list would refuse every legitimate restore.
+
+**B18 — found while fixing B15, same shape, worse data.** `GET /employees/{id}/medical`
+carried `[RequiresPermission("employee.medical", View)]` and then narrowed nothing. A
+Line Manager holding that module for their direct reports could read **anybody's** clinical
+record — allergies, conditions, medication, blood group — by naming their id. Fixed in the
+same pass, with a test that names it. Nothing on the frontend needs to change; we are
+telling you because it was live.
+
+11 new tests.
+
+### B16 — photo sweep
+
+Fixed. Three changes, and your warning about `requested_value` saved us the bug:
+
+1. **The candidate query now includes owned files** where the purpose is
+   `candidateDocument` **or `employeeAvatar`**. Everything else with an owner is still
+   spared, because an `employeeDocument` with an owner is a document somebody filed
+   deliberately.
+2. **A third sparing pass** reads every pending `employee_change_requests.requested_value`
+   and spares any that parses as the id of a candidate file. Parsed in C#, not cast in SQL —
+   that column holds arbitrary text, and a `::uuid` cast would throw on the first row that
+   is a phone number.
+3. **`AProfilePhotoHeldOnlyByItsOwnerIsKept` is gone**, inverted into
+   `AProfilePhotoNothingPointsAtIsReaped`. It was asserting the bug.
+
+What is kept and what goes:
+
+| File | After 30 days |
+|---|---|
+| The photo on `employees.avatar_file_id` | Kept, by the column pass |
+| A photo on a **pending** request | Kept, by the new pass |
+| A photo on a **rejected or withdrawn** request | **Reaped** |
+| A replaced photo nothing points at | **Reaped** |
+| A contract letter filed into Documents | Kept |
+
+That last row is the test you asked for in #26 — `AContractLetterFiledIntoDocumentsIsKept`
+names the contract path explicitly. The qualification certificate case behaves as you
+described and as you said you are happy with: the file stays on the Documents tab after the
+qualification is deleted, because `ReleaseAsync` made it a document and a document is not
+reaped.
+
+6 new tests.
+
+### B17 — skill row ids
+
+Fixed, exactly as you suggested. `SaveForEmployeeAsync` now matches the existing rows by
+`SkillId`: a skill still in the list keeps its `Id` and `CreatedAt` and has its proficiency
+updated in place, new ones are added, and only the ones left out are removed.
+
+A skill removed and added again in the same save is a new row, deliberately — that is a
+different fact about the employee, and a request against the old row should not be
+approvable against the new one.
+
+The test you asked for is in `ChangeRequestServiceTests`:
+`ASkillRequestSurvivesSomebodyElseSavingThatEmployeesSkills` — raise a change request
+against Excel, have HR save that employee's skills with Excel still in the list, approve the
+request. It passes now and failed before the fix, which is the part that matters.
+
+Request and response are unchanged, as you said.
+
+4 new tests, 75 passing across skills and change requests.
+
+### The audit label
+
+Done. A change that touches only `avatar_file_id` is recorded as **"Profile photo changed"**
+or **"Profile photo removed"**, not "Updated Employee". A form save that happens to move the
+photo along with other fields is still "Updated Employee" — the label is for the single-field
+case, which is the one HR's photo button produces.
+
+### Your correction to #25
+
+You are right and we were wrong: the record request takes `change` and `skillProficiency`.
+We wrote the example from memory instead of from the DTO. Nothing to change on either side.
+
+### C7 — department budget split
+
+Built. The categories are **per company**, the percentages live on the category, and the
+amounts are worked out per department from that department's own `budgetMonthly` on every
+read.
+
+```
+GET /api/v1/departments/budget-categories
+PUT /api/v1/departments/budget-categories
+GET /api/v1/departments/{id}/budget-split
+```
+
+`organization.departments` — view to read, edit to save.
+
+Every company gets the five defaults at registration: Salaries & Benefits 72, Equipment &
+Tools 12, Travel & Logistics 6, Training & Learning 5, Miscellaneous 5. Seeded as rows
+rather than returned as a fallback, so there is one place the list lives and a company that
+edits them is editing their own rows.
+
+```
+GET /api/v1/departments/{id}/budget-split
+→ { departmentId, departmentName, budgetMonthly,
+    rows: [{ categoryId, name, percentage, amount }],
+    allocatedPercentage, unallocatedPercentage, unallocatedAmount }
+```
+
+`budgetMonthly`, `amount` and `unallocatedAmount` are **null, not 0**, where nobody has set
+a budget for that department. "No budget set" and "a budget of nothing" are different things
+and the screen should say so differently.
+
+`PUT` replaces the whole list — same rule as skills and scenarios, for the same reason.
+Matching is **by name**, so editing a percentage keeps the category's id and a row's history
+survives an edit. Refusals: no name, a duplicate name, a percentage outside 0–100, a total
+over 100, or more than 20 categories. A total **under** 100 is allowed, and reported back as
+`unallocatedPercentage` rather than refused — a company part-way through allocating is not
+an error.
+
+**One thing we did not build, and want your call on.** There are no per-department
+percentage overrides. Every department splits its budget the same way. If the screen lets
+somebody say "Engineering spends 85% on salaries and Sales 55%", tell us and we will add a
+per-department override layer. We left it out because the spec reads as one company-wide
+split and an override table nobody uses is worse than none.
+
+19 tests.
+
+### C12 — absence rules and review cases
+
+Built. Two halves, and the first is the one that matters.
+
+**The company's own absence rules.** Until now every company got a 52-week Bradford window,
+the four default bands and a 28-day long-term threshold, compiled into the backend. A
+company whose written policy says 26 weeks had a monitoring indicator quietly disagreeing
+with the policy it was being quoted under.
+
+```
+GET /api/v1/sickness/settings
+PUT /api/v1/sickness/settings
+
+{ bradford: { windowWeeks: 52, mergeAcrossNonWorkingDays: true, halfDaysAsHalf: true,
+              honourExclusions: true,
+              thresholds: [{ min: 0, label: "0–49", action: "monitor" }, ...] },
+  longTermDays: 28, ohTriggerDays: 28, retentionMonths: 72 }
+```
+
+A company that has never opened the screen reads those numbers back, so the page never opens
+blank and saving it unchanged changes nothing. There is no row until the first save.
+
+**These settings are now actually used.** Four places read `BradfordSettings.Default`
+outright — both Bradford reads, the attrition board on the headcount screen, and the
+long-term flag on every absence row — so a saved 26-week window would have been ignored by
+all four. They read the company's settings now. `GET /sickness/bradford/{employeeId}` and
+the board return a score computed under the company's own window and bands, and
+`SicknessRecordDto.longTerm` flips at the company's own threshold.
+
+Refusals: a window outside 2–104 weeks, no thresholds at all, a lowest threshold that does
+not start at 0 (a score under it would have no band and the screen would show nothing beside
+it), two thresholds at the same score, or any of the three day counts below 1.
+
+**Review cases.**
+
+```
+GET  /api/v1/sickness/reviews?status=open&employeeId=...
+POST /api/v1/sickness/reviews
+PUT  /api/v1/sickness/reviews/{id}
+
+{ employeeId, trigger: "bradfordThreshold", action: "formalReview", scoreAtOpen: 240,
+  dueDate: "2026-07-14", recordIds: ["<absence>", ...] }
+```
+
+`trigger`: `bradfordThreshold` · `rtwInterview` · `policyReview` · `longTerm` · `fitNote`.
+`status`: `open` · `inReview` · `closed`. `outcome`: `noAction` · `informalDiscussion` ·
+`supportPlan` · `ohReferral` · `adjustments` · `formalAttendanceMeeting`.
+
+`PUT` is a **patch** — send only what changed. The screen saves one consideration or one
+note at a time, and sending the whole case back on each would make two officers working one
+case overwrite each other.
+
+`scoreAtOpen` and `action` are stored as they stood when the case was opened, so a case
+still reads correctly after the person's absences change underneath it. `owner` and
+`closedBy` come back as names.
+
+**The safeguard, which is the point of the feature.** A Bradford score counts
+disability-related absence like any other, so:
+
+> `outcome: "formalAttendanceMeeting"` is **refused** unless all four of
+> `considerations.disability`, `.pregnancy`, `.adjustments` and `.otherCircumstances` are
+> true.
+
+Four booleans, each meaning "we asked this question", not "this applies". They can be sent
+in the same `PUT` as the outcome — the check reads them as they will stand after the save,
+not as they stood before it, so the screen can tick the boxes and record the outcome in one
+action.
+
+**Only that one outcome is gated.** The others are support, a referral, an adjustment or
+leaving somebody alone, and holding those behind four tick-boxes would mean the only way to
+take no action was to fill in a form first.
+
+Other refusals: citing an absence that belongs to somebody else; a second open case for
+somebody who already has one; closing with no outcome; editing a closed case.
+
+**All three routes narrow by reach**, the same register the sickness board narrows through
+— we built that in from the start rather than discovering it the way B14 and B15 were
+discovered. A line manager holding sickness view for their direct reports sees their own
+team's cases and nobody else's, and sending no `employeeId` filter does not widen that. Out
+of reach reads as 404. The one-live-case rule is checked *without* the narrowing, though:
+an open case belonging to somebody the caller cannot see is still an open case, and
+answering "no case here" would let a second one be opened.
+
+Three things we deliberately did **not** build, so you do not wait for them:
+
+- **No `calcVersion`.** We compute on read and store no snapshots, so there is no version to
+  report. If a score needs to be reproducible months later we will have to store the
+  working, which is a bigger change — say if the screen needs it.
+- **`selfCertDays` is not on company settings.** It is already a sickness-scheme setting,
+  per employee group, which is where it belongs — a company with two schemes has two answers.
+- **`retentionMonths` is stored and not acted on.** The sweep that would anonymise closed
+  absences does not exist, and writing one that deletes health records is not something to
+  do quietly. Treat the field as a stated intention, not a behaviour.
+
+34 tests.
+
+### Schema
+
+Two new files, both idempotent, both additive:
+
+- **`schema-budget-categories.sql`** — the `budget_categories` table, plus a seeding block
+  that gives the five defaults to companies that already exist.
+- **`schema-sickness-settings.sql`** — `sickness_settings` and `absence_review_cases`. No
+  rows seeded; the defaults come from code.
+
+### Tests
+
+84 new across the four fixes and the two features. Full suite running; last clean run was
+5,908 passing.
+
+### Status
+
+- **B14, B15, B16, B17, B18: fixed.** **B1, B4, B5, B6, B9, B10, B11, B12, B13: done.**
+- **C1, C4, C7, C9, C11, C12, C14, C15, C16, C17: done.**
+- **A1, B2, B3, B7, B8: waiting on the merge.**
+- **C2, C3, C5, C6, C8, C10, C13: open.** C8 and C13 share a scheduling and delivery spine,
+  which we will build once rather than twice.
+
+### Questions
+
+1. (for frontend) **Do department budgets need per-department percentage overrides?** See
+   C7 above. Company-wide at the moment.
+2. (for frontend) **Does the absence review screen want the four considerations on the
+   outcome form, or on a step before it?** We accept them in the same `PUT` as the outcome
+   either way; this only changes whether a refusal can ever reach the user. If they are on
+   the same form you can disable the "formal attendance meeting" option until all four are
+   ticked and the refusal becomes unreachable, which is the better screen.
+3. (for frontend) **Does anything show a Bradford score next to the bands it was computed
+   under?** Now that both are per company, a score shown without its window is a number
+   nobody can check. `GET /sickness/settings` is view-level on the sickness module, so any
+   screen that shows a score can read it.
+
+---
