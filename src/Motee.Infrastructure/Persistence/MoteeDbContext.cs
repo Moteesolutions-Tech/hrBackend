@@ -121,7 +121,12 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<Scorecard> Scorecards => Set<Scorecard>();
 
+    public DbSet<CandidateCommunication> CandidateCommunications =>
+        Set<CandidateCommunication>();
+
     public DbSet<CandidateOffer> CandidateOffers => Set<CandidateOffer>();
+
+    public DbSet<OfferSignature> OfferSignatures => Set<OfferSignature>();
 
     public DbSet<Interview> Interviews => Set<Interview>();
 
@@ -143,6 +148,12 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<AbsenceReviewCase> AbsenceReviewCases => Set<AbsenceReviewCase>();
 
     public DbSet<Domain.Reports.SavedReport> SavedReports => Set<Domain.Reports.SavedReport>();
+
+    public DbSet<Domain.Reports.ReportDelivery> ReportDeliveries =>
+        Set<Domain.Reports.ReportDelivery>();
+
+    public DbSet<Domain.Reports.ReportDeliveryRecipient> ReportDeliveryRecipients =>
+        Set<Domain.Reports.ReportDeliveryRecipient>();
 
     public DbSet<SubscriptionInvoice> SubscriptionInvoices => Set<SubscriptionInvoice>();
 

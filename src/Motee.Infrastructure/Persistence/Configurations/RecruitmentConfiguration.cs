@@ -141,6 +141,21 @@ internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
         RecruitmentJson.AsJsonb<Vacancy, ApplicationFormField>(
             builder.Property(vacancy => vacancy.ApplicationForm));
 
+        RecruitmentJson.AsJsonb<Vacancy, string>(
+            builder.Property(vacancy => vacancy.PostingPlatforms));
+
+        RecruitmentJson.AsJsonb<Vacancy, VacancyFilterConstraint>(
+            builder.Property(vacancy => vacancy.FilterConstraints));
+
+        builder.Property(vacancy => vacancy.ScheduledPublishFailure).HasMaxLength(300);
+
+        // The scheduling sweep's own query: everything this company has a publish date
+        // for. Indexed because it runs hourly for every tenant and most hours finds
+        // nothing, and partial because almost no vacancy has a date.
+        builder.HasIndex(vacancy => new { vacancy.TenantId, vacancy.ScheduledPublishAt })
+            .HasFilter("scheduled_publish_at IS NOT NULL")
+            .HasDatabaseName("ix_vacancies_scheduled_publish");
+
         builder.Property(vacancy => vacancy.PublicToken).HasMaxLength(64);
 
         // The careers link is looked up by token on an anonymous request, so this is the
@@ -212,6 +227,36 @@ internal sealed class CandidateConfiguration : IEntityTypeConfiguration<Candidat
     }
 }
 
+internal sealed class CandidateCommunicationConfiguration
+    : IEntityTypeConfiguration<CandidateCommunication>
+{
+    public void Configure(EntityTypeBuilder<CandidateCommunication> builder)
+    {
+        builder.ToTable("candidate_communications");
+
+        builder.HasKey(entry => entry.Id);
+
+        builder.Property(entry => entry.Channel)
+            .HasConversion<string>().HasMaxLength(10).IsRequired();
+
+        builder.Property(entry => entry.Subject)
+            .HasMaxLength(CandidateCommunications.LongestSubject);
+
+        builder.Property(entry => entry.Body)
+            .HasMaxLength(CandidateCommunications.LongestBody).IsRequired();
+
+        // CASCADE. A log of what was said to somebody has no meaning without the
+        // applicant it was said to, and candidates themselves cascade from the vacancy.
+        builder.HasOne<Candidate>()
+            .WithMany()
+            .HasForeignKey(entry => entry.CandidateId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // The thread, newest first, which is the only way this is ever read.
+        builder.HasIndex(entry => new { entry.CandidateId, entry.SaidOn });
+    }
+}
+
 internal sealed class ScorecardConfiguration : IEntityTypeConfiguration<Scorecard>
 {
     public void Configure(EntityTypeBuilder<Scorecard> builder)
@@ -260,6 +305,46 @@ internal sealed class CandidateOfferConfiguration : IEntityTypeConfiguration<Can
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(offer => offer.CandidateId);
+    }
+}
+
+internal sealed class OfferSignatureConfiguration : IEntityTypeConfiguration<OfferSignature>
+{
+    public void Configure(EntityTypeBuilder<OfferSignature> builder)
+    {
+        builder.ToTable("offer_signatures");
+
+        builder.HasKey(signature => signature.Id);
+
+        builder.Property(signature => signature.TokenHash)
+            .HasMaxLength(OfferSignatures.HashLength).IsRequired();
+
+        builder.Property(signature => signature.SignedAs)
+            .HasMaxLength(OfferSignatures.LongestSignedAs);
+
+        builder.Property(signature => signature.SignedIpAddress)
+            .HasMaxLength(OfferSignatures.LongestIpAddress);
+
+        builder.Property(signature => signature.SignedUserAgent)
+            .HasMaxLength(OfferSignatures.LongestUserAgent);
+
+        builder.Property(signature => signature.SignedFileHash)
+            .HasMaxLength(OfferSignatures.HashLength);
+
+        builder.HasOne<CandidateOffer>()
+            .WithMany()
+            .HasForeignKey(signature => signature.CandidateOfferId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Unique across every company, and not scoped to one. The lookup runs before any
+        // tenant is resolved — the token is what resolves it — so a hash that occurred
+        // twice would make which company a candidate reached depend on row order.
+        builder.HasIndex(signature => signature.TokenHash)
+            .HasDatabaseName("ix_offer_signatures_token")
+            .IsUnique();
+
+        builder.HasIndex(signature => signature.CandidateOfferId)
+            .HasDatabaseName("ix_offer_signatures_offer");
     }
 }
 

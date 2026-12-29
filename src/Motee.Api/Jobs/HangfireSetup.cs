@@ -40,6 +40,8 @@ internal static class HangfireSetup
         services.AddScoped<OnboardingDayJob>();
         services.AddScoped<BranchMoveDayJob>();
         services.AddScoped<PresenceCheckJob>();
+        services.AddScoped<ReportDeliveryJob>();
+        services.AddScoped<VacancyScheduleJob>();
         services.AddScoped<TrashSweepJob>();
 
         // Registers the cron entries once the application is already serving. See

@@ -5,6 +5,7 @@ using Motee.Api.Contracts;
 using Motee.Application.Common;
 using Motee.Application.Recruitment;
 using Motee.Domain.Authorization;
+using Motee.Domain.Recruitment;
 
 namespace Motee.Api.Controllers;
 
@@ -155,10 +156,55 @@ public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
 
-    private IActionResult Respond(VacancyResult result, string message) =>
-        result.Succeeded
-            ? Ok(result.Vacancy!, message)
+    private IActionResult Respond(VacancyResult result, string message)
+    {
+        if (result.Succeeded)
+        {
+            return Ok(result.Vacancy!, message);
+        }
+
+        // The posting refusals carry their own reason and, where it helps, the name of
+        // the filter at fault — "one of your filters is wrong" on a screen holding eight
+        // of them is not an error message.
+        return result.Outcome == VacancyOutcome.PostingRefused
+            ? Failure<VacancyDto>(
+                MoteeStatusCodes.InvalidRequest,
+                MessageFor(result.PostingRefusal, result.Offending))
             : Failure<VacancyDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    private static string MessageFor(
+        VacancyPostingRefusal refusal,
+        string? offending) => refusal switch
+    {
+        VacancyPostingRefusal.FilterNameRequired =>
+            "Give each saved filter a name.",
+
+        VacancyPostingRefusal.FilterHasNoConditions =>
+            $"The filter \"{offending}\" has no conditions, so it would match everybody.",
+
+        // The one worth wording carefully, because the fix is on a different part of the
+        // same screen from where the error appears.
+        VacancyPostingRefusal.UnknownField =>
+            $"The filter \"{offending}\" asks about a question that is not on this "
+            + "role's application form. Add the question back, or point the filter at "
+            + "one that is there.",
+
+        VacancyPostingRefusal.TooManyFilters =>
+            $"A role can hold at most {VacancyPostings.MostFilters} saved filters.",
+
+        VacancyPostingRefusal.TooManyPostingSites =>
+            $"A role can be posted to at most {VacancyPostings.MostPostingSites} boards.",
+
+        VacancyPostingRefusal.PublishDateInThePast =>
+            "The publish date has already passed. Pick today or a day after it.",
+
+        VacancyPostingRefusal.PublishDateAfterExpiry =>
+            "This would publish after the closing date, so the role would go live "
+            + "already closed.",
+
+        _ => "Could not save the vacancy.",
+    };
 
     private static string StatusFor(VacancyOutcome outcome) => outcome switch
     {

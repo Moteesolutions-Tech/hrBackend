@@ -23,6 +23,7 @@ internal sealed class ExportRunner(
     Reports.ReportRowProviders reports,
     IFileStorage storage,
     IEmailDispatcher email,
+    Common.AppLinks links,
     TimeProvider timeProvider,
     ILogger<ExportRunner> logger) : IExportRunner
 {
@@ -353,6 +354,27 @@ internal sealed class ExportRunner(
     {
         if (string.IsNullOrWhiteSpace(job.RequestedByEmail))
         {
+            return;
+        }
+
+        // A scheduled delivery is a different mail, and the difference is the link.
+        //
+        // Somebody who asked for an export thirty seconds ago gets a signed link straight
+        // to storage, below — they will click it now, and it is their own data. A report
+        // that arrives unasked on the first of the month is forwarded, filed and read on
+        // phones, and a signed link works for anybody the mail reaches. So this one points
+        // into the app: the recipient signs in and mints their own download, scoped to
+        // them by RequestedByUserId.
+        if (job.ReportDeliveryId is not null)
+        {
+            email.Send(job.RequestedByEmail, new ScheduledReportReadyEmail
+            {
+                ReportName = job.ReportName ?? "Your report",
+                RowCount = job.RowCount,
+                ReportsUrl = links.ScheduledReport(job.Id),
+                AvailableUntil = job.ExpiresAt!.Value,
+            });
+
             return;
         }
 

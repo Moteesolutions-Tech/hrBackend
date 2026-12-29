@@ -80,6 +80,37 @@ internal sealed class ExportService(
         return ToDto(job);
     }
 
+    public async Task<ExportJobDto> RequestScheduledReportExportAsync(
+        Motee.Application.Reports.ReportExportFilters filters,
+        ScheduledExportFor recipient,
+        CancellationToken cancellationToken = default)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        ExportJob job = new()
+        {
+            Id = Guid.NewGuid(),
+            Kind = ReportKindPrefix + filters.Dataset,
+
+            // The recipient, not whoever built the schedule. /exports reads scope to this,
+            // so it is what makes the download theirs alone.
+            RequestedByUserId = recipient.UserId,
+            RequestedByEmail = recipient.Email,
+            ReportDeliveryId = recipient.DeliveryId,
+            ReportName = recipient.ReportName,
+            Filters = JsonSerializer.Serialize(filters, SerializerOptions),
+            Status = ExportStatus.Queued,
+            CreatedAt = now,
+        };
+
+        dbContext.ExportJobs.Add(job);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        queue.Enqueue(job.Id);
+
+        return ToDto(job);
+    }
+
     public async Task<ExportJobDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
         ExportJob? job = await MineAsync(id, cancellationToken);

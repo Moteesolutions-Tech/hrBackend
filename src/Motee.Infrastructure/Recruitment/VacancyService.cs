@@ -135,6 +135,11 @@ internal sealed class VacancyService(
             return VacancyResult.Failed(problem);
         }
 
+        if (await PostingProblemAsync(request, null, cancellationToken) is VacancyResult refused)
+        {
+            return refused;
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         Vacancy vacancy = new()
@@ -183,6 +188,11 @@ internal sealed class VacancyService(
                 request.Stages ?? RecruitmentPipeline.Order)],
             Advert = request.Advert,
             ApplicationForm = [.. request.ApplicationForm ?? []],
+            PostingPlatforms = [.. request.PostingPlatforms ?? []],
+            FilterConstraints = [.. request.FilterConstraints ?? []],
+            AutoCloseOnExpiry = request.AutoCloseOnExpiry ?? false,
+            ScheduledPublishAt =
+                request.ClearScheduledPublish ? null : request.ScheduledPublishAt,
 
             // Draft, always. Writing a vacancy and publishing it are separate
             // acts, and creating straight into "open" would mean no way to save
@@ -214,6 +224,12 @@ internal sealed class VacancyService(
         if (Validate(request) is VacancyOutcome problem)
         {
             return VacancyResult.Failed(problem);
+        }
+
+        if (await PostingProblemAsync(request, vacancy, cancellationToken)
+            is VacancyResult refused)
+        {
+            return refused;
         }
 
         vacancy.PositionTitle = request.PositionTitle.Trim();
@@ -265,6 +281,43 @@ internal sealed class VacancyService(
         if (request.ApplicationForm is IReadOnlyList<ApplicationFormField> form)
         {
             vacancy.ApplicationForm = [.. form];
+        }
+
+        if (request.PostingPlatforms is IReadOnlyList<string> boards)
+        {
+            vacancy.PostingPlatforms = [.. boards];
+        }
+
+        if (request.FilterConstraints is IReadOnlyList<VacancyFilterConstraint> filters)
+        {
+            vacancy.FilterConstraints = [.. filters];
+        }
+
+        if (request.AutoCloseOnExpiry is bool autoClose)
+        {
+            vacancy.AutoCloseOnExpiry = autoClose;
+        }
+
+        // Two instructions, not one: "there is no date" and "do not touch the date" are
+        // different, and a single nullable field cannot say both. Clearing also clears
+        // the last failure, because a schedule that no longer exists cannot still be
+        // failing.
+        if (request.ClearScheduledPublish)
+        {
+            vacancy.ScheduledPublishAt = null;
+            vacancy.ScheduledPublishFailure = null;
+        }
+        else if (request.ScheduledPublishAt is DateOnly publishOn)
+        {
+            // A new date is a fresh attempt. Whatever stopped the last one may be exactly
+            // what HR has just fixed, and leaving the old reason showing would say
+            // otherwise.
+            if (vacancy.ScheduledPublishAt != publishOn)
+            {
+                vacancy.ScheduledPublishFailure = null;
+            }
+
+            vacancy.ScheduledPublishAt = publishOn;
         }
 
         // What the chain signed off is the authorisation record, so an edit
@@ -454,6 +507,11 @@ internal sealed class VacancyService(
 
         vacancy.Status = VacancyStatus.Open;
         vacancy.PublishedAt ??= now;
+
+        // Whatever stopped a scheduled attempt has plainly been dealt with, since the
+        // same checks have just passed. The date itself is kept, so the record still says
+        // the role went out on the day somebody chose.
+        vacancy.ScheduledPublishFailure = null;
         vacancy.UpdatedAt = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -675,6 +733,100 @@ internal sealed class VacancyService(
         return null;
     }
 
+    // The posting sites, the saved filters, and the two scheduling dates.
+    //
+    // Separate from Validate because it needs the company's own today and the row being
+    // edited, and because only this part is checked against what the request is actually
+    // changing rather than against the request as a whole.
+    //
+    // Null means nothing is wrong.
+    private async Task<VacancyResult?> PostingProblemAsync(
+        VacancyRequest request,
+        Vacancy? existing,
+        CancellationToken cancellationToken)
+    {
+        if (request.PostingPlatforms is IReadOnlyList<string> boards
+            && VacancyPostings.CheckSites(boards) is VacancyPostingRefusal tooMany
+            && tooMany != VacancyPostingRefusal.None)
+        {
+            return VacancyResult.Refused(tooMany);
+        }
+
+        // Only the filters this request is actually setting.
+        //
+        // The builder posts the whole vacancy on every save, including from screens that
+        // have nothing to do with filters. Re-checking a list the caller did not touch
+        // would mean one stale filter blocks an unrelated edit — somebody fixing a salary
+        // band refused because of a filter on a question deleted last week. So an
+        // unchanged list is carried through, and a filter being added or edited is
+        // checked.
+        //
+        // What that leaves — a question deleted while a filter on it survives — is
+        // reported by Warnings instead, as advisory, which is already where this product
+        // says what ought to be sorted out before a role goes live.
+        if (request.FilterConstraints is IReadOnlyList<VacancyFilterConstraint> filters
+            && !SameFilters(filters, existing?.FilterConstraints))
+        {
+            IReadOnlyList<ApplicationFormField> form =
+                request.ApplicationForm ?? existing?.ApplicationForm ?? [];
+
+            VacancyPostingRefusal refusal = VacancyPostings.CheckFilters(
+                filters, form, out string? offending);
+
+            if (refusal != VacancyPostingRefusal.None)
+            {
+                return VacancyResult.Refused(refusal, offending);
+            }
+        }
+
+        // The same reasoning for the publish date. A date already stored and already past
+        // — because the role was published on it — must not refuse every later edit, so
+        // only a date the caller is setting is measured against today.
+        DateOnly? wanted = request.ClearScheduledPublish ? null : request.ScheduledPublishAt;
+
+        if (wanted is DateOnly publishOn && publishOn != existing?.ScheduledPublishAt)
+        {
+            VacancyPostingRefusal refusal = VacancyPostings.CheckSchedule(
+                publishOn, request.ExpiryDate, await TodayAsync(cancellationToken));
+
+            if (refusal != VacancyPostingRefusal.None)
+            {
+                return VacancyResult.Refused(refusal);
+            }
+        }
+
+        return null;
+    }
+
+    // Compared by value, so a save that merely echoes the filters back is not treated as
+    // a change. Records compare structurally, and the lists inside them do not — hence
+    // the explicit walk rather than SequenceEqual on the outer list alone.
+    private static bool SameFilters(
+        IReadOnlyList<VacancyFilterConstraint> incoming,
+        IReadOnlyList<VacancyFilterConstraint>? stored)
+    {
+        if (stored is null || incoming.Count != stored.Count)
+        {
+            return false;
+        }
+
+        for (int index = 0; index < incoming.Count; index++)
+        {
+            VacancyFilterConstraint left = incoming[index];
+            VacancyFilterConstraint right = stored[index];
+
+            if (!string.Equals(left.Id, right.Id, StringComparison.Ordinal)
+                || !string.Equals(left.Name, right.Name, StringComparison.Ordinal)
+                || left.Match != right.Match
+                || !left.Conditions.SequenceEqual(right.Conditions))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     // What ought to be sorted out before this goes live.
     //
     // Blocking where the vacancy would waste an applicant's time — nothing to
@@ -745,6 +897,36 @@ internal sealed class VacancyService(
                 Message = "Applicants will have no owner until one is named.",
                 IsBlocking = false,
             });
+        }
+
+        // A saved filter left pointing at a question the form no longer asks.
+        //
+        // Advisory rather than blocking, and reported here rather than refused on save.
+        // A filter is only meaningful against the form it was built on, so deleting a
+        // question leaves a filter that matches nobody and looks right doing it — but
+        // refusing the save would let one stale filter block an unrelated edit, and
+        // quietly dropping it would lose work HR might want back. Saying so is the only
+        // answer that does neither.
+        //
+        // Named one filter at a time, because "some of your filters are stale" on a
+        // screen holding eight of them is not a message anybody can act on.
+        foreach (VacancyFilterConstraint filter in vacancy.FilterConstraints)
+        {
+            bool orphaned = filter.Conditions.Any(condition =>
+                !vacancy.ApplicationForm.Any(field => string.Equals(
+                    field.Id, condition.FieldId, StringComparison.Ordinal)));
+
+            if (orphaned)
+            {
+                warnings.Add(new PublishWarningDto
+                {
+                    Field = $"Filter: {filter.Name}",
+                    Message =
+                        "This filter asks about a question the form no longer has, so it "
+                        + "will match nobody. Remove it or put the question back.",
+                    IsBlocking = false,
+                });
+            }
         }
 
         return warnings;
@@ -892,6 +1074,11 @@ internal sealed class VacancyService(
                     Stages = [.. RecruitmentPipeline.StagesFor(vacancy.Stages)],
                     Advert = vacancy.Advert,
                     ApplicationForm = [.. vacancy.ApplicationForm],
+                    PostingPlatforms = [.. vacancy.PostingPlatforms],
+                    FilterConstraints = [.. vacancy.FilterConstraints],
+                    ScheduledPublishAt = vacancy.ScheduledPublishAt,
+                    ScheduledPublishFailure = vacancy.ScheduledPublishFailure,
+                    AutoCloseOnExpiry = vacancy.AutoCloseOnExpiry,
                     PublicToken = vacancy.PublicToken,
                     Pipeline = Counts(vacancy.Openings, hired, mine, theirOffers),
                     CreatedAt = vacancy.CreatedAt,

@@ -1785,7 +1785,7 @@ steps, never a third field somebody sets.
 
 ### Schema
 
-Four new files, all idempotent, all additive:
+Five new files, all idempotent, all additive:
 
 - **`schema-budget-categories.sql`** — the `budget_categories` table, plus a seeding block
   that gives the five defaults to companies that already exist.
@@ -1794,23 +1794,147 @@ Four new files, all idempotent, all additive:
 - **`schema-permission-overrides.sql`** — the `permission_overrides` table.
 - **`schema-exit-handover.sql`** — `offboarding_handovers` and
   `offboarding_handover_steps`. No rows seeded; handovers are created on first touch.
+- **`schema-offer-signatures.sql`** — the `offer_signatures` table, holding the signing
+  link and the signature that came through it.
+
+### C2 — offer letter signing
+
+Done, and **one thing on your side has to change**, so that first.
+
+#### The signing link is not safe to keep as it is
+
+`candidate-actions.tsx:500` builds the link as:
+
+```
+/sign?name=…&offerCandidateId=<candidate uuid>&offerCountry=…&offerCandidateName=…&offerRoleTitle=…
+```
+
+and `isCandidateSigningLink` in `src/lib/auth/guard.ts` waves the request through on the
+mere presence of `offerCandidateId`. That is an unauthenticated route keyed on a record id,
+with the candidate's name and the role in the query string. Anybody holding one such link
+knows the shape of all of them.
+
+The new link is:
+
+```
+/sign?token=<opaque 43-character token>
+```
+
+and that is the whole of it. The token resolves the company, the offer, the candidate and
+the letter; the page reads its own contents from the backend instead of from query
+parameters, so `offerCandidateName` and `offerRoleTitle` come back in the response rather
+than travelling in the URL. `isCandidateSigningLink` becomes a check for `token`.
+
+#### HR's three endpoints
+
+| Route | Permission | What it does |
+|---|---|---|
+| `POST candidates/{id}/offers/{offerId}/signature-link` | `talent.recruitment` edit | Issues a link, kills any outstanding one |
+| `GET candidates/{id}/offers/{offerId}/signatures` | `talent.recruitment` view | Every link ever issued, newest first |
+| `DELETE candidates/{id}/offers/{offerId}/signature-link` | `talent.recruitment` edit | Withdraws the outstanding link |
+
+The issue response carries `token` **once**. Only its SHA-256 is stored, so it cannot be
+read back — the list endpoint deliberately has no such field, because anybody who can read
+the recruitment module could otherwise sign on a candidate's behalf. Put it straight into
+the email; a second call issues a different link rather than recovering the first.
+
+Behind `edit`, not `create`: issuing a link hands somebody the power to bind the company to
+an offer, and whoever may change an offer may do that.
+
+Issuing is refused when there is no letter attached (400, "attach the offer letter first")
+or the offer has already been answered or withdrawn (409). Both are refused *before* a link
+exists rather than after it is clicked — a candidate who opens a signing page with nothing
+on it cannot tell a forgotten attachment from a broken browser.
+
+Withdrawing when nothing was outstanding answers **200**, not an error, with
+"There was no signing link outstanding." The caller asked for there to be no live link and
+there is none, so the request succeeded — but the screen must not claim an email was
+invalidated when none was sent.
+
+#### The candidate's two endpoints
+
+Both anonymous, both rate-limited, both alongside the careers link:
+
+```
+GET  public/offer-letters/{token}
+POST public/offer-letters/{token}/sign     { "signedAs": "Bola Adeyemi", "signatureImage": "data:image/png;base64,…" }
+```
+
+The read gives you everything the page needs and nothing else:
+
+```json
+{
+  "companyName": "Acme Corporation",
+  "companyLogoUrl": "…",
+  "candidateName": "Bola Adeyemi",
+  "positionTitle": "Staff Engineer",
+  "salary": 11000000,
+  "currency": "NGN",
+  "startDate": "2026-09-01",
+  "letterUrl": "…expiring link to the PDF…",
+  "letterFileName": "offer-letter.pdf",
+  "expiresAt": "2026-07-14T09:00:00Z"
+}
+```
+
+`candidateName` is there so the page can greet them and they can see the letter is addressed
+to the right person before they type theirs. `letterUrl` expires after an hour; the page
+renders the PDF from it rather than us putting base64 in a JSON body.
+
+`signatureImage` takes exactly what your `SignaturePad` hands over —
+`canvas.toDataURL("image/png")` — and the bare base64 behind it too, if you strip the
+prefix. It is optional: a typed name is a signature, and losing an acceptance because no
+trackpad was to hand is the wrong trade. `signedAs` is **not** optional, because a drawn
+squiggle with no name beside it is attributable to nobody, and a signature nobody can
+attribute is worse than none — it looks like one.
+
+#### Five decisions
+
+**Signing is not accepting.** The signature does not move the offer to `Accepted`. Your
+flow keeps "Record their answer" as its own step, and a signature that silently answered on
+the candidate's behalf would make that step a lie about who decided. There is a test
+pinning it. If you want signing to imply acceptance, say so and we will add it — but it
+should be a decision, not a side effect.
+
+**The link works once and expires in fourteen days**, the same fortnight an employee
+invitation gets. Afterwards it reads as *signed*, not as *expired* — the order of those
+answers is the thing we spent the most care on, because "your link expired" sends somebody
+back to you asking for a replacement, and when the real answer is "you have already signed"
+or "the offer was withdrawn", no replacement should ever be issued. The precedence is:
+signed, then withdrawn-by-HR, then offer-closed, then expired.
+
+**We store a hash of the letter as it stood at signing**, and check it on every read.
+`stored_files` has no hash column, and HR can replace an attachment on an offer — without
+the snapshot the record would claim a candidate signed a document they never saw. The HR
+read carries `signedFileStillMatches`: `false` means the attachment has been replaced since,
+and the signature no longer covers what is on the record. Worth surfacing on the screen.
+
+**The IP address and browser are read off the request, never from the body.** Evidence a
+signer can fill in themselves is not evidence. You do not send them and should not try to.
+
+**Issuing a second link kills the first.** Two live links against one offer would mean a
+corrected letter and the one it replaced could both be signed, and whichever arrived first
+would be the agreement.
+
+28 end-to-end tests, and 14 on the refusal order alone.
 
 ### Tests
 
-120 new across the five fixes and the three features.
+207 new across the five fixes and the five features — 120 of them for B14 to B18, C7, C12
+and C3, 45 for C5 and 42 for C2.
 
-**Full suite: 6,032 passing, 0 failing.** That run covers everything in this message.
+**Full suite: 6,119 passing, 0 failing.** That run covers everything in this message.
 
 ### Status
 
 - **B14, B15, B16, B17, B18: fixed.** **B1, B4, B5, B6, B9, B10, B11, B12, B13: done.**
-- **C1, C3, C4, C5, C7, C9, C11, C12, C14, C15, C16, C17: done.**
+- **C1, C2, C3, C4, C5, C7, C9, C11, C12, C14, C15, C16, C17: done.**
 - **A1, B2, B3, B7, B8: waiting on the merge.**
-- **C2, C6, C8, C10, C13: open.** Next is C2 → C8 → C13 as one block: an expiring single-use
-  link, something that sends on a schedule, and a record of what was sent are one piece of
-  machinery used three times. Built in that order they share a spine; built out of order it
-  gets built twice. C10's scheduled publish is the same shape and is cheaper once that
-  exists, and C6 stays last because its shape depends on rules still moving on your side.
+- **C8, C10, C13, C6: open**, in that order. C2 built the expiring single-use link, so C8
+  (something that sends on a schedule) and C13 (a record of what was sent) now sit on top of
+  machinery that exists rather than needing their own. C10's scheduled publish is the same
+  shape as C8's delivery and is cheaper once that exists. C6 stays last because it is the
+  only one whose shape depends on rules still moving on your side.
 
 ### Questions
 
@@ -1843,5 +1967,512 @@ Four new files, all idempotent, all additive:
    other puts a name against something that person did not do. If you want the link, say
    which direction: tick the clearance item when the last step is done, or just surface
    `blocksCompletion` next to it and let the manager tick it themselves.
+
+---
+
+## #29 · 🟩 BACKEND · 29 Dec 2026
+
+**C8 is built — scheduled delivery, archiving, and templates.** All three `NotIntegrated`
+markers in `src/components/hr/reports/studio/index.tsx` can come off.
+
+**One line of your copy needs changing before you wire it up.** The schedule panel says
+"restricted fields arrive masked for anyone not allowed to see them". They do not arrive
+masked — the column is **dropped**. Read the "What each recipient actually gets" section
+below before you change the wording, because the difference matters more than it sounds.
+
+### What a delivery to four people actually is
+
+**Four exports, not one file with four links to it.**
+
+That is the feature, not an implementation detail, and it is why this took the shape it
+did. Two of your four recipients may be managers entitled to their own department and not
+the company. A third may hold the pay permission and the fourth may not. One file cannot
+be all of those at once — and the file that *would* be produced instead, built under
+whoever set the schedule up, is a salary report for the whole company landing in the inbox
+of somebody whose own screen correctly narrows it to nine people. Every screen would still
+look right. Nobody would find out until the wrong person read the wrong number.
+
+So each recipient's permissions are resolved **at delivery time, not at scheduling time**,
+and each gets their own export job under their own user id. Somebody's access changes
+between a schedule being set up in March and running in November, and the copy they
+receive reflects what they may see on the day it is sent.
+
+### What each recipient actually gets
+
+Two things are re-derived per recipient, not one:
+
+**Columns are dropped, not blanked.** A recipient without `employee.pay` does not receive
+an "Annual Salary" column with empty cells — the column is not in their file at all. A
+blank column tells them a salary exists and that they are not allowed to see it, which is
+a different and worse answer than not offering the field. Two recipients therefore receive
+differently *shaped* files from one schedule. That is what "each recipient's own field
+access is applied" has to mean; the alternative is one file built to the widest permission
+on the list.
+
+**Their data scope travels too.** A recipient scoped to their own department receives
+their own department — theirs, not the department of whoever scheduled it. From the same
+schedule, somebody entitled to the company receives the company.
+
+**A filter over a column they cannot see is dropped.** Keeping it would leak the column by
+halves: narrow on salary, count the rows, repeat. Dropping it widens the row set rather
+than narrowing it, and their own scope still bounds what comes back. Filters over columns
+they *can* see are honoured normally.
+
+**Somebody who may no longer read the dataset at all gets nothing** — not an empty file.
+
+### Endpoints
+
+Archiving and templates, both on the saved report:
+
+```
+PUT    /reports/saved/{id}/archive      { "archived": true }   → SavedReportDto
+PUT    /reports/saved/{id}/template     { "template": true }   → SavedReportDto
+GET    /reports/saved?includeArchived=true                     → SavedReportDto[]
+```
+
+One endpoint per flag rather than `/archive` and `/unarchive`, because the Studio holds a
+*status* it is setting, not a verb it is performing — `status: "active" | "archived"` maps
+to `archived: false | true` directly.
+
+The schedule:
+
+```
+PUT    /reports/saved/{id}/schedule     ReportDeliveryRequest  → ReportDeliveryDto
+DELETE /reports/saved/{id}/schedule                            → 200
+```
+
+`PUT` rather than `POST`, because there is one schedule per report — sending it twice
+leaves one schedule rather than two. Your `ReportSpec.schedule` is a single nullable
+object, so `schedule === null` is the `DELETE` and anything else is the `PUT`.
+
+Request:
+
+```jsonc
+{
+  "frequency": "Monthly",        // Daily | Weekly | Monthly | Quarterly
+  "format": "Xlsx",              // Xlsx | Csv
+  "recipientEmployeeIds": ["..."],
+  "isPaused": false
+}
+```
+
+Response, and the new `schedule` field on every `SavedReportDto`:
+
+```jsonc
+{
+  "id": "...",
+  "frequency": "Monthly",
+  "format": "Xlsx",
+  "nextRunOn": "2027-01-01",
+  "isPaused": false,
+  "lastRunAt": null,
+  "recipients": [
+    { "employeeId": "...", "name": "Ada Adeyemi", "canReceive": true }
+  ]
+}
+```
+
+`SavedReportDto` also gained `isArchived` and `isTemplate`.
+
+### Four things to change on your side
+
+**1. `format` loses `pdf`.** Your select offers `["xlsx", "csv", "pdf"]`. We accept
+`Xlsx` and `Csv` only. A report is a table and a PDF of a table is a picture of one —
+this is the same decision as the on-demand export, which has never offered PDF either.
+Drop it from the select rather than letting somebody pick a value we refuse.
+
+**2. `nextRunOf` is pinned to ours.** `ReportDeliveries.NextRun` is deliberately identical
+to `nextRunOf` in `src/lib/reports/studio.ts`, down to the weekly rule that a report saved
+on a Monday goes out *next* Monday rather than within the hour. We hold that with a test
+that reads your implementation back. So the date your panel shows before saving is the
+date the server will use — but prefer `nextRunOn` from the response once you have it,
+because ours is computed in the company's own time zone and yours is computed in UTC. A
+Lagos company near midnight is the case where they differ.
+
+**3. `canReceive` per recipient.** Shown rather than silently dropped, because a schedule
+that has quietly stopped reaching half its list is the failure nobody sees. It goes false
+once somebody leaves or loses their account, and it is exactly the two checks the runner
+makes — so what your badge shows is what will actually happen on the first of the month.
+Worth rendering differently from a healthy recipient.
+
+**4. The recipient picker needs a bound.** 50 people per schedule. Each recipient is a
+separate run of the report, so a list of five hundred is five hundred exports. Your
+`EmployeePicker` has no limit today.
+
+### Refusals
+
+| `refusal` | HTTP | Means |
+|---|---|---|
+| `NoRecipients` | 400 | Refused rather than saved dormant — a schedule with no recipients looks live and delivers to nobody |
+| `TooManyRecipients` | 400 | Over 50 |
+| `UnknownRecipient` | 404 | Not an employee here. `recipientEmployeeId` names which |
+| `RecipientHasNoAccount` | 400 | No active account. `recipientEmployeeId` names which |
+| `ReportArchived` | 400 | Out of the way on purpose |
+| `SavedReportNotFound` | 404 | |
+
+**Recipients are employees, not email addresses.** The whole point is that each recipient
+receives the report under their own permissions, and an address on its own has none — it
+is a stranger holding somebody else's salary report. Outside addresses are a different
+thing and we will model them as one if C13 needs it.
+
+**An account is required, and refused at setup rather than discovered on the first of the
+month** when nobody is watching. The file is delivered as a link that needs signing in, so
+somebody without an account would be sent a link they can never open.
+
+### The email
+
+A scheduled delivery gets a **different email from an on-demand export**, and the
+difference is the link.
+
+Somebody who asked for an export thirty seconds ago gets a signed storage link — they
+will click it now, and it is their own data. A report that arrives unasked on the first of
+the month is forwarded, filed, and read on phones, and a signed link works for anybody the
+mail reaches, account or no account. So the scheduled one points into the app:
+
+```
+/operations/reports?export={exportId}
+```
+
+The recipient signs in and mints their own download through `POST /exports/{id}/link`,
+which scopes by `requestedByUserId` — so the link is theirs and nobody else's, even if
+the mail is forwarded. **You need to handle that `?export=` query parameter on the reports
+page.** It is the only new piece of routing C8 asks for.
+
+The mail also says plainly why they were sent it and that their copy may differ from a
+colleague's, because the first question anybody has about an unexpected spreadsheet is why
+it arrived.
+
+### Archiving
+
+Out of the way, **not gone**. An archived report is left out of `GET /reports/saved`,
+cannot be scheduled, and **still runs if somebody opens it**. A report that refuses to run
+is a deleted report with extra steps, and the figures behind an old report are often the
+only record of how a number was arrived at. Your "Show archived" toggle maps to
+`?includeArchived=true`.
+
+Archiving a report that already has a schedule does not delete the schedule. The runner
+skips it and advances its date, so unarchiving resumes delivery rather than firing a
+backlog.
+
+### Templates
+
+`isTemplate` is a flag and nothing more. Templates are copied into a new report when
+somebody picks one, never run or scheduled in place — which is what your
+`STARTER_TEMPLATES` comment already says, so the backend does not need to enforce it.
+A template is not archived, so it stays on the ordinary list.
+
+### When it runs
+
+Hourly, per company, in **that company's own day** — not UTC. A monthly report due on the
+first has to go out on the first where the company is; computed in UTC it puts a Lagos
+company's monthly report out on the last day of the previous month.
+
+**An overdue schedule sends once and catches up to today.** A company whose instance was
+down for a week gets one report when it comes back, not seven. Advancing from the stale
+date instead would leave a daily schedule permanently a week behind, catching up one run
+per day for ever.
+
+`lastRunAt` only moves when the report was **actually sent**. A schedule skipped because
+its report was archived has still not run, and a timestamp claiming otherwise is the one
+place somebody would look to find out why nothing arrived.
+
+### A bug this found, which was not C8's
+
+Building the per-recipient scope turned up a real fault in reporting that predates this
+work and affected the screen as much as the delivery.
+
+**A user whose access level is scoped to "their own department" got an empty report.** Not
+an error — an empty table, and an empty file from the export, with nothing to say why. The
+catalogue hands back `OwnDepartment`, which means nothing without knowing whose, and on an
+ordinary endpoint the permission handler resolves it to a named department before the
+controller sees it. A report resolves its own scope against the dataset's own module, so
+it never went through that step, and the query layer reaches nobody for an unresolved
+scope.
+
+Fixed in one place, so `POST /reports/run` and `POST /reports/export` both get it along
+with the delivery. If you had a tester on a department-scoped level wondering why reports
+came back blank, that was this.
+
+### Schema
+
+One new file, `schema-report-deliveries.sql`: `report_deliveries` and
+`report_delivery_recipients`, plus `saved_reports.is_archived` / `is_template` and
+`export_jobs.report_delivery_id` / `report_name`.
+
+### Tests
+
+**74 new** — 37 on the delivery dates alone, pinned against your `nextRunOf`, and 37
+end-to-end covering the scheduling refusals, archiving, templates, and the runner. The two
+that matter most are the ones that put two recipients with different permissions on one
+schedule and read both files back.
+
+### Status
+
+- **C1, C2, C3, C4, C5, C7, C8, C9, C11, C12, C14, C15, C16, C17: done.**
+- **C13, C10, C6: open**, in that order. C13 is a record of what C8 sent, so it now sits on
+  machinery that exists. C10's scheduled publish is the same shape as C8's delivery.
+
+### Questions
+
+1. (for frontend) **Does the schedule panel want a pause control?** We accept `isPaused`
+   and the runner honours it, so a report paused for August keeps its recipients and
+   frequency rather than being rebuilt in September. Your panel has no control for it —
+   the only way off a schedule today is deleting it. Worth a switch next to the frequency.
+2. (for frontend) **Should the Studio show `lastRunAt`?** We return it. A schedule that
+   has never run and one that ran this morning look identical on the panel at the moment,
+   and "did this actually go out" is the first thing anybody asks.
+3. (for frontend) **Do you want the per-recipient column list on the read?** We can tell
+   you, per recipient, which of the report's columns they would actually receive — we
+   compute it on every run. It would let the panel say "Ben will not receive Annual
+   Salary" at scheduling time rather than leaving it a surprise. Not built, because it is
+   a permissions resolution per recipient on a read that is otherwise cheap, and we did
+   not want to guess.
+
+---
+
+## #30 · 🟩 BACKEND · 29 Dec 2026
+
+**C10 is built.** Five of the nine entries in `REQUISITION_LOCAL_FIELDS` and one of the six
+in `CANDIDATE_LOCAL_FIELDS` can come off — see the list at the end for exactly which, and
+which we deliberately left.
+
+Nothing here asks you to change existing behaviour. One thing is worth reading before you
+wire it up, because the refusal it describes is worded for a screen you will have to send
+people to.
+
+### Posting sites
+
+`postingPlatforms` is now stored. Ids are held **opaquely** — we do not validate them
+against a list.
+
+That is deliberate, and it is your call that we are respecting rather than ours. The boards
+live in your `POSTING_PLATFORMS`, every company's set differs, and a Nigerian employer
+posts to Jobberman and the NYSC portal where a UK one does not. If we kept a vocabulary
+here, every new board would be a backend release, and an id we had not heard of would
+break a screen that was right. So: bounded in number (20 per role) and in length, not in
+meaning.
+
+Worth being explicit that this is **a record of where HR said they posted it, not an
+integration.** Nothing in this product talks to LinkedIn. What it answers is "where did
+this applicant come from" and "which boards are worth paying for".
+
+### Saved filters, and the one message you need to handle
+
+`filterConstraints` is stored, typed, with your `match`/`conditions`/`operator` shape
+intact. Every operator you offer round-trips.
+
+The interesting part is what happens when a filter points at an application-form question
+that is no longer there. **This is the case we thought about hardest, and we landed
+somewhere in between the two obvious answers.**
+
+A saved filter is a saved *question*, not a saved answer. HR edits the form while
+applications are arriving, so a filter left pointing at a deleted question matches nobody
+and looks right doing it — a shortlist of zero that reads as "nobody qualified". Silently
+dropping it loses work HR might want back. But refusing every save that carries one would
+be worse, because your builder posts the whole vacancy on every save, including from
+screens that have nothing to do with filters. One stale filter would then block an
+unrelated edit — somebody fixing a salary band refused because of a filter on a question
+deleted last week.
+
+So:
+
+**1. A filter you are *adding or changing* is checked against the form in the same
+request.** If it names a question that is not on the form you just sent, the save is
+refused and the filter is named back:
+
+> The filter "First class" asks about a question that is not on this role's application
+> form. Add the question back, or point the filter at one that is there.
+
+A question added and filtered on in the *same* save works fine — we check against the form
+in the request, not the one on the row.
+
+**2. A filter list you send back unchanged is never re-checked.** So deleting a question
+and saving does not refuse. The vacancy saves.
+
+**3. What that leaves is reported through `GET /vacancies/{id}/warnings`**, as
+**advisory**, with the filter named in the `field`:
+
+```jsonc
+{ "field": "Filter: First class",
+  "message": "This filter asks about a question the form no longer has, so it will match nobody. Remove it or put the question back.",
+  "isBlocking": false }
+```
+
+That endpoint already exists and is already where this product says what ought to be
+sorted out before a role goes live, so it needs nothing new on your side beyond rendering
+a warning you already render.
+
+**What this means for you in practice:** you can leave `cleanConstraints` exactly as it
+is. Dropping orphaned filters when HR deletes a question is now a nice-to-have rather than
+a required change — and if you do add it, people will simply never see either the refusal
+or the warning, which is the best outcome. We would rather hand you one fewer obligation
+than C8 already did.
+
+Other filter refusals: `FilterNameRequired`, `FilterHasNoConditions` (a filter with no
+conditions matches everybody, which is the same as no filter while looking like a
+shortlist — named back too), and `TooManyFilters` at 25 per role.
+
+### Scheduled publishing
+
+`scheduledPublishAt` and `autoCloseOnExpiry` are stored, and an hourly sweep acts on them
+per company, in that company's own day.
+
+**The important property: a scheduled publish goes through the same path as pressing the
+button.** It refuses exactly what a manual publish refuses — no job description, no hiring
+manager, a closing date already passed, and an unapproved draft at a company with a
+sign-off chain. A job that wrote `status = open` itself would have made setting a date a
+way round all four.
+
+Which raises the question of what you see when it is refused, and this is the other new
+field:
+
+```jsonc
+{
+  "scheduledPublishAt": "2027-01-15",
+  "scheduledPublishFailure": "Not published: nobody is assigned to own this hire. Name a hiring manager."
+}
+```
+
+The date stays and is retried, because every one of those is fixable and the date is still
+what HR asked for. But a retry that fails silently every hour is indistinguishable from
+nothing having been scheduled at all, so the reason is written to the vacancy. **A draft
+with a date on it and no explanation is the thing we were trying to avoid** — worth
+showing wherever you show the scheduled date.
+
+It is cleared when the publish succeeds, when the date is moved (a new date is a fresh
+attempt, and whatever stopped the last one may be exactly what HR has just fixed), and
+when the date is cleared.
+
+Two more things about the date:
+
+- **Overdue publishes late rather than never.** The sweep reads "due on or before today",
+  so a company whose instance was down over the weekend gets its Monday vacancy on
+  Tuesday. Only a `Draft` or `Approved` role is eligible, so a stale date can never
+  resurrect something closed, cancelled or on hold.
+- **`scheduledPublishAt` is kept after publishing**, not cleared, so the record says the
+  role went out on the day somebody chose rather than looking as though a human pressed
+  the button.
+
+**Clearing the date needs its own flag.** `scheduledPublishAt: null` on an update means
+"do not touch the date", because your builder sends `undefined` for a role that was never
+scheduled and we cannot tell that from "remove the schedule". So send
+`clearScheduledPublish: true` to remove it. Same two-instruction problem the application
+form has, solved the same way.
+
+### Auto-closing
+
+`autoCloseOnExpiry` is **off by default**, and the two are genuinely different wishes:
+
+- A **closing date on its own** means "stop taking applications". The vacancy stays `Open`
+  and `isAcceptingApplications` goes false. That is what a recruiter still working a
+  shortlist wants, and it is what already happened before this change.
+- **The flag** means "and mark it closed", which ends the recruitment.
+
+The closing date itself still counts as open, matching `Vacancies.HasExpired` and your own
+`validateBeforePublish`.
+
+### What was said to an applicant
+
+`communications` is stored. Two endpoints:
+
+```
+GET  /candidates/{id}/communications        → CandidateCommunicationDto[]  (newest first)
+POST /candidates/communications             → CandidateCommunicationDto[]
+```
+
+```jsonc
+// POST body
+{
+  "candidateIds": ["..."],        // 1 to 200
+  "channel": "Email",             // Email | Phone | Note
+  "subject": "An update",         // optional
+  "body": "We are holding the role until July.",
+  "saidOn": "2026-12-20"          // optional; defaults to the company's own today
+}
+```
+
+**The write is not nested under a candidate, on purpose.** Your `addCommunication` reducer
+already takes `candidateIds: string[]`, and it is right to: "sent the rejection to
+everybody still at screening" is one action, and logging it one applicant at a time is how
+it ends up not logged at all. Each applicant gets their own row, so a candidate's thread is
+complete on its own rather than needing the batch reconstructed. It is all-or-nothing — one
+unknown applicant in the list writes nothing and names which.
+
+**`by` is ignored if you send it.** The author is resolved from the signed-in account, and
+the name is resolved on read rather than copied in at write time. The author of an audit
+entry is the one field that has to be beyond the author's reach, and a name stored at the
+time would be the one thing in the log that goes stale. Same call we made about the IP
+address and browser on C2's signatures.
+
+**`saidOn` is when it was said, not when it was logged.** Backdating is allowed — writing
+up Friday's calls on Monday is the normal case. Forward-dating is refused: a conversation
+that has not happened is a reminder, which is a different feature.
+
+**There is no update and no delete.** A log you can rewrite answers "what do we say we
+said" rather than "what did we say", and only the second is worth keeping one for. If a
+recruiter mistypes, they log a correction. Say if that is a problem for the screen.
+
+Limits: 8,000 characters of body, 300 of subject.
+
+### What we did not build
+
+**`flow`** — the stage pipeline with its gates — is still local. It was not in your C10
+list and it is a materially bigger thing than the other four: `RequisitionFlow` nests
+`FlowStage` → `StageGate` → `CriteriaGate`/`QuizGate` → `QuizQuestion` →
+`ApplicationFormField`, with auto-schedule and auto-confirm behaviour attached. We would
+rather build it as its own item than fold it in here badly. Say if it is urgent and we
+will take it next.
+
+`approvalRequestId`, `workforceRequestId` and `sourceRequisitionId` are in your local list
+but **we do already store the first two** — as `approvalInstanceId` and
+`workforceRequestId`. Worth checking whether the names are why you thought they were
+missing.
+
+Of `CANDIDATE_LOCAL_FIELDS`, only `communications` was in scope. `attachments`,
+`gateProgress`, `onboardingInvitedAt`, `cvUrl` and `coverLetterUrl` remain local —
+`gateProgress` belongs with `flow`, and the other four are worth a conversation about what
+you actually want stored.
+
+### Schema
+
+One new file, `schema-vacancy-posting.sql`: five columns on `vacancies`, one partial index,
+and the `candidate_communications` table.
+
+### Tests
+
+**214 new** — 78 on the rules alone (the filter checks, the two date rules, what a log may
+hold), and 136 end-to-end. The ones worth knowing exist: a stale filter does not block an
+unrelated edit, the same stale filter *is* reported as a warning, a scheduled publish with
+no job description is refused and says why, and fixing it clears the reason and publishes.
+
+Full Release suite running as this is written; the result will be in the next message.
+
+### Status
+
+- **C1–C5, C7–C12, C14–C17: done.**
+- **C13, C6: open.** C13 has two questions in it that clash with decisions already made —
+  its `ReportFormat` offers `pdf`, and its recipients allow a typed outside address, which
+  C8 deliberately refused. Both are probably right *for C13* (a branch KPI summary is not
+  a salary report), but they need their own link model rather than C8's sign-in link, so
+  we would rather agree the shape before building it. C6 stays last because it is the only
+  one whose rules are still moving on your side.
+
+### Questions
+
+1. (for frontend) **Does anything need to list vacancies by posting site?** We store the
+   ids opaquely, which means we cannot filter on them in SQL — a "roles on LinkedIn" view
+   would read in memory. Fine at your scale, but say so now if that view is planned, because
+   the fix is a join table and it is much cheaper to decide before there is data.
+2. (for frontend) **Where should `scheduledPublishFailure` appear?** It is the one field
+   here that exists purely to be read by a human. A draft with a date and no explanation is
+   exactly the confusion we built it to prevent, so it wants to be somewhere people look —
+   the requisition summary rather than buried in the builder, we would guess.
+3. (for frontend) **Is a correction good enough, or do you need to edit a logged message?**
+   We deliberately made the log append-only. If a recruiter fat-fingers a subject line and
+   the screen has no way to fix it, say so and we will talk about a bounded edit window
+   rather than leaving you to tell people to log a second message.
+4. (for frontend) **How urgent is `flow`?** It is the largest thing still local on a
+   requisition, and it is the reason `gateProgress` is still local on a candidate too. If
+   the stage pipeline is being used in anger we should do it before C13.
 
 ---

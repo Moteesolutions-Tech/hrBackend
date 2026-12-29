@@ -67,6 +67,15 @@ public enum FilePurpose
     // is not something a hiring team can read and the form already refuses one.
     CandidateDocument,
 
+    // A candidate's drawn signature on their offer letter, from the token-only signing
+    // link.
+    //
+    // Not ApprovalSignature, though it is the same shape, because of who sends it: a
+    // candidate with no account, on the second door an anonymous caller can reach. The
+    // narrower rule belongs with the narrower trust, and keeping it separate means
+    // loosening what staff may sign with cannot loosen this.
+    OfferSignature,
+
     Export,
 }
 
@@ -237,6 +246,17 @@ public static class FilePolicy
                 "application/msword",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ],
+        },
+
+        // A candidate's drawn signature, from the token-only offer link. PNG only and a
+        // megabyte, where a staff signature gets every image format and two: the signing
+        // page draws on a canvas and hands over a PNG, so anything else arriving here is
+        // not the page we published, and the second door an anonymous caller can reach is
+        // not the place to be generous about what we will store.
+        [FilePurpose.OfferSignature] = new()
+        {
+            MaxBytes = 1 * Mb,
+            ContentTypes = ["image/png"],
         },
 
         // Written by the export job, never uploaded by a caller.

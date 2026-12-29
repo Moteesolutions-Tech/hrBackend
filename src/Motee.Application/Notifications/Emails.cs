@@ -49,6 +49,28 @@ public sealed record ExportReadyEmail
     public required DateTimeOffset AvailableUntil { get; init; }
 }
 
+// A scheduled report that has been produced and is waiting.
+//
+// Deliberately not ExportReadyEmail, and the difference is the link. That one carries a
+// signed link straight to storage, which is right for a file somebody asked for in the
+// last few minutes and will click immediately — and wrong for one that arrives unasked on
+// the first of the month, because a signed link works for anybody the mail reaches.
+//
+// This one points into the app. The recipient signs in and the download is minted for
+// their own session, so a scheduled salary report forwarded out of the company is a link
+// to a sign-in page rather than a spreadsheet.
+public sealed record ScheduledReportReadyEmail
+{
+    public required string ReportName { get; init; }
+
+    public required int RowCount { get; init; }
+
+    // Into the product, not into the bucket. Opening it requires a session.
+    public required string ReportsUrl { get; init; }
+
+    public required DateTimeOffset AvailableUntil { get; init; }
+}
+
 // The way into the product for someone who has a record but no account. Purpose is the
 // difference between "finish your onboarding" and "your employer already did it, just
 // pick a password" - the second must not imply there is a form to fill in.

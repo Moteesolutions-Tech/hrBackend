@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Motee.Domain.Employees;
 using Motee.Domain.Reports;
 
 namespace Motee.Infrastructure.Persistence.Configurations;
@@ -67,5 +68,61 @@ internal sealed class SavedReportConfiguration : IEntityTypeConfiguration<SavedR
         // One name per tenant: two reports called "Headcount" is a picker nobody can
         // use, and the figures behind them differ.
         builder.HasIndex(report => new { report.TenantId, report.Name }).IsUnique();
+    }
+}
+
+internal sealed class ReportDeliveryConfiguration : IEntityTypeConfiguration<ReportDelivery>
+{
+    public void Configure(EntityTypeBuilder<ReportDelivery> builder)
+    {
+        builder.ToTable("report_deliveries");
+
+        builder.HasKey(delivery => delivery.Id);
+
+        builder.Property(delivery => delivery.Frequency).HasConversion<string>().HasMaxLength(20);
+        builder.Property(delivery => delivery.Format).HasConversion<string>().HasMaxLength(10);
+
+        // Deleting the report takes its schedule with it. A schedule pointing at a report
+        // that no longer exists would wake up every day to find nothing to send.
+        builder.HasOne<SavedReport>()
+            .WithMany()
+            .HasForeignKey(delivery => delivery.SavedReportId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // One schedule per report, as the Studio models it.
+        builder.HasIndex(delivery => delivery.SavedReportId).IsUnique();
+
+        // The runner's own query: every unpaused delivery that is due. Indexed on the date
+        // because this runs hourly for every tenant.
+        builder.HasIndex(delivery => new { delivery.TenantId, delivery.NextRunOn });
+    }
+}
+
+internal sealed class ReportDeliveryRecipientConfiguration
+    : IEntityTypeConfiguration<ReportDeliveryRecipient>
+{
+    public void Configure(EntityTypeBuilder<ReportDeliveryRecipient> builder)
+    {
+        builder.ToTable("report_delivery_recipients");
+
+        builder.HasKey(recipient => recipient.Id);
+
+        builder.HasOne<ReportDelivery>()
+            .WithMany()
+            .HasForeignKey(recipient => recipient.DeliveryId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // RESTRICT rather than cascade. Removing an employee record should not quietly
+        // shrink a distribution list — the screen shows a recipient who can no longer
+        // receive it instead, which is the whole point of CanReceive.
+        builder.HasOne<Employee>()
+            .WithMany()
+            .HasForeignKey(recipient => recipient.EmployeeId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // One row per person per delivery. Sending somebody the same report twice is not
+        // a feature, and the list arrives whole from the screen where a duplicate is easy.
+        builder.HasIndex(recipient => new { recipient.DeliveryId, recipient.EmployeeId })
+            .IsUnique();
     }
 }

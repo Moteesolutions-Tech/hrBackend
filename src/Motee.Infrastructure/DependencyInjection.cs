@@ -305,6 +305,17 @@ public static class DependencyInjection
             Application.Recruitment.ICandidateService, Recruitment.CandidateService>();
         services.AddScoped<
             Application.Recruitment.IPublicVacancyService, Recruitment.PublicVacancyService>();
+        services.AddScoped<
+            Application.Recruitment.IOfferSignatureService, Recruitment.OfferSignatureService>();
+        services.AddScoped<
+            Application.Recruitment.IPublicOfferSignatureService,
+            Recruitment.PublicOfferSignatureService>();
+        services.AddScoped<
+            Application.Recruitment.ICandidateCommunicationService,
+            Recruitment.CandidateCommunicationService>();
+        services.AddScoped<
+            Application.Recruitment.IVacancyScheduleRunner,
+            Recruitment.VacancyScheduleRunner>();
 
         AddCaptcha(services, configuration);
         services.AddScoped<
@@ -354,6 +365,8 @@ public static class DependencyInjection
 
         services.AddScoped<Reports.ReportRowProviders>();
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();
+        services.AddScoped<
+            Application.Reports.IReportDeliveryRunner, Reports.ReportDeliveryRunner>();
         services.AddScoped<Application.Search.ISearchService, Search.SearchService>();
         services.AddScoped<IEmployeeImportService, EmployeeImportService>();
         services.AddScoped<IEmployeeInvitationService, EmployeeInvitationService>();
@@ -568,6 +581,8 @@ public static class DependencyInjection
         services.AddScoped<
             IEmailTemplate<AccountAlreadyExistsEmail>, AccountAlreadyExistsEmailTemplate>();
         services.AddScoped<IEmailTemplate<ExportReadyEmail>, ExportReadyEmailTemplate>();
+        services.AddScoped<
+            IEmailTemplate<ScheduledReportReadyEmail>, ScheduledReportReadyEmailTemplate>();
         services.AddScoped<IEmailTemplate<EmployeeInviteEmail>, EmployeeInviteEmailTemplate>();
     }
 

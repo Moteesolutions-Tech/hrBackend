@@ -45,6 +45,21 @@ public class SavedReport : ITenantScoped
     // reports are the company's; private is somebody's working draft.
     public bool IsShared { get; set; } = true;
 
+    // Out of the way, not gone. A company accumulates reports somebody built for one
+    // quarter and nobody has run since, and the choice between living with the clutter
+    // and deleting work is a bad one — the figures behind an old report are often the
+    // only record of how a number was arrived at.
+    //
+    // Archived hides it from the list and stops it being scheduled. Nothing else: it
+    // still runs if somebody opens it, because an archived report that refuses to run is
+    // a deleted report with extra steps.
+    public bool IsArchived { get; set; }
+
+    // A starting point rather than a report. Copied into a new report when somebody picks
+    // it, never run or scheduled in place — see STARTER_TEMPLATES in the Studio, which
+    // does the same thing with the ones we ship.
+    public bool IsTemplate { get; set; }
+
     public Guid? CreatedByUserId { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }

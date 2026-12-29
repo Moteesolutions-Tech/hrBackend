@@ -88,6 +88,22 @@ internal sealed class RecurringJobRegistrar(
                     job => job.RunAsync(CancellationToken.None),
                     "30 * * * *");
 
+                // Hourly and in each company's own day again, because a report due on the
+                // first has to leave on the first where the company is. Ten to the hour,
+                // so it does not share a minute with the other two per-tenant sweeps.
+                recurringJobs.AddOrUpdate<ReportDeliveryJob>(
+                    ReportDeliveryJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "50 * * * *");
+
+                // Hourly and per company for the same reason: a role scheduled for Monday
+                // has to go live on Monday where the company is. Quarter past, keeping
+                // the per-tenant sweeps a quarter of an hour apart from each other.
+                recurringJobs.AddOrUpdate<VacancyScheduleJob>(
+                    VacancyScheduleJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "15 * * * *");
+
                 // Every minute, unlike the others above, because it is not a daily
                 // report: it asks people who are clocked in right now whether they
                 // are still there. The shortest interval a company may configure is
