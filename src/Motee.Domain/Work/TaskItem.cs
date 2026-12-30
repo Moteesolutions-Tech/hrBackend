@@ -18,6 +18,22 @@ public enum TaskSource
     Assigned,
 }
 
+// Where a row came from.
+//
+// Everything on these two screens used to be written by a person, so there was nothing
+// to say. A workforce risk action plan puts work on somebody's list from elsewhere, and
+// that row has to be findable again — to keep it in step with the step it mirrors, and
+// to refuse an edit here that the risk page is the place for.
+public enum TaskSourceKind
+{
+    // Somebody wrote it, on one of the two task screens.
+    Manual,
+
+    // A step on a workforce risk action plan. Ticked off on the risk page, which is
+    // where the verification and the audit trail live.
+    WorkforceRisk,
+}
+
 public enum TaskDueState
 {
     NotDue,
@@ -85,6 +101,11 @@ public class TaskItem : ITenantScoped
     // The order the owner dragged their list into.
     public int Sequence { get; set; }
 
+    public TaskSourceKind SourceKind { get; set; } = TaskSourceKind.Manual;
+
+    // The row this one mirrors — a WorkforceRiskTask id. Null for a task somebody wrote.
+    public Guid? SourceId { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public DateTimeOffset UpdatedAt { get; set; }
@@ -100,6 +121,11 @@ public enum TaskRefusal
 
     // Putting work on the list of somebody who does not report to you.
     NotYoursToAssign,
+
+    // Editing a row that mirrors something else. The risk page is where a plan step is
+    // worked, because that is where the note, the verifier and the history are — ticking
+    // the copy would leave the two disagreeing about whether the work was done.
+    NotYoursToChange,
 }
 
 public sealed record TaskFacts
@@ -164,6 +190,11 @@ public static class TaskItems
     }
 
     public static bool IsDone(TaskItem item) => item.CompletedOn is not null;
+
+    // A row this side raised as a copy of something else. Readable here, worked where it
+    // came from.
+    public static bool IsMirrored(TaskItem item) =>
+        item.SourceKind != TaskSourceKind.Manual;
 
     // Personal only to the person who wrote it for themselves. The same row is
     // Assigned to the manager who raised it, because from their side it is

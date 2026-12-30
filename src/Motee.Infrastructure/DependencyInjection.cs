@@ -214,6 +214,7 @@ public static class DependencyInjection
             Application.Workforce.IHireTrackerService, Workforce.HireTrackerService>();
         services.AddScoped<
             Application.Workforce.IWorkforceRiskService, Workforce.WorkforceRiskService>();
+        services.AddScoped<Workforce.WorkforceRiskNotices>();
         services.AddScoped<
             Application.Organisation.IEmploymentTypeService,
             Organisation.EmploymentTypeService>();

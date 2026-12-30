@@ -12,6 +12,7 @@ using Motee.Domain.Learning;
 using Motee.Domain.Leave;
 using Motee.Domain.Relations;
 using Motee.Domain.Tenants;
+using Motee.Domain.Work;
 using Motee.Infrastructure.Authorization;
 using Motee.Infrastructure.Persistence;
 
@@ -166,6 +167,14 @@ internal sealed class BranchFiguresService(
 
         actions.AddRange((await dbContext.TaskItems
             .AsNoTracking()
+
+            // Rows somebody wrote, not rows mirrored from somewhere else. A workforce
+            // risk action plan puts a copy of each step on its holder's list, and the
+            // register already reports those under the risk they belong to — with the
+            // verifier and the history this list cannot show. Counting the copy here
+            // would report the same outstanding work twice, in two places, only one of
+            // which can be acted on.
+            .Where(task => task.SourceKind == TaskSourceKind.Manual)
             .Where(task => ids.Contains(task.AssigneeEmployeeId)
                 && task.CompletedOn == null
                 && task.DueOn != null
@@ -407,6 +416,15 @@ internal sealed class BranchFiguresService(
         // start: a task raised two years ago and never done is still overdue today.
         List<FigureTask> tasks = await dbContext.TaskItems
             .AsNoTracking()
+
+            // Mirrored rows left out, and this one is not a reporting nicety but a loop
+            // that would otherwise feed itself. Task completion and overdue tasks are two
+            // of the indicators the risk rules read: a plan raised to clear a backlog
+            // would itself be counted as unfinished work at that branch, so responding to
+            // "overdue work is building up" would make the figure that raised it worse,
+            // and every plan of any kind would drag task completion down far enough to
+            // invent a "below target" risk out of the act of dealing with the first one.
+            .Where(task => task.SourceKind == TaskSourceKind.Manual)
             .Where(task => ids.Contains(task.AssigneeEmployeeId) && task.DueOn != null)
             .Select(task => new FigureTask
             {

@@ -130,6 +130,25 @@ public static class NotificationGroups
             Kinds = [NotificationKind.ApprovalRequested],
             EmailByDefault = true,
         },
+
+        // Work handed to you, as opposed to work waiting on your decision.
+        //
+        // Not folded into approvals, even though both are "something needs you":
+        // approving a request is a minute's reading and a button, and being given
+        // a step on a risk action plan is a fortnight's work with a due date. A
+        // person who silences approval chatter has not said they want to stop
+        // being told what they have been assigned.
+        //
+        // Emailed by default, for the reason approvals is: this is work rather
+        // than news, and the people on a branch's action plan are often the ones
+        // who open the product least.
+        new()
+        {
+            Key = "actions",
+            Label = "Assigned Work",
+            Kinds = [NotificationKind.RiskActionAssigned],
+            EmailByDefault = true,
+        },
     ];
 
     private static readonly IReadOnlyDictionary<NotificationKind, string> GroupByKind =

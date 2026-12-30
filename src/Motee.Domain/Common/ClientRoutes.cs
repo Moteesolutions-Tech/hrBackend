@@ -44,6 +44,15 @@ public static class ClientRoutes
 
     public const string Attendance = "/time-payroll/attendance";
 
+    public const string Tasks = "/hr-action-center/tasks";
+
+    public const string WorkforceLens = "/organization/workforce-lens";
+
+    // One risk. The id is a rule id and a subject glued together — "rtw-expired:{guid}"
+    // — so it is escaped, as the client escapes it building the same link.
+    public static string WorkforceRisk(string riskId) =>
+        $"{WorkforceLens}/risks/{Uri.EscapeDataString(riskId)}";
+
     // The list. There is no screen for one request on its own, so a notice
     // about a single booking lands on the list that holds it rather than on a
     // route that does not exist.
@@ -59,6 +68,11 @@ public static class ClientRoutes
     public const string MyLeave = "/time-off/request";
 
     public const string MyTraining = "/growth/training";
+
+    // Where somebody who is not an HR user is told to go about work on a risk plan. The
+    // risk screen itself sits behind organization.workforce-lens, which a collaborator
+    // on a branch's action plan has no reason to hold.
+    public const string MyTasks = "/employee/tasks";
 
     // The self-service half of Submission above. /employee/approvals/{id} also
     // answers, and redirects here — so this is the one to send people to.

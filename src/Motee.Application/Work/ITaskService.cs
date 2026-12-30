@@ -108,6 +108,14 @@ public sealed record TaskItemDto
     // the person who wrote it for themselves and Assigned to their manager.
     public required TaskSource Source { get; init; }
 
+    // Where the row came from. Manual for everything somebody wrote here.
+    public required TaskSourceKind SourceKind { get; init; }
+
+    // Worked somewhere else, so a screen shows the row and links out rather than
+    // offering a tick that this side refuses. Derived from SourceKind, because asking
+    // every client to know which kinds are mirrored is asking it to be told twice.
+    public required bool ReadOnly { get; init; }
+
     public string? Link { get; init; }
 
     public required int Sequence { get; init; }
