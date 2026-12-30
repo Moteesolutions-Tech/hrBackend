@@ -2,10 +2,12 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Checklists;
 using Motee.Application.Common;
 using Motee.Application.Tenancy;
+using Motee.Domain.Authorization;
 using Motee.Domain.Checklists;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Tenants;
+using Motee.Infrastructure.Authorization;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Checklists;
@@ -23,6 +25,7 @@ internal sealed class ChecklistService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
+    EmployeeReach reach,
     TimeProvider timeProvider) : IChecklistService
 {
     private string? _zone;
@@ -280,8 +283,18 @@ internal sealed class ChecklistService(
     }
 
     public async Task<EmployeeChecklistDto?> ForEmployeeAsync(
+        Viewer viewer,
         Guid employeeId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await reach.ReachesAsync(viewer, employeeId, cancellationToken)
+            ? await ReadAsync(employeeId, cancellationToken)
+            : null;
+
+    // The unnarrowed read, private so that the only ways in are the two above: a
+    // scope that reaches the person, or the session's own id.
+    private async Task<EmployeeChecklistDto?> ReadAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken)
     {
         Starter? starter = await dbContext.Employees
             .AsNoTracking()
@@ -362,11 +375,12 @@ internal sealed class ChecklistService(
         Guid? mine = await currentEmployee.IdAsync(cancellationToken);
 
         return mine is Guid employeeId
-            ? await ForEmployeeAsync(employeeId, cancellationToken)
+            ? await ReadAsync(employeeId, cancellationToken)
             : null;
     }
 
     public async Task<ChecklistResult> CompleteAsync(
+        Viewer viewer,
         Guid employeeId,
         Guid itemId,
         ChecklistCompletionRequest request,
@@ -377,7 +391,9 @@ internal sealed class ChecklistService(
                 && employee.Status != EmployeeStatus.Deleted,
             cancellationToken);
 
-        if (!employed)
+        // Out of reach answers the same as not employed here, on purpose: somebody
+        // the caller cannot see is somebody they cannot be told about either way.
+        if (!employed || !await reach.ReachesAsync(viewer, employeeId, cancellationToken))
         {
             return ChecklistResult.Failed(ChecklistOutcome.EmployeeNotFound);
         }
@@ -423,14 +439,21 @@ internal sealed class ChecklistService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return ChecklistResult.Progressed(
-            (await ForEmployeeAsync(employeeId, cancellationToken))!);
+            (await ReadAsync(employeeId, cancellationToken))!);
     }
 
     public async Task<ChecklistResult> ClearAsync(
+        Viewer viewer,
         Guid employeeId,
         Guid itemId,
         CancellationToken cancellationToken = default)
     {
+        // Checked before the row is looked up, let alone removed.
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return ChecklistResult.Failed(ChecklistOutcome.EmployeeNotFound);
+        }
+
         ChecklistCompletion? existing = await dbContext.ChecklistCompletions
             .FirstOrDefaultAsync(
                 row => row.EmployeeId == employeeId && row.ChecklistItemId == itemId,
@@ -443,7 +466,7 @@ internal sealed class ChecklistService(
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        EmployeeChecklistDto? checklist = await ForEmployeeAsync(employeeId, cancellationToken);
+        EmployeeChecklistDto? checklist = await ReadAsync(employeeId, cancellationToken);
 
         // Unticking something that was never ticked is the outcome the caller
         // asked for, so only a missing employee is a failure.

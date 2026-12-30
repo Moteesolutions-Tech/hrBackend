@@ -28,6 +28,7 @@ internal sealed class ErCaseService(
     IRequestContext requestContext,
     IFileUploadService files,
     Authorization.HrAdmins hrAdmins,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : IErCaseService
 {
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
@@ -81,6 +82,25 @@ internal sealed class ErCaseService(
                     && row.ConfidentialityLevel != ConfidentialityLevel.Restricted));
 
         return await PageAsync(cases, query, cancellationToken);
+    }
+
+    // Reach on top of confidentiality rather than instead of it. The two narrow
+    // different things — one asks whether this caller's scope covers the person, the
+    // other whether a restricted case is theirs to see — and a case has to clear both.
+    public async Task<PagedResult<CaseRowDto>?> ForEmployeeAsync(
+        Viewer viewer,
+        Guid employeeId,
+        CaseQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return null;
+        }
+
+        return await ListAsync(
+            query with { SubjectEmployeeId = employeeId },
+            cancellationToken);
     }
 
     public async Task<CaseDto?> GetAsync(

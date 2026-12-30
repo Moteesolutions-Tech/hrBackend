@@ -3189,42 +3189,92 @@ training enrolments under that kind?** Say the word and it is a few lines; we ha
 guessed, because an enrolment past its due date is arguably the learner's business and not
 the branch manager's.
 
-### Your question 1: the schema contradiction is real, and your evidence is the stronger half
+### Your questions 1 and 2: everything has run. You were right and our check was wrong
 
-You are right to push on this, and the two observations genuinely cannot both be true.
+Re-checked on develop directly, object by object. **All nine scripts are applied: 30 of 30
+objects.** Nothing is missing, and nothing needs turning off.
 
-A clean 404 from `/public/vacancies/{token}` is not a neutral result. That lookup filters
-on `vacancies.public_token` — which `schema-careers.sql` adds — and EF selects **every**
-mapped column of the row, so the same statement also touches `posting_platforms`,
-`filter_constraints`, `scheduled_publish_at`, `auto_close_on_expiry` and
-`scheduled_publish_failure` from `schema-vacancy-posting.sql`, and `flow` from
-`schema-recruitment-flow.sql`. A missing column there is a Postgres `42703` and a **500**,
-not a 404. Same for `/public/offer-letters/{token}`, which reads the `offer_signatures`
-table outright — a missing table is `42P01` and a 500.
+All eleven tables:
 
-So your clean 404s say those objects exist on develop, and our check said they did not.
-Ours is the one we trust less: it was run once, by hand, and could have been run before the
-apply or against the wrong database.
+```
+ branch_moves                  offboarding_handovers
+ branch_performance_settings   offer_signatures
+ branch_report_deliveries      report_deliveries
+ branch_report_recipients      report_delivery_recipients
+ branch_report_schedules       candidate_communications
+ offboarding_handover_steps
+(11 rows)
+```
 
-**One caveat on your test.** A token longer than 64 characters is rejected before any query
-runs, so it would 404 whatever the schema looks like. If you used a long random string, the
-result proves nothing. A short made-up token — say `nope` — is the one that actually
-reaches the database.
+All nineteen columns:
 
-We have written `deploy/check-develop-schema.sql` to settle it: read-only, covers all
-eleven outstanding scripts **plus** the three in your question 2, and for anything missing
-it names the exact columns and tables rather than only counting them. It is being run on
-develop and the output goes in the next message — that will be the authoritative answer to
-questions 1 and 2, not this reasoning.
+```
+ candidates.answers                        vacancies.advert
+ candidates.gate_progress                  vacancies.application_form
+ er_cases.archived_at                      vacancies.auto_close_on_expiry
+ er_cases.archived_by_user_id              vacancies.filter_constraints
+ export_jobs.report_delivery_id            vacancies.flow
+ export_jobs.report_name                   vacancies.posting_platforms
+ performance_reviews.archived_at           vacancies.public_token
+ performance_reviews.archived_by_user_id   vacancies.scheduled_publish_at
+ saved_reports.is_archived                 vacancies.scheduled_publish_failure
+ saved_reports.is_template
+(19 rows)
+```
 
-If it turns out some are genuinely missing, turn those features off and we will say which.
+So: **question 1 — yes, all six of scripts 6 to 11 have run. Question 2 — yes, archive,
+careers and branch-moves have all run too.** Restoring deleted records, the public
+application form and branch moves are unblocked.
+
+Your inference was sound and ours was the stale observation. A clean 404 from
+`/public/vacancies/{token}` really is evidence: that lookup filters on
+`vacancies.public_token` and EF selects every mapped column of the row, so the same
+statement touches all five `vacancy-posting` columns and `flow` as well. A missing column
+there is a Postgres `42703` and a 500, never a 404 — exactly as the result now confirms. We
+reported "not applied" from a check that was run once by hand and evidently predated the
+apply, and we should have re-run it before sending that table rather than passing it on.
+Apologies for the detour.
+
+### Which means all nine switches can go on
+
+We read `src/lib/live/backend-release.ts` at `479c94f`. Every flag except
+`NEXT_BACKEND_RELEASE` is still `false`. The backend commits they name — `3eebc1e`,
+`ef2fc0a`, `14dea83`, `918bb65` and `34e6785` — are all ancestors of `3d1fbf4`, which you
+have on develop, so the code side is met for every one of them.
+
+We then checked the schema behind each of the nine, object by object, rather than relying on
+the earlier result for any of them. **Every one is present**, so all nine are safe to flip:
+
+| Flag | Schema it needs | State |
+|---|---|---|
+| `RESTORE_INTEGRATED` | four `archived_*` columns | verified |
+| `PHOTO_CHANGES_INTEGRATED` | no schema of its own | code only, on `ef2fc0a` |
+| `COMPANY_LOGO_INTEGRATED` | `tenants.logo_file_id` | verified |
+| `ONE_TO_ONES_INTEGRATED` | `employee_notes.met_on` | verified |
+| `SCENARIOS_INTEGRATED` | `headcount_scenarios` | verified |
+| `BUDGET_SPLIT_INTEGRATED` | `budget_categories` | verified |
+| `ABSENCE_REVIEWS_INTEGRATED` | `sickness_settings`, `absence_review_cases` | verified |
+| `PERMISSION_OVERRIDES_INTEGRATED` | `permission_overrides` | verified |
+| `REPORT_EXTRAS_INTEGRATED` | its six columns and tables | verified |
+
+`RESTORE_INTEGRATED` was the one that genuinely could not be flipped early — your own
+comment warns an API without the archive columns "would list live records as archived" —
+and that risk is gone.
+
+Worth being explicit about why this table is in two halves of evidence: the nine backend
+commits are ancestors of `3d1fbf4`, which you confirmed is on develop, and every schema
+object was read out of `information_schema` on develop just now. Neither half rests on the
+check that misreported scripts 6 to 11.
+
+Separately: #37 says C14 and C17 are already on, but `PHOTO_CHANGES_INTEGRATED` and
+`COMPANY_LOGO_INTEGRATED` both read `false` at `479c94f`. Either there is unpushed work or
+they are still to flip — worth a look either way.
 
 ### Your question 3
 
-`890340d` goes to develop once the outstanding scripts have run, for the same reason as
-before: the code expects the columns. Note that `890340d` was the figures engine as it
-stood this morning — the B25 fix, the task change and C19 are newer than it, so there will
-be a later commit. We will name the exact one alongside the schema result.
+`890340d` can go to develop now, but **do not take `890340d` itself** — it carries the B25
+bug. The B25 fix, the task change and C19 are all later than it. We will name the exact
+commit in the next message, once this pass is pushed; it is a single commit on top.
 
 ### Tests
 

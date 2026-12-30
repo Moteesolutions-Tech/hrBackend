@@ -120,6 +120,9 @@ public class EmployeeChecklistController(IChecklistService checklist) : ApiContr
             : Ok(found);
     }
 
+    // Narrowed to the caller's reach inside the service: holding the module key says
+    // they may read checklists, not whose. Out of reach answers as not found, since an
+    // employee the caller cannot see is one they should not be told about either way.
     [HttpGet("employees/{employeeId:guid}")]
     [ProducesResponseType<EmployeeChecklistDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
@@ -128,7 +131,7 @@ public class EmployeeChecklistController(IChecklistService checklist) : ApiContr
         CancellationToken cancellationToken)
     {
         EmployeeChecklistDto? found =
-            await checklist.ForEmployeeAsync(employeeId, cancellationToken);
+            await checklist.ForEmployeeAsync(Caller(), employeeId, cancellationToken);
 
         return found is null
             ? Failure<EmployeeChecklistDto>(MoteeStatusCodes.NotFound, "Employee not found.")
@@ -144,7 +147,8 @@ public class EmployeeChecklistController(IChecklistService checklist) : ApiContr
         ChecklistCompletionRequest request,
         CancellationToken cancellationToken) =>
         Progress(
-            await checklist.CompleteAsync(employeeId, itemId, request, cancellationToken),
+            await checklist.CompleteAsync(
+                Caller(), employeeId, itemId, request, cancellationToken),
             "Task marked as done.");
 
     [HttpDelete("employees/{employeeId:guid}/tasks/{itemId:guid}")]
@@ -155,7 +159,7 @@ public class EmployeeChecklistController(IChecklistService checklist) : ApiContr
         Guid itemId,
         CancellationToken cancellationToken) =>
         Progress(
-            await checklist.ClearAsync(employeeId, itemId, cancellationToken),
+            await checklist.ClearAsync(Caller(), employeeId, itemId, cancellationToken),
             "Task marked as not done.");
 
     private IActionResult Progress(ChecklistResult result, string message) =>
