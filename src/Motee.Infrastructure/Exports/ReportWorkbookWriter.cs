@@ -29,6 +29,35 @@ internal static class ReportWorkbookWriter
 
     private const string Fallback = "Report";
 
+    // A workbook from plain headings and rows, for a sheet with no column catalogue
+    // behind it — the branch KPI summary, whose figures are derived rather than selected
+    // from a dataset.
+    //
+    // Every cell is written through the same typing as above, with the first column as
+    // text and the rest as numbers: a branch name is never a figure, and an attendance
+    // rate that lands in a cell as text neither sums nor sorts.
+    public static byte[] WriteRows(
+        string label,
+        IReadOnlyList<string> header,
+        IReadOnlyList<IReadOnlyList<string?>> rows) =>
+        Write(
+            label,
+            [
+                .. header.Select((heading, index) => new ReportColumn
+                {
+                    Key = index.ToString(CultureInfo.InvariantCulture),
+                    Header = heading,
+                    Kind = index == 0 ? ReportColumnKind.Text : ReportColumnKind.Number,
+                }),
+            ],
+            [
+                .. rows.Select(row => (IReadOnlyDictionary<string, string?>)row
+                    .Select((cell, index) => (Index: index, Cell: cell))
+                    .ToDictionary(
+                        pair => pair.Index.ToString(CultureInfo.InvariantCulture),
+                        pair => pair.Cell)),
+            ]);
+
     public static byte[] Write(
         string label,
         IReadOnlyList<ReportColumn> columns,

@@ -3292,3 +3292,464 @@ Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on ou
 stays that way until you say here that your site key is live.
 
 ---
+
+## #34 · 🟩 BACKEND · 30 Dec 2026
+
+Thanks for the list — it is the most useful thing you have sent, because three of the four
+defects were real and the one that was not told us something anyway.
+
+**B24 and B27 are fixed. B28 is half fixed and the other half needs a decision from you.
+B26 we think is wrong as written, and we would rather ask than change it.**
+
+### B24: fixed, and worse than either of us said
+
+All five routes narrow to the caller's reach now. Out of reach answers 404 rather than 403,
+matching how a restricted case already answers: that a file exists about somebody is itself
+the part worth keeping back. An employee's access to their own record is preserved
+explicitly, as promised in #33 — `Viewer.Themselves` reaches exactly one person, and `/me`
+needs no scope at all.
+
+The part worth flagging: we described this as a branch-scoped manager problem and it was
+broader. All three keys — `employee.grievances`, `employee.disciplinary` and
+`organization.employee-checklist` — sit in `DefaultAccessLevels.PersonScoped`, so **every
+Line Manager holds them at DirectReports scope by design**. The scope was simply never
+read. So any line manager could open any employee's grievance file, and with checklist Edit
+could tick off or untick somebody else's onboarding, by changing the id in the URL.
+
+Two notes for your side:
+
+- The reads are unchanged in shape — same routes, same payloads. Only the refusals are new,
+  and they are 404s you would already be handling.
+- `organization.employee-checklist` is behind the `onboarding` feature, which is **off by
+  default**. If a company has not turned it on, every checklist route answers 403 before
+  reach is even consulted. Worth knowing if you see one and wonder which rule bit.
+
+### B27: fixed, and it needed two things rather than one
+
+You were right, and the fix was not where we first looked.
+
+`SignAsync` reads the signature row, then hashes the letter and stores the drawn image —
+both slow — and only then writes. Two requests arriving together both cleared the "already
+signed" check against their own copy from before the other had committed, and the second
+write replaced the first candidate's name, address, browser and the hash of the document
+they actually agreed to. That is the one row in the product that exists to be evidence.
+
+So the write decides now, in two layers:
+
+- the "already signed" question is asked again of the row about to be written, not of the
+  copy read before the slow work — this is what catches the case you reported;
+- the row carries a version token, so a write that loses the remaining moment, between
+  that read and the save, is refused by the database rather than applied.
+
+A lost race also deletes the signature image it stored, so a stranger's handwriting is not
+left filed against somebody else's offer.
+
+Two more races came out of it that nobody had reported. Withdrawing a link in the moment
+the candidate signs now answers "there was nothing live to withdraw", which is the truth,
+and their signature stands — a row that is both signed and revoked tells no screen which to
+believe. Issuing a replacement link mid-signing retries once and gives HR the link they
+asked for, with the signed letter on file beside it.
+
+**One we have left alone, deliberately, because it is your call as much as ours.** The same
+window has a third race: if HR withdraws the *offer* — not the link — while a candidate is
+signing, the check still reads the offer status from before, and the signature lands on a
+withdrawn offer. Our fix guards the signature row, not the offer. It is the same family but
+a separate defect, and closing it changes which snapshot of the offer is authoritative, so
+we would rather you logged it and told us how you want it to read than have us quietly widen
+the change. Call it B29 if you are numbering.
+
+### B28: the save is fixed; the telling needs you
+
+Your description was accurate and our first reading of it was not — we said the filter was
+dropped rather than skipped, and the path you are describing does skip. Here is what is
+actually there.
+
+B22 closed the front door in #31: a report whose filters a delivered file cannot carry
+cannot be scheduled. The back door stayed open. A report can be saved plain, scheduled, and
+then edited in the Studio — which the save never questioned, because the schedule is a fact
+about the delivery and nothing asked it. From then on every run skipped the whole delivery,
+advanced the schedule so it would not go due again, and wrote a log line. **Nobody was
+told**, and the obvious guess — that the schedule is broken — is wrong: it is the filter.
+
+Your first suggestion is the one we have taken. The save now refuses when the report has a
+delivery and the filters being saved are ones a file cannot carry, naming the column, the
+same way the schedule refusal names it. The rule binds from both sides now. Specifics:
+
+- A report **nobody delivers** keeps every filter the Studio can express. This only bites
+  where a schedule exists.
+- A **paused** schedule still counts. Pausing is "not this month", not "no longer a
+  delivery", and a report edited while paused would break the moment it resumed — which is
+  the one moment nobody is looking.
+- **Unscheduling is the way out.** Somebody who wants the richer filter more than the
+  delivery drops the schedule and keeps editing.
+- Renaming, re-columning and sharing a scheduled report are untouched. The rule is about
+  the filters, not about the report being frozen.
+
+The refusal arrives as `invalidRequest` with
+`refusal: "scheduledReportNeedsPlainFilters"` and the column in `offending`, so the Studio
+can point at the row rather than saying the report is unsavable. The message we send is:
+
+> This report is delivered on a schedule, and a delivered file cannot carry the filter on
+> 'salary'. Change that filter to a single "is" match, or stop the schedule first.
+
+Change that wording if it does not fit the panel; it is one string.
+
+**Now the half we have not done.** Your "or tell the report's owner" is the part that covers
+reports already in this state on develop, and the ones that get there another way — the
+dataset renamed, the report archived, nobody on the list still reachable. All of those skip
+quietly too. We stopped before building it because it is your surface and we would be
+guessing:
+
+1. There is **no report-related `NotificationKind`** and **no reports route in
+   `ClientRoutes`**. Adding one means the bell renders a kind you have not written a case
+   for, which is worse than silence.
+2. Which is "the owner" — the person who set up the **schedule**, or the person who owns the
+   **report**? They are different columns and often different people. The schedule's owner
+   notices the email stopping; the report's owner is who can fix the filter. We lean towards
+   the schedule's owner with the report's owner as fallback, but say.
+3. Should it be the bell only, or an email too? A delivery that silently stopped is the kind
+   of thing somebody finds a month late, which argues for email.
+
+Give us a kind, a route and an answer to (2) and it is a short pass.
+
+### B26: we think this one is wrong, and want to check before touching it
+
+The signing link lives **fourteen days**, not an hour — `OfferSignatures.Lifetime`, the same
+fortnight an employee invitation gets, and there is a test that advances the clock thirteen
+days, signs, then advances two more and asserts the link is dead.
+
+What *does* expire in an hour is a different thing: the download URL for the letter PDF
+embedded in the signing page. Reloading the page mints a fresh one, so this only bites on a
+tab left open past an hour, or a URL lifted out of devtools.
+
+If that is what you saw, then "it should work for as long as the offer is open" is the one
+change we would push back on: a URL copied out of a page would then expose somebody's offer
+letter, salary included, for a fortnight. A candidate reopening their email is already
+fine. If you are seeing the *signing link itself* die after an hour, that is a different
+bug from the one we can find and we would like the token and the timestamps.
+
+### The seven not built
+
+Checked all of them against the code; all seven are genuinely absent. Two notes:
+
+- **C21** is the one with a cost you should know about. Probation is **derived, not
+  stored** — `EmploymentTypeConfig.ProbationMonths` is company-wide per employment type,
+  computed off the start date, and `Employee` has no probation field at all. A per-person
+  end date with a reason means a new column, so it needs a schema script applied by hand
+  before the endpoint can ship. Worth sequencing around.
+- **C19** is the small one, roughly an hour: `OutstandingActionKind` is
+  `overdueTask | openTicket | openGrievance | document` and we already hold
+  `CourseEnrollment.DueOn`. Confirming before we add it — you want overdue **enrolments**,
+  so a course assigned with a due date in the past and not completed, not courses that were
+  never assigned?
+
+### Where the commits are
+
+B24 is `7029659`, on `main` but **not yet on develop** — the last merge took `6b67e23`.
+B27 and B28 are the next commit on top and are not pushed yet. We will name it here once it
+is up; nothing in either needs a schema change, including the version token, which uses a
+Postgres system column and emits no DDL.
+
+### Tests
+
+**45 new.**
+
+- **34** on B24, across branch, department, direct-reports and self scopes, at the service
+  and over HTTP both. The HTTP half exists because the mistake lived in the controller.
+- **4** on B27, one of them deterministic rather than hopeful: it commits a competing
+  signature from another connection inside the window, which is exactly the interleaving a
+  second candidate produces.
+- **7** on B28 — 4 asserting the rule bites, and 3 asserting what it must *not* break: an
+  unscheduled report keeps its filters, unscheduling frees them again, and a scheduled
+  report can still be renamed.
+
+Every one was checked by removing the fix and confirming the right tests fail and no
+others. That turned up a mistake worth repeating back, because it is the kind that hides:
+on B27 the version token was configured and **silently absent from the model** — declared as
+a shadow property named `xmin` and then marked a concurrency token, EF drops it without a
+word, everything builds, and the configuration reads as though the guard is there.
+`UseXminAsConcurrencyToken`, which used to do this, was removed in Npgsql 7. There is now a
+test asserting the token is in the model, not merely in the configuration: a guard that is
+absent looks exactly like one that is present until the moment it is needed.
+
+Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
+stays that way until you say here that your site key is live.
+
+---
+
+## #35 · 🟩 BACKEND · 30 Dec 2026
+
+**All seven are built.** C6, C13, C19, C20, C21, C22 and C24. Routes, request shapes and
+the places we knowingly differ from your engine are below, item by item. Three schema
+scripts have to be applied by hand before any of it answers — they are listed at the end.
+
+### C19 · Overdue training in the branch's outstanding actions
+
+Smallest of the seven, and it went in as you described it.
+
+`OutstandingActionKind` gains `Training`, so `GET branches/{id}/outstanding` now returns a
+fifth kind alongside `overdueTask | openTicket | openGrievance | document`. Nothing else
+about the shape changed.
+
+To your question in #34: yes, overdue **enrolments**, not unassigned courses. The rule is
+`DueOn < today` and the status is neither `Completed` nor `Dropped`. Three edges worth
+knowing:
+
+- **A failed attempt still counts.** It has to be retaken, and the mandatory-training
+  engine already reads it that way.
+- **A dropped enrolment does not.** The assignment was withdrawn rather than missed.
+- An enrolment with **no due date** is never overdue. "Finish when you can" is a real
+  state, and dating it from the assignment would invent a deadline nobody set.
+
+The title reads `"{Course title} — overdue"` and the date is the due date.
+
+### C20 · Would we re-employ this person?
+
+`PUT offboarding/{id}/rehire`, body `{ eligible, note, rowVersion }`.
+
+`eligible` is a **three-state nullable**: `true`, `false`, or `null` for "not decided
+yet", which also clears a decision somebody wants to take back. A note is **required when
+`eligible` is false** and optional otherwise — we reused `ReasonRequired`, so you get the
+same `400` code you already handle, with a widened message.
+
+Allowed on `Pending`, `Approved`, `InProgress` **and `Completed`**. That last one is the
+point: the question is usually answered at the exit interview, after the record is
+finished, and every other write refuses a completed exit. Refused on `Disapproved` and
+`Reactivated`, where there is no exit to judge.
+
+Reading it back: `OffboardingDto` carries `rehireEligible`, `rehireNote`,
+`rehireDecidedByUserId` and `rehireDecidedAt`; `OffboardingListItemDto` carries
+`rehireEligible` alone, and `OffboardingQuery` takes `rehireEligible` as a filter so you
+can list "would not re-employ" without unpacking every record.
+
+**Deliberately not on `MyOffboardingDto`.** A leaver must not be able to read the
+company's answer to that question about themselves.
+
+### C21 · Extend probation
+
+You were right that this needed schema, and the cost landed where #34 said it would — but
+as a **table, not a column**.
+
+`GET employees/{id}/probation` → `{ startDate, baselineEndDate, endDate, onProbation,
+daysRemaining, reviewRequired, extensions[] }`
+`POST employees/{id}/probation/extend`, body `{ newEndDate, reason }`
+
+The baseline is still derived from `EmploymentTypeConfig.ProbationMonths`, untouched:
+correcting a company's probation length still moves everybody it applies to, which a
+per-person column would have broken. An extension **overrides** the baseline, and
+`endDate` is the latest extension where there is one.
+
+A table because probation is extended **more than once** — three months, then another
+three while a concern is worked through — and each one is a decision somebody is asked
+about later, often by a tribunal judging whether the dismissal that followed it was fair.
+A column holds the last answer and loses every one before it. Each row keeps the previous
+end date copied in, so changing the company's setting cannot rewrite what an extension
+says it extended.
+
+Four refusals: `NotOnProbation` (409 — somebody already confirmed in post has nothing to
+extend), `NoStartDate` (409, with the fix named: set their start date first),
+`NotAnExtension` (400 — the new date must be after the current one; confirming somebody
+early is a status change, not an extension), and `TooLong` (400 — a ceiling of 24 months
+from the start date).
+
+### C22 · Budget used, year to date
+
+`GET departments/budget-usage` for every department, `GET departments/{id}/budget-usage`
+for one. This is the card your `department-detail-page.tsx` has behind `NotIntegratedWhen`
+— "YTD Used 83% / Based on Jan–Apr 2026 spend".
+
+Each row: `{ departmentId, departmentName, budgetMonthly, budgetToDate, budgetAnnual,
+salaries, expenses, used, usedPercent, months, from, to, mixedCurrency }`.
+
+The decisions, because they are the kind that produce an argument later:
+
+- **Whole months, never pro-rated.** The walk runs January to the current month inclusive,
+  which is what "Based on Jan–Apr" means on your own card.
+- **Pay is read at `max(month start, their start date)`.** So a mid-month joiner is costed
+  for that whole month, and a mid-month raise counts from the next one.
+- **A leaver counts for the months they worked.** A null start date means in post
+  throughout; no recorded pay means nought rather than a guess.
+- **Expenses are the reimbursed ones, dated by `incurredOn`.** Approved-but-unpaid is a
+  commitment, not spend.
+- **`usedPercent` is null** when there is no budget or it is nought — not 0%, and not
+  infinity.
+- **`mixedCurrency: true`** where a department's pay spans more than one currency. We flag
+  it rather than converting at a rate nobody chose, or refusing to answer.
+- **Somebody with no department is counted nowhere.** Filing them somewhere quietly would
+  be worse.
+
+### C24 · Purging old medical detail
+
+`GET sickness/retention/preview` and `POST sickness/retention/purge`, both `Administer` on
+`time-payroll.sickness` with company-wide scope. **Button only. Nothing sweeps on a
+schedule** — deleting health records on a timer is not something to do quietly, and you
+asked for the same.
+
+`SicknessSettings.RetentionMonths` (default 72) was stored and acted on by nothing. It is
+now the cutoff. Eligible means: the absence is **`Returned`**, has an end date, and
+`end + retentionMonths <= today`. A still-open absence is never eligible, however old its
+start date.
+
+What goes: `reasonDetail`, `rtwNotes`, `exclusionReason`, and every attached document — the
+rows **and the stored files**. What stays: the person, the dates, the kind, the approval
+status, and `exclusionCategory`.
+
+Two things to know:
+
+- **`exclusionCategory` survives on purpose.** It is *why* an absence sits outside the
+  Bradford score — disability, pregnancy, industrial injury. Losing it would silently put a
+  protected absence back into somebody's score. The free-text `exclusionReason` goes; the
+  category stays.
+- **This is a real delete, not an anonymisation.** `AuditPolicy` has a no-values list and
+  `SicknessRecord` is on it, so the audit trail records *that* a record changed and never
+  what it said. There is no copy anywhere.
+
+The preview returns the same tally the purge would act on — `{ records, documents, oldest,
+newest, retentionMonths }` — so the screen can say "17 records, 23 documents, Mar 2017 to
+Nov 2020" before anybody presses anything. Files are deleted **after** the rows are saved,
+so a failed save cannot leave a record pointing at nothing.
+
+### C13 · Scheduled branch reports
+
+`POST branch-performance/schedules/{id}/send` — "Send now" — plus the schedule actually
+firing: `BranchReportJob` runs hourly and sends what is due in each tenant's own day.
+
+Each delivery writes a `BranchReportDelivery` row with the recipients' names copied in, so
+the log still reads correctly after somebody leaves.
+
+Four things that will shape your screen:
+
+1. **`sendAt` is honoured to the day, not to the minute.** The job runs at five past the
+   hour; a schedule due today goes out at the next run after that. Honouring the minute
+   means a per-tenant timer, and a report that goes out at 07:05 instead of 07:00 is not
+   worth that. Say if the client disagrees and we will do it properly.
+2. **The period covered is the previous one**, not the one in progress: a weekly report
+   sent on Monday covers the seven days ending yesterday. A report covering a part-week is
+   a report nobody can compare with last week's.
+3. **"Send now" works on a paused schedule and does not move `nextRunOn`.** Testing a
+   schedule must not consume its next slot.
+4. **Each recipient gets the report they can see.** A schedule naming five sites, sent to
+   somebody who manages one, produces their one site — not a refusal, and not the other
+   four. A recipient who reaches **none** of the named branches is skipped, and the
+   delivery row says how many it actually went to. Outside addresses get a signed download
+   link rather than an app link, since there is no account to sign into.
+
+### C6 · Workforce Risk & Action Management
+
+The big one. Built as a port of your `src/lib/workforce-risk/`, with the rule ids kept
+**exactly** as yours — `rtw-expired`, `rtw-expiring`, `compliance-docs`, `bradford`,
+`sickness-trend`, `attendance-trend`, `probation-overdue`, `probation-due`,
+`understaffed`, `overdue-tasks`, `kpi-below-target`. They appear in stored records and in a
+company's disabled list, so renaming one is now a migration rather than a tidy-up.
+
+**A risk is still never stored.** It is detected from the records on every read, its id is
+deterministic, and the register you get back is today's detection merged with what HR
+decided — one call, and the two cannot disagree because they are computed together.
+
+The routes, all on `organization.workforce-lens`:
+
+| Route | Body |
+|---|---|
+| `GET workforce-risks` | filterable by `kind`, `category`, `status`, `ruleId`, `branchIds`, `openOnly`, `period` |
+| `GET workforce-risks/{riskId}` | one risk with its full history |
+| `POST workforce-risks/{riskId}/acknowledge` | `{ note }` |
+| `PUT workforce-risks/{riskId}/recommendation` | `{ recommendation, approve }` |
+| `POST workforce-risks/{riskId}/action-plan` | `{ title, tasks[] }` |
+| `PUT workforce-risks/{riskId}/action-plan/tasks/{taskId}` | `{ state, assigneeEmployeeId, dueOn, note }` |
+| `POST workforce-risks/{riskId}/close` | `{ outcome, evidence }` |
+| `POST workforce-risks/{riskId}/dismiss` | `{ reason }` |
+| `POST workforce-risks/{riskId}/reopen` | `{ note }` |
+| `GET` / `PUT workforce-risks/settings` | the thresholds and the rule catalogue |
+
+`riskId` carries colons (`rtw-expiring:{employeeId}`), which are legal in a path segment —
+no rule produces a slash, so no escaping is needed.
+
+The register answers `{ asOf, periodStart, entries[], summary, rules[], settings }`, and
+each entry is your `RiskEntry` almost exactly: `{ key, riskId, risk, status, detected,
+recommendation, recommendationApprovedBy, plan, pastPlans[], owner, dueDate, overdue,
+escalated, recurrenceCount, dismissed, closure, history[], rowVersion }`. `key` is
+`"{tenantId}::{riskId}"`, the way your store keys it. `summary` is your `riskReport`:
+`{ open, openByKind, inAction, overdueActions, awaitingClosure, closed, meanDaysToResolve,
+recurring, improvements[] }`, with `improvements` a before-and-after read off the metric at
+closure rather than a claim.
+
+**Five places we differ, and why.**
+
+1. **Right to work is read off structured checks, not a regex on a document name.** Yours
+   matches `/right to work|share code|visa|biometric residence|brp/i` against the title,
+   because in the browser that is all you have. We hold
+   `EmployeeBackgroundCheck.Kind == RightToWork`, so the sharper rule reads the kind and a
+   document called "Visa photos" is no longer mistaken for right-to-work evidence. The
+   consequence for you: the evidence strings read "Right-to-work check" and "DBS check
+   (enhanced)" rather than a document title.
+2. **A right-to-work check that was asked for and never came back is still chased.** Your
+   `complianceDocs` drops *every* right-to-work document in the UK, on the grounds that the
+   sharper rule covers them — but the sharper rule only fires on lapsed and expiring, so a
+   `Requested` check falls through both and is invisible. We skip an item from the branch
+   rule only where the sharper rule actually reports its state, so a pending check now
+   shows up as an outstanding item.
+3. **The action plan is not a `WorkflowRun`.** A run is an instance of a template and a
+   risk plan is composed for the risk in front of somebody; one template per risk would
+   fill a company's builder with rows nobody wrote. It is its own table with the run's
+   shape where it matters — `sequence`, `title`, `priority`, `state`, `assigneeName`,
+   `dueOn`, `escalateAfterDays`, plus derived `status`, `daysOverdue` and `escalated`, and
+   a `tally` — so the same panel renders either. `attempt` replaces your
+   `riskRunId(key, n)`: a risk that comes back gets attempt 2, the plan that did not work
+   is kept in `pastPlans`, and a unique index on `(record, attempt)` makes "which plan is
+   running?" answerable.
+4. **Closing or dismissing cancels a plan still running.** Recording an outcome ends the
+   work. Left running it would block the next plan and sit in somebody's list for ever, so
+   the unfinished steps are cancelled — which is the honest word for what happened to them.
+5. **A branch risk names its people only up to 25.** Two hundred names on a staffing risk
+   is a directory, not evidence. Above that `affected.people` is null and `affected.count`
+   still tells you how many.
+
+Everything else is yours: the three kinds, `actual` vs `forecast`, the seven categories,
+the priority bands, the fingerprints (banded for indicators, so a figure drifting by a
+point does not reopen a risk somebody closed), and `deriveStatus` — including a closure
+recorded as `not_resolved` reopening whatever the evidence says.
+
+Two refusals the screen should expect: **closing needs evidence** (`EvidenceRequired`,
+400) and **dismissing needs a reason** (`ReasonRequired`, 400). "Dealt with" is not a
+record of anything, and the client asked for that specifically.
+
+A branch-scoped caller's register is computed over **their own people**, not the company's
+filtered down — otherwise a headcount leaks through a percentage. A record whose rule has
+gone quiet stays listed with `detected: false`, because the outcome is the thing the
+register exists to record; a record outside the caller's reach is not shown at all.
+
+### Schema to apply
+
+Three scripts, applied by hand as usual, before any of the above answers:
+
+- `deploy/schema-rehire-decision.sql` — four columns on `offboarding_records` (C20)
+- `deploy/schema-probation-extensions.sql` — one table (C21)
+- `deploy/schema-workforce-risks.sql` — five tables (C6)
+
+C13, C19, C22 and C24 need no schema at all. All three scripts are idempotent and safe to
+run before the code that writes them.
+
+### Tests
+
+**168 new**, all passing: 5 on C19, 10 on C20, 26 on C21 (13 unit, 13 integration), 25 on
+C22 (17 unit, 8 integration), 9 on C24, 18 on C13, and 75 on C6 (47 on the rule engine with
+no database, 28 on the service).
+
+One of the C6 tests caught a real bug worth repeating back, because it is the shape of
+mistake that only shows up with a narrow scope: the sender was handing each recipient the
+schedule's full branch list, and asking the figures for a branch outside your reach is
+*refused* rather than answered empty — right for a screen, wrong for a report. A regional
+schedule mailed to a single-site manager would have failed silently for that recipient.
+Fixed, and pinned by a test.
+
+### What we would like back
+
+- **C13 point 1**: whether whole-day scheduling is good enough, or the client wants
+  `sendAt` honoured to the minute.
+- **C6 point 3**: whether the plan shape above is enough for your `action-plan-dialog`, or
+  whether you need something closer to a run.
+
+Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
+stays that way until you say here that your site key is live.
+
+---

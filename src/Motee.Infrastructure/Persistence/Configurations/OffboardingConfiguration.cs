@@ -25,6 +25,7 @@ internal sealed class OffboardingRecordConfiguration : IEntityTypeConfiguration<
         builder.Property(record => record.Notes).HasMaxLength(2000);
         builder.Property(record => record.DecisionReason).HasMaxLength(1000);
         builder.Property(record => record.ExitInterviewNotes).HasMaxLength(4000);
+        builder.Property(record => record.RehireNote).HasMaxLength(1000);
 
         // RESTRICT, not CASCADE. Deleting an employee must not erase the record of them
         // leaving — that record is often the only thing that explains the gap.

@@ -991,6 +991,243 @@ public class ReportDeliveryTests(PostgresFixture fixture)
         Assert.Equal("salary", result.Offending);
     }
 
+    // ── B28: the filter added after the schedule ─────────────────────────────
+    //
+    // B22 above closed the front door: a report whose filters a delivered file cannot
+    // express cannot be scheduled. The back door stayed open. The report is saved plain,
+    // scheduled, and then edited in the Studio — which SaveAsync never questioned,
+    // because the schedule is a fact about the delivery and nobody asked it.
+    //
+    // From then on every run hit UndeliverableFilter, skipped the whole delivery,
+    // advanced the schedule so it would not go due again, and wrote a log line. Nobody
+    // was told. The person who set it up sees a report that simply stops arriving, with
+    // nothing on any screen to say why, and the obvious guess — that the schedule is
+    // broken — is wrong: it is the filter they added.
+    //
+    // Refused at the save, which is the moment somebody is watching and the moment the
+    // change can still be reconsidered. Symmetric with the schedule refusal: a scheduled
+    // report holds filters a file can carry, and that rule now binds from both sides.
+
+    [SkippableFact]
+    public async Task AScheduledReportCannotBeEditedIntoARicherFilter()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        // Plain to begin with, so the schedule is allowed.
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+
+        // Now edited into the state that used to stop the deliveries in silence.
+        SavedReportResult edited = await SaveAgainAsync(
+            provider,
+            reportId,
+            """
+            {"version":1,"match":"all","filters":[
+                {"field":"salary","op":"gt","value":"5000000"}]}
+            """);
+
+        Assert.False(edited.Succeeded);
+
+        Assert.Equal(
+            SavedReportRefusal.ScheduledReportNeedsPlainFilters, edited.Refusal);
+
+        // Named, like the schedule refusal, so the Studio can point at the row to change.
+        Assert.Equal("salary", edited.Offending);
+    }
+
+    // And the report is left as it was. A refusal that had already written the definition
+    // would be the same bug with a message on top.
+    [SkippableFact]
+    public async Task ARefusedEditLeavesTheReportDeliverable()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True(
+            (await ScheduleAsync(provider, reportId, [adaId], DeliveryFrequency.Daily))
+                .Succeeded);
+
+        await SaveAgainAsync(
+            provider,
+            reportId,
+            """
+            {"version":1,"match":"all","filters":[
+                {"field":"salary","op":"gt","value":"5000000"}]}
+            """);
+
+        // The run still delivers, because the report never changed.
+        ReportDeliveryRunResult run =
+            await Runner(provider).SendDueAsync(Pinned.AddDays(1));
+
+        Assert.Equal(1, run.Delivered);
+        Assert.Single(await JobsAsync());
+    }
+
+    // Match-any is the second of the three ways to be undeliverable, and the save has to
+    // catch it for the same reason the schedule does: a dictionary of filters reads as
+    // AND, so half an OR narrows a report that was meant to widen.
+    [SkippableFact]
+    public async Task AScheduledReportCannotBeEditedIntoMatchAny()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+
+        SavedReportResult edited = await SaveAgainAsync(
+            provider,
+            reportId,
+            """
+            {"version":1,"match":"any","filters":[
+                {"field":"department","op":"eq","value":"Engineering"},
+                {"field":"jobTitle","op":"eq","value":"Engineer"}]}
+            """);
+
+        Assert.Equal(
+            SavedReportRefusal.ScheduledReportNeedsPlainFilters, edited.Refusal);
+    }
+
+    // A report nobody has scheduled is nobody's delivery, so the Studio keeps every
+    // filter it has always had. This is the half that must not become collateral.
+    [SkippableFact]
+    public async Task AnUnscheduledReportKeepsItsRicherFilters()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        SavedReportResult edited = await SaveAgainAsync(
+            provider,
+            reportId,
+            """
+            {"version":1,"match":"all","filters":[
+                {"field":"salary","op":"gt","value":"5000000"}]}
+            """);
+
+        Assert.True(edited.Succeeded, $"{edited.Outcome} / {edited.Refusal}");
+    }
+
+    // Unscheduling is the way out, and it has to work: somebody who wants the richer
+    // filter more than the delivery can drop the schedule and keep editing.
+    [SkippableFact]
+    public async Task DroppingTheScheduleFreesTheFilterAgain()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+        Assert.True((await Reports(provider).UnscheduleAsync(reportId)).Succeeded);
+
+        SavedReportResult edited = await SaveAgainAsync(
+            provider,
+            reportId,
+            """
+            {"version":1,"match":"all","filters":[
+                {"field":"salary","op":"gt","value":"5000000"}]}
+            """);
+
+        Assert.True(edited.Succeeded, $"{edited.Outcome} / {edited.Refusal}");
+    }
+
+    // A paused schedule still counts. Pausing is "not this month", not "no longer a
+    // delivery", and a report edited while paused would break the moment it resumed —
+    // which is the one moment nobody is looking.
+    [SkippableFact]
+    public async Task APausedScheduleStillHoldsTheFilterRule()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId], paused: true)).Succeeded);
+
+        SavedReportResult edited = await SaveAgainAsync(
+            provider,
+            reportId,
+            """
+            {"version":1,"match":"all","filters":[
+                {"field":"salary","op":"gt","value":"5000000"}]}
+            """);
+
+        Assert.Equal(
+            SavedReportRefusal.ScheduledReportNeedsPlainFilters, edited.Refusal);
+    }
+
+    // Editing anything else about a scheduled report is untouched: the rule is about the
+    // filters, not about the report being frozen.
+    [SkippableFact]
+    public async Task AScheduledReportCanStillBeRenamed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+
+        SavedReportResult renamed = await Reports(provider).SaveAsync(
+            reportId,
+            new SavedReportRequest
+            {
+                Name = "Headcount by site",
+                Dataset = "employees",
+                Columns = ["fullName", "department"],
+                IsShared = true,
+            });
+
+        Assert.True(renamed.Succeeded, $"{renamed.Outcome} / {renamed.Refusal}");
+        Assert.Equal("Headcount by site", renamed.Report!.Name);
+    }
+
+    // Saves the same report again with a new definition, which is what the Studio does
+    // when somebody edits the filters on a report that already exists.
+    private static Task<SavedReportResult> SaveAgainAsync(
+        ServiceProvider provider,
+        Guid reportId,
+        string definition) =>
+        Reports(provider).SaveAsync(reportId, new SavedReportRequest
+        {
+            Name = "Headcount",
+            Dataset = "employees",
+            Columns = ["fullName", "department"],
+            Definition = JsonDocument.Parse(definition).RootElement.Clone(),
+            IsShared = true,
+        });
+
     [SkippableFact]
     public async Task AReportWhoseFiltersAreAllPlainEqualityIsScheduled()
     {

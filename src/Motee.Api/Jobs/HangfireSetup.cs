@@ -41,6 +41,7 @@ internal static class HangfireSetup
         services.AddScoped<BranchMoveDayJob>();
         services.AddScoped<PresenceCheckJob>();
         services.AddScoped<ReportDeliveryJob>();
+        services.AddScoped<BranchReportJob>();
         services.AddScoped<VacancyScheduleJob>();
         services.AddScoped<TrashSweepJob>();
 

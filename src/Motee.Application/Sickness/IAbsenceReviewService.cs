@@ -15,6 +15,20 @@ public interface ISicknessSettingsService
     Task<SicknessSettingsResult> SaveSettingsAsync(
         SicknessSettingsDto settings,
         CancellationToken cancellationToken = default);
+
+    // What a purge would take: how many absences, how many attachments, and the range of
+    // dates. Read before the button is pressed, because what follows cannot be undone.
+    Task<SicknessPurgeTally> RetentionPreviewAsync(
+        CancellationToken cancellationToken = default);
+
+    // Take it. Clears the written medical detail and deletes the attachments from every
+    // absence past the company's retention period, keeping the person, the dates, the
+    // kind and everything a published figure was derived from.
+    //
+    // Returns what it actually took, which is the preview's figures unless somebody
+    // changed a record in between.
+    Task<SicknessPurgeTally> PurgeRetainedDetailAsync(
+        CancellationToken cancellationToken = default);
 }
 
 // Absence review cases: HR managing somebody's attendance.

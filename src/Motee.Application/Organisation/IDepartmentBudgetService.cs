@@ -22,6 +22,15 @@ public interface IDepartmentBudgetService
     Task<DepartmentBudgetDto?> SplitAsync(
         Guid departmentId,
         CancellationToken cancellationToken = default);
+
+    // What has actually gone out against each department's budget this year: salaries
+    // for the months elapsed, plus the expense claims that have been paid.
+    //
+    // Every department, rather than one per call. The register shows the whole company
+    // and the figure is a month-by-month walk over the salary history — doing that once
+    // for all of them costs one pass, and once per row costs a pass per row.
+    Task<IReadOnlyList<BudgetUsageRow>> UsageAsync(
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record BudgetCategoriesRequest

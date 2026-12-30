@@ -269,6 +269,15 @@ public class ReportsController(IReportService reports) : ApiControllerBase
             SavedReportRefusal.NotYours => "That is somebody else's draft.",
             SavedReportRefusal.DefinitionTooLarge =>
                 "This report's setup is too large to save.",
+
+            // Says what to do about it, because the alternative reads as the product
+            // refusing a filter it plainly supports. The filter is fine; it is the
+            // delivery that cannot carry it.
+            SavedReportRefusal.ScheduledReportNeedsPlainFilters =>
+                $"This report is delivered on a schedule, and a delivered file cannot "
+                + $"carry the filter on '{result.Offending}'. Change that filter to a "
+                + "single \"is\" match, or stop the schedule first.",
+
             _ => "Could not save the report.",
         },
         _ => "Could not save the report.",

@@ -6,10 +6,12 @@ using Motee.Application.Auth;
 using Motee.Application.Files;
 using Motee.Application.Organisation;
 using Motee.Application.Recruitment;
+using Motee.Domain.Authorization;
 using Motee.Domain.Files;
 using Motee.Domain.Organisation;
 using Motee.Domain.Recruitment;
 using Motee.Infrastructure.Persistence;
+using Motee.Infrastructure.Recruitment;
 using Motee.Tests.Alerts;
 
 namespace Motee.Tests.Integration;
@@ -720,4 +722,218 @@ public class OfferSignatureServiceTests(PostgresFixture fixture)
             Password = "correct-horse",
             CountryCode = "NG",
         })).TenantId;
+
+    // ── B27: two signatures on one link ──────────────────────────────────────
+    //
+    // ALinkCannotBeSignedTwice above covers the sequential case, which always worked:
+    // the second call reads SignedAt and refuses. What it does not cover is the window
+    // inside one call. SignAsync reads the row, then hashes the letter and stores the
+    // drawn image — both slow — and only then writes. Two requests arriving together
+    // both passed the check against their own stale snapshot, and the second write
+    // replaced the first signature: its name, its address, its browser, and the hash of
+    // the document that person actually agreed to.
+    //
+    // That is the one row in the product that exists to be evidence, so the write has to
+    // be the thing that decides, not a check taken some moments earlier.
+
+    // The guard has to be in the model, not merely in the configuration.
+    //
+    // This is here because it already happened: declared as a shadow property named xmin
+    // and then marked a concurrency token, it was dropped from the model without a word.
+    // Everything still built, the configuration still read as though the check was there,
+    // and the only symptom was two signatures on one link — which is the bug it was added
+    // to stop. A guard that is absent looks exactly like one that is present until the
+    // moment it is needed.
+    [SkippableFact]
+    public async Task TheSignatureRowCarriesAConcurrencyGuard()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        Assert.Contains(
+            context.Model.FindEntityType(typeof(OfferSignature))!.GetProperties(),
+            property => property.IsConcurrencyToken);
+    }
+
+    // Deterministic rather than hopeful. The hook fires while SignAsync is hashing the
+    // letter — after it has read the row, before it writes — and commits a competing
+    // signature from another connection, which is exactly the interleaving a second
+    // candidate on the same link produces.
+    [SkippableFact]
+    public async Task ASignatureCommittedMidWriteIsNotOverwritten()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        string token = await LinkAsync(provider);
+
+        bool raced = false;
+
+        IPublicOfferSignatureService racing = Racing(provider, async () =>
+        {
+            if (raced)
+            {
+                return;
+            }
+
+            raced = true;
+
+            await StampAsync("Ada First");
+        });
+
+        PublicOfferSignResult second = await racing.SignAsync(token, Signing("Bola Second"));
+
+        // The hook has to have fired, or this test proves nothing.
+        Assert.True(raced, "The competing signature was never committed.");
+
+        Assert.Equal(PublicOfferOutcome.AlreadySigned, second.Outcome);
+
+        // And the signature that got there first is the one on file, untouched.
+        Assert.Equal(
+            "Ada First",
+            (await Hr(provider).ForOfferAsync(_candidateId, _offerId))[0].SignedAs);
+    }
+
+    // The same thing without the hook, under real concurrency. Weaker evidence than the
+    // test above — it could pass by luck — but it is the only one that exercises two
+    // genuine connections racing, and it would have caught this as a flake.
+    [SkippableFact]
+    public async Task SigningInParallelLeavesExactlyOneSignature()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        string token = await LinkAsync(provider);
+
+        // Each on its own scope, so each has its own context and change tracker.
+        PublicOfferSignResult[] results = await Task.WhenAll(
+            Enumerable.Range(0, 4).Select(index => Task.Run(() =>
+                Candidates(provider).SignAsync(token, Signing($"Signer {index}")))));
+
+        Assert.Single(results, result => result.Succeeded);
+
+        Assert.All(
+            results.Where(result => !result.Succeeded),
+            result => Assert.Equal(PublicOfferOutcome.AlreadySigned, result.Outcome));
+
+        // One row, one name, and the name belongs to whoever won.
+        OfferSignatureDto stored =
+            Assert.Single(await Hr(provider).ForOfferAsync(_candidateId, _offerId));
+
+        Assert.StartsWith("Signer ", stored.SignedAs, StringComparison.Ordinal);
+    }
+
+    // The sibling race, which nobody reported: HR withdrawing the link in the moment the
+    // candidate signs it. Withdrawing a signed letter would leave a row that is both
+    // signed and revoked, and no screen knows which of those to believe.
+    [SkippableFact]
+    public async Task WithdrawingALinkThatHasJustBeenSignedIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        string token = await LinkAsync(provider);
+
+        // Loaded by the revoke path, which reads every live link for the offer, and then
+        // signed from another connection before it saves.
+        IOfferSignatureService hr = Hr(provider);
+
+        await using MoteeDbContext held = fixture.CreateContext(_tenantId);
+
+        OfferSignature tracked = await held.OfferSignatures.FirstAsync();
+
+        PublicOfferSignResult signed =
+            await Candidates(provider).SignAsync(token, Signing("Bola Adeyemi"));
+
+        Assert.True(signed.Succeeded, signed.Outcome.ToString());
+
+        tracked.RevokedAt = _clock.GetUtcNow();
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(
+            () => held.SaveChangesAsync());
+
+        // Through the service, the same race reads as "there was nothing live to
+        // withdraw", which is the truth: the link had been used.
+        Assert.Equal(
+            OfferSignatureResultCode.NoLiveLink,
+            await hr.RevokeAsync(_candidateId, _offerId));
+
+        // Signed, not revoked.
+        OfferSignatureDto stored =
+            Assert.Single(await hr.ForOfferAsync(_candidateId, _offerId));
+
+        Assert.Equal(OfferSignatureOutcome.Consumed, stored.Status);
+    }
+
+    // Stamps the row from another connection, as a competing request would. Direct
+    // rather than through the service, because the point is to land a committed write
+    // inside somebody else's window, and the service is what is being tested.
+    private async Task StampAsync(string name)
+    {
+        await using MoteeDbContext competitor = fixture.CreateContext(_tenantId);
+
+        OfferSignature row = await competitor.OfferSignatures.FirstAsync();
+
+        row.SignedAt = _clock.GetUtcNow();
+        row.SignedAs = name;
+
+        await competitor.SaveChangesAsync();
+    }
+
+    // The service with one dependency swapped: the file reader it uses to hash the
+    // letter. Built by hand rather than through the container because the fixture runs
+    // its configure hook before AddInfrastructure, so a registration here would be
+    // replaced by the real one.
+    private static IPublicOfferSignatureService Racing(
+        ServiceProvider provider,
+        Func<Task> onRead)
+    {
+        IServiceProvider scope = provider.CreateScope().ServiceProvider;
+
+        return ActivatorUtilities.CreateInstance<PublicOfferSignatureService>(
+            scope,
+            new RaceHook(scope.GetRequiredService<IFileUploadService>(), onRead));
+    }
+
+    // Runs a callback the first time the letter is read, then delegates. Everything else
+    // passes straight through: this is a seam, not a stub.
+    private sealed class RaceHook(IFileUploadService inner, Func<Task> onRead)
+        : IFileUploadService
+    {
+        public Task<FileUploadResult> UploadAsync(
+            FileUpload upload,
+            CancellationToken cancellationToken = default) =>
+            inner.UploadAsync(upload, cancellationToken);
+
+        public Task<StoredFileDto?> GetAsync(
+            Guid id,
+            Viewer viewer,
+            CancellationToken cancellationToken = default) =>
+            inner.GetAsync(id, viewer, cancellationToken);
+
+        public Task<IReadOnlyList<StoredFileDto>> ListAsync(
+            FilePurpose purpose,
+            Guid? ownerId,
+            Viewer viewer,
+            CancellationToken cancellationToken = default) =>
+            inner.ListAsync(purpose, ownerId, viewer, cancellationToken);
+
+        public async Task<FileContent?> OpenAsync(
+            Guid id,
+            Viewer viewer,
+            CancellationToken cancellationToken = default)
+        {
+            await onRead();
+
+            return await inner.OpenAsync(id, viewer, cancellationToken);
+        }
+
+        public Task<bool> DeleteAsync(
+            Guid id,
+            Viewer viewer,
+            CancellationToken cancellationToken = default) =>
+            inner.DeleteAsync(id, viewer, cancellationToken);
+    }
 }

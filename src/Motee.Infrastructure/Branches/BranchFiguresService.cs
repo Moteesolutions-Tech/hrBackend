@@ -8,6 +8,7 @@ using Motee.Domain.Common;
 using Motee.Domain.Documents;
 using Motee.Domain.Employees;
 using Motee.Domain.Helpdesk;
+using Motee.Domain.Learning;
 using Motee.Domain.Leave;
 using Motee.Domain.Relations;
 using Motee.Domain.Tenants;
@@ -219,6 +220,36 @@ internal sealed class BranchFiguresService(
                 Date = raisedOn,
             }));
 
+        // Training that was assigned a deadline and has not been met. A failed attempt
+        // still counts — it has to be retaken, and the mandatory-training engine reads it
+        // the same way — but somebody taken off a course does not, because the assignment
+        // was withdrawn rather than missed.
+        actions.AddRange((await dbContext.CourseEnrollments
+            .AsNoTracking()
+            .Where(enrollment => ids.Contains(enrollment.EmployeeId)
+                && enrollment.DueOn != null
+                && enrollment.DueOn < today
+                && enrollment.Status != EnrollmentStatus.Completed
+                && enrollment.Status != EnrollmentStatus.Dropped)
+            .Join(
+                dbContext.Courses.AsNoTracking(),
+                enrollment => enrollment.CourseId,
+                course => course.Id,
+                (enrollment, course) => new
+                {
+                    enrollment.EmployeeId,
+                    enrollment.DueOn,
+                    course.Title,
+                })
+            .ToListAsync(cancellationToken))
+            .Select(enrollment => new OutstandingActionDto
+            {
+                Kind = OutstandingActionKind.Training,
+                Title = $"{enrollment.Title} — overdue",
+                Owner = people[enrollment.EmployeeId],
+                Date = enrollment.DueOn,
+            }));
+
         actions.AddRange((await dbContext.DocumentShares
             .AsNoTracking()
             .Where(share => ids.Contains(share.EmployeeId))
@@ -286,9 +317,9 @@ internal sealed class BranchFiguresService(
     // people they reach, which is the same rule every other register uses — a
     // department-scoped HR user sees the branches their people are posted to and no
     // others.
-    private async Task<IReadOnlyList<Guid>> ReachableAsync(
+    public async Task<IReadOnlyList<Guid>> ReachableAsync(
         Viewer viewer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         if (viewer.ReachesEveryone)
         {

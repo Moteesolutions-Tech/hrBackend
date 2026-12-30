@@ -138,6 +138,27 @@ public class DepartmentsController(
             : Ok(split);
     }
 
+    [HttpGet("budget-usage")]
+    [ProducesResponseType<IReadOnlyList<BudgetUsageRow>>(StatusCodes.Status200OK)]
+    [RequiresPermission("organization.departments", PermissionAction.View)]
+    public async Task<IActionResult> BudgetUsage(CancellationToken cancellationToken) =>
+        Ok(await budgets.UsageAsync(cancellationToken));
+
+    // The detail screen's own row. Served from the same pass rather than a narrower
+    // query, because the expensive part is the salary walk and it is the same walk.
+    [HttpGet("{id:guid}/budget-usage")]
+    [ProducesResponseType<BudgetUsageRow>(StatusCodes.Status200OK)]
+    [RequiresPermission("organization.departments", PermissionAction.View)]
+    public async Task<IActionResult> BudgetUsageFor(Guid id, CancellationToken cancellationToken)
+    {
+        BudgetUsageRow? row = (await budgets.UsageAsync(cancellationToken))
+            .FirstOrDefault(candidate => candidate.DepartmentId == id);
+
+        return row is null
+            ? Failure<BudgetUsageRow>(MoteeStatusCodes.NotFound, "Department not found.")
+            : Ok(row);
+    }
+
     private static string MessageFor(BudgetCategoryRefusal refusal) => refusal switch
     {
         BudgetCategoryRefusal.NameRequired => "Every category needs a name.",

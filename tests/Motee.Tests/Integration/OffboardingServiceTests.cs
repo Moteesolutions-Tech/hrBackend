@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Common;
 using Motee.Application.Offboarding;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
@@ -668,5 +669,223 @@ public class OffboardingServiceTests(PostgresFixture fixture)
         Assert.True(
             (await Service(provider).UpdateAsync(created.Id, Amend(new DateOnly(2026, 10, 31))))
                 .Succeeded);
+    }
+
+    // ── Rehire decision ──────────────────────────────────────────────────────
+
+    // The point of the field: it is answered once the person has gone, which is when
+    // every other write to the record is refused.
+    [SkippableFact]
+    public async Task WhetherWeWouldRehireIsRecordedAfterTheExitHasCompleted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await ActAsync(provider, null);
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+        await Service(provider).ApplyAsync(id, OffboardingAction.Complete);
+
+        OffboardingResult decided = await Service(provider).DecideRehireAsync(
+            id,
+            new RehireDecisionRequest { Eligible = true, Note = "Strong analyst, left well." });
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+        Assert.True(decided.Record!.RehireEligible);
+        Assert.Equal("Strong analyst, left well.", decided.Record.RehireNote);
+        Assert.NotNull(decided.Record.RehireDecidedByUserId);
+        Assert.NotNull(decided.Record.RehireDecidedAt);
+        Assert.Equal(OffboardingStatus.Completed, decided.Record.Status);
+    }
+
+    // A no with no reason is a decision nobody can defend when it is challenged, and it
+    // will be: this is the field that keeps somebody out of every future vacancy.
+    [SkippableFact]
+    public async Task SayingNoWithoutAReasonIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        Assert.Equal(
+            OffboardingOutcome.ReasonRequired,
+            (await Service(provider).DecideRehireAsync(
+                id, new RehireDecisionRequest { Eligible = false })).Outcome);
+
+        Assert.Equal(
+            OffboardingOutcome.ReasonRequired,
+            (await Service(provider).DecideRehireAsync(
+                id, new RehireDecisionRequest { Eligible = false, Note = "   " })).Outcome);
+
+        Assert.Null((await Service(provider).GetAsync(id))!.RehireEligible);
+    }
+
+    [SkippableFact]
+    public async Task SayingNoWithAReasonIsRecorded()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        OffboardingResult decided = await Service(provider).DecideRehireAsync(
+            id,
+            new RehireDecisionRequest { Eligible = false, Note = "Gross misconduct finding." });
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+        Assert.False(decided.Record!.RehireEligible);
+        Assert.Equal("Gross misconduct finding.", decided.Record.RehireNote);
+    }
+
+    // Yes needs no essay. Demanding one would get "n/a" typed into every box, which is
+    // worse than an empty column because it reads as an answer.
+    [SkippableFact]
+    public async Task SayingYesNeedsNoReason()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        OffboardingResult decided = await Service(provider).DecideRehireAsync(
+            id, new RehireDecisionRequest { Eligible = true });
+
+        Assert.True(decided.Succeeded, decided.Outcome.ToString());
+        Assert.True(decided.Record!.RehireEligible);
+        Assert.Null(decided.Record.RehireNote);
+    }
+
+    // Three states, not two. Cleared back to undecided, the attribution goes with it:
+    // a record at "nobody has decided" that still names a decider is a contradiction
+    // somebody will read as a decision.
+    [SkippableFact]
+    public async Task TheAnswerCanBeTakenBackToUndecided()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+        await ActAsync(provider, null);
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).DecideRehireAsync(
+            id, new RehireDecisionRequest { Eligible = false, Note = "Recorded in error." });
+
+        OffboardingResult cleared = await Service(provider).DecideRehireAsync(
+            id, new RehireDecisionRequest { Eligible = null });
+
+        Assert.True(cleared.Succeeded, cleared.Outcome.ToString());
+        Assert.Null(cleared.Record!.RehireEligible);
+        Assert.Null(cleared.Record.RehireNote);
+        Assert.Null(cleared.Record.RehireDecidedByUserId);
+        Assert.Null(cleared.Record.RehireDecidedAt);
+    }
+
+    // Nobody decides whether they would take back somebody who never left. The exit was
+    // withdrawn, the person is still employed here, and the answer would sit on their
+    // file where they cannot see it and nothing would ever read it.
+    [SkippableFact]
+    public async Task AWithdrawnExitTakesNoRehireDecision()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+        await Service(provider).ApplyAsync(id, OffboardingAction.Reactivate);
+
+        Assert.Equal(
+            OffboardingOutcome.NotAllowed,
+            (await Service(provider).DecideRehireAsync(
+                id, new RehireDecisionRequest { Eligible = true })).Outcome);
+    }
+
+    [SkippableFact]
+    public async Task ARefusedExitTakesNoRehireDecisionEither()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(
+            id, OffboardingAction.Disapprove, "Retention offer accepted");
+
+        Assert.Equal(
+            OffboardingOutcome.NotAllowed,
+            (await Service(provider).DecideRehireAsync(
+                id, new RehireDecisionRequest { Eligible = false, Note = "No" })).Outcome);
+    }
+
+    [SkippableFact]
+    public async Task ARehireDecisionAgainstNoRecordIsNotFound()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            OffboardingOutcome.NotFound,
+            (await Service(provider).DecideRehireAsync(
+                Guid.NewGuid(), new RehireDecisionRequest { Eligible = true })).Outcome);
+    }
+
+    // The leaver's own copy carries none of it. The same rule as the interview notes:
+    // what the company decided about re-employing them is written about them and is not
+    // theirs to read off their own exit.
+    [SkippableFact]
+    public async Task TheLeaversOwnCopyNeverCarriesTheRehireDecision()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).DecideRehireAsync(
+            id, new RehireDecisionRequest { Eligible = false, Note = "Gross misconduct." });
+
+        Guid leaver = await LeaversAccountAsync();
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            leaver.ToString();
+
+        MyOffboardingDto? mine = await Service(provider).MineAsync();
+
+        Assert.NotNull(mine);
+
+        // Not an assertion about a value but about the shape: there is nowhere on it to
+        // put the decision, and this fails to compile the day somebody adds one.
+        Assert.DoesNotContain(
+            "Rehire",
+            string.Join(
+                ",",
+                typeof(MyOffboardingDto).GetProperties().Select(property => property.Name)),
+            StringComparison.Ordinal);
+    }
+
+    // Recruitment's question: who have we said we would take back. The filter is the
+    // reason the answer is on the register row as well as the record.
+    [SkippableFact]
+    public async Task TheRegisterFiltersByTheRehireAnswer()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).DecideRehireAsync(
+            id, new RehireDecisionRequest { Eligible = true });
+
+        PagedResult<OffboardingListItemDto> welcome = await Service(provider).ListAsync(
+            new OffboardingQuery { RehireEligible = true });
+
+        OffboardingListItemDto row = Assert.Single(welcome.Items);
+
+        Assert.Equal(id, row.Id);
+        Assert.True(row.RehireEligible);
+
+        Assert.Empty(
+            (await Service(provider).ListAsync(new OffboardingQuery { RehireEligible = false }))
+                .Items);
     }
 }

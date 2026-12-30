@@ -78,6 +78,7 @@ internal sealed class OffboardingService(
                     .Select(instance => (ApprovalStatus?)instance.Status)
                     .FirstOrDefault(),
                 ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
+                RehireEligible = record.RehireEligible,
                 InitiatedAt = record.InitiatedAt,
                 RowVersion = EF.Property<uint>(record, "xmin").ToString(),
             })
@@ -748,6 +749,53 @@ internal sealed class OffboardingService(
             record => record.ExitDocumentsGeneratedAt = timeProvider.GetUtcNow(),
             cancellationToken);
 
+    // Not through StampAsync, which refuses a final record. This is the one write that
+    // belongs on a completed exit — nobody decides whether they would take somebody back
+    // while the notice is still being processed — so going through the common path would
+    // make the field unsettable at exactly the point it is asked for.
+    public async Task<OffboardingResult> DecideRehireAsync(
+        Guid id,
+        RehireDecisionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        OffboardingRecord? record = await FindAsync(id, cancellationToken);
+
+        if (record is null)
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.NotFound);
+        }
+
+        // Refused where the person never went. A rehire decision against a withdrawn or
+        // refused exit is a judgement about somebody still employed here, recorded on
+        // their file where they cannot see it, and nothing in the product would ever
+        // read it.
+        if (!OffboardingLifecycle.IsOpen(record.Status)
+            && record.Status != OffboardingStatus.Completed)
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.NotAllowed);
+        }
+
+        string? note = Trimmed(request.Note);
+
+        if (request.Eligible == false && note is null)
+        {
+            return OffboardingResult.Failed(OffboardingOutcome.ReasonRequired);
+        }
+
+        record.RehireEligible = request.Eligible;
+        record.RehireNote = note;
+
+        // Cleared along with the answer, so a record back at "not decided" does not read
+        // as decided by somebody last March.
+        record.RehireDecidedByUserId = request.Eligible is null ? null : CurrentUser();
+        record.RehireDecidedAt = request.Eligible is null ? null : timeProvider.GetUtcNow();
+        record.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return OffboardingResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
     public async Task<OffboardingOutcome> DeleteAsync(
         Guid id,
         CancellationToken cancellationToken = default)
@@ -1119,6 +1167,11 @@ internal sealed class OffboardingService(
                 record.ExitInterviewWouldRecommend == recommends);
         }
 
+        if (query.RehireEligible is bool rehireable)
+        {
+            matching = matching.Where(record => record.RehireEligible == rehireable);
+        }
+
         if (query.EmployeeId is Guid employeeId)
         {
             matching = matching.Where(record => record.EmployeeId == employeeId);
@@ -1237,6 +1290,10 @@ internal sealed class OffboardingService(
             ExitInterviewNotes = record.ExitInterviewNotes,
             ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
             ExitDocumentsGeneratedAt = record.ExitDocumentsGeneratedAt,
+            RehireEligible = record.RehireEligible,
+            RehireNote = record.RehireNote,
+            RehireDecidedByUserId = record.RehireDecidedByUserId,
+            RehireDecidedAt = record.RehireDecidedAt,
 
             // Read rather than created here. Every action response comes through this
             // projection, so materialising a handover would mean approving an exit

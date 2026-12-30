@@ -411,6 +411,14 @@ internal sealed class OfferSignatureConfiguration : IEntityTypeConfiguration<Off
 
         builder.HasIndex(signature => signature.CandidateOfferId)
             .HasDatabaseName("ix_offer_signatures_offer");
+
+        // Every write to this row is checked against the version it was read at. Signing
+        // reads the row, then hashes the letter and stores the drawn image before it
+        // writes, and two requests arriving together both cleared the "already signed"
+        // check against their own stale copy — so the second overwrote the first
+        // candidate's name, address, browser and letter hash. The database decides now,
+        // not a check taken some moments earlier.
+        RowVersions.Guard(builder);
     }
 }
 

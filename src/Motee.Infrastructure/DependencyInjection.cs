@@ -213,6 +213,8 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Workforce.IHireTrackerService, Workforce.HireTrackerService>();
         services.AddScoped<
+            Application.Workforce.IWorkforceRiskService, Workforce.WorkforceRiskService>();
+        services.AddScoped<
             Application.Organisation.IEmploymentTypeService,
             Organisation.EmploymentTypeService>();
         services.AddScoped<Organisation.EmploymentTypeSeeder>();
@@ -362,6 +364,8 @@ public static class DependencyInjection
         services.AddScoped<IEmployeeService, EmployeeService>();
         services.AddScoped<IChangeRequestService, Employees.ChangeRequestService>();
         services.AddScoped<
+            Application.Employees.IProbationService, Employees.ProbationService>();
+        services.AddScoped<
             IEmployeeProfileRecordService, Employees.EmployeeProfileRecordService>();
         services.AddScoped<Application.Skills.ISkillService, Skills.SkillService>();
         services.AddScoped<Skills.SkillCatalogueSeeder>();
@@ -376,6 +380,8 @@ public static class DependencyInjection
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();
         services.AddScoped<
             Application.Reports.IReportDeliveryRunner, Reports.ReportDeliveryRunner>();
+        services.AddScoped<
+            Application.Branches.IBranchReportRunner, Branches.BranchReportRunner>();
         services.AddScoped<Application.Search.ISearchService, Search.SearchService>();
         services.AddScoped<IEmployeeImportService, EmployeeImportService>();
         services.AddScoped<IEmployeeInvitationService, EmployeeInvitationService>();

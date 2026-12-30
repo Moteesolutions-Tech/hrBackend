@@ -33,6 +33,22 @@ public interface IExportService
         ScheduledExportFor recipient,
         CancellationToken cancellationToken = default);
 
+    // A branch KPI summary, queued the same way and collected the same way.
+    //
+    // A separate entry point rather than a dataset on the report catalogue, because the
+    // figures are not rows of a table somebody could have filtered: they are ten derived
+    // indicators per branch, computed by the figures engine from attendance, tasks,
+    // tickets and cases at once.
+    //
+    // The recipient may have no account at all — a regional owner, a franchisee — and
+    // that is allowed here where C8 refuses it. Their job carries no delivery id, so the
+    // finished-export mail sends them the signed storage link instead of an app link
+    // they could not sign in to.
+    Task<ExportJobDto> RequestBranchReportExportAsync(
+        Branches.BranchReportExportFilters filters,
+        ScheduledExportFor recipient,
+        CancellationToken cancellationToken = default);
+
     Task<ExportJobDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
     // The caller's own exports, newest first.
@@ -66,13 +82,19 @@ public interface IExportRunner
 // delivery to four people is four jobs, not one file four links point at.
 public sealed record ScheduledExportFor
 {
-    public required Guid DeliveryId { get; init; }
+    // Null only for a recipient with no account — a branch report to an outside address.
+    // It is what decides which mail goes out: a job with a delivery id gets a link into
+    // the app that has to be signed in to, and a job without one gets a signed link
+    // straight to storage, because there is nothing for an outsider to sign in to.
+    public Guid? DeliveryId { get; init; }
 
     // Copied onto the job rather than read back through the delivery, because an export
     // is kept for a week and a report can be renamed or deleted in that time.
     public required string ReportName { get; init; }
 
-    public required Guid UserId { get; init; }
+    // Null for the same recipient. /exports reads scope to this, so a job with no user
+    // appears on nobody's list — which is right: there is no account it belongs to.
+    public Guid? UserId { get; init; }
 
     public required string Email { get; init; }
 }
