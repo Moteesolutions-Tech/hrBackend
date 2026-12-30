@@ -31,6 +31,7 @@ internal sealed class BranchFiguresService(
     MoteeDbContext dbContext,
     EmployeeReach reach,
     ICurrentTenant currentTenant,
+    TimeProvider timeProvider,
     IBranchPerformanceService performance) : IBranchFiguresService
 {
     public async Task<BranchFiguresResult> FiguresAsync(
@@ -130,6 +131,133 @@ internal sealed class BranchFiguresService(
         });
     }
 
+    public async Task<OutstandingActionsResult> OutstandingAsync(
+        Guid branchId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<Guid> reachable = await ReachableAsync(viewer, cancellationToken);
+
+        if (!reachable.Contains(branchId))
+        {
+            return OutstandingActionsResult.Failed(BranchFigureRefusal.UnknownBranch);
+        }
+
+        Dictionary<Guid, string> people = await reach.Of(viewer)
+            .AsNoTracking()
+            .Where(employee => employee.BranchId == branchId
+                && EmployeeLifecycle.InPost.Contains(employee.Status))
+            .ToDictionaryAsync(
+                employee => employee.Id,
+                employee => employee.FirstName + " " + employee.LastName,
+                cancellationToken);
+
+        if (people.Count == 0)
+        {
+            return OutstandingActionsResult.Ok([]);
+        }
+
+        List<Guid> ids = [.. people.Keys];
+        string? zone = await ZoneAsync(cancellationToken);
+        DateOnly today = TenantClock.DayOf(timeProvider.GetUtcNow(), zone);
+
+        List<OutstandingActionDto> actions = [];
+
+        actions.AddRange((await dbContext.TaskItems
+            .AsNoTracking()
+            .Where(task => ids.Contains(task.AssigneeEmployeeId)
+                && task.CompletedOn == null
+                && task.DueOn != null
+                && task.DueOn < today)
+            .Select(task => new { task.Title, task.AssigneeEmployeeId, task.DueOn })
+            .ToListAsync(cancellationToken))
+            .Select(task => new OutstandingActionDto
+            {
+                Kind = OutstandingActionKind.OverdueTask,
+                Title = task.Title,
+                Owner = people[task.AssigneeEmployeeId],
+                Date = task.DueOn,
+            }));
+
+        actions.AddRange((await dbContext.HelpdeskTickets
+            .AsNoTracking()
+            .Where(ticket => ids.Contains(ticket.SubmitterEmployeeId)
+                && ticket.Status != TicketStatus.Resolved
+                && ticket.Status != TicketStatus.Closed)
+            .Select(ticket => new
+            {
+                ticket.Subject,
+                ticket.SubmitterEmployeeId,
+                ticket.CreatedAt,
+            })
+            .ToListAsync(cancellationToken))
+            .Select(ticket => new OutstandingActionDto
+            {
+                Kind = OutstandingActionKind.OpenTicket,
+                Title = ticket.Subject,
+                Owner = people[ticket.SubmitterEmployeeId],
+                Date = TenantClock.DayOf(ticket.CreatedAt, zone),
+            }));
+
+        // Counted, never named. The branch is told a case is open and nothing else —
+        // the complainant's name reaching the person they may be complaining about is
+        // the one harm this endpoint is in a position to do. The frontend's own engine
+        // takes the same line, and the description is deliberately not read either.
+        actions.AddRange((await dbContext.ErCases
+            .AsNoTracking()
+            .Where(record => record.RaisedByEmployeeId != null
+                && ids.Contains(record.RaisedByEmployeeId.Value)
+                && record.ComplaintType == CaseComplaintType.Grievance
+                && record.Stage != CaseStage.Closed)
+            .Select(record => record.RaisedOn)
+            .ToListAsync(cancellationToken))
+            .Select(raisedOn => new OutstandingActionDto
+            {
+                Kind = OutstandingActionKind.OpenGrievance,
+                Title = "Open grievance case",
+                Owner = "HR (confidential)",
+                Date = raisedOn,
+            }));
+
+        actions.AddRange((await dbContext.DocumentShares
+            .AsNoTracking()
+            .Where(share => ids.Contains(share.EmployeeId))
+            .Join(
+                dbContext.HrDocuments.AsNoTracking().Where(document => !document.IsArchived
+                    && document.TrashedAt == null
+                    && (document.ReviewStatus == DocumentReviewStatus.Rejected
+                        || (document.ExpiryDate != null && document.ExpiryDate < today))),
+                share => share.DocumentId,
+                document => document.Id,
+                (share, document) => new
+                {
+                    share.EmployeeId,
+                    document.Name,
+                    document.ReviewStatus,
+                    document.ExpiryDate,
+                })
+            .ToListAsync(cancellationToken))
+            .Select(document => new OutstandingActionDto
+            {
+                Kind = OutstandingActionKind.Document,
+                Title = document.ExpiryDate != null && document.ExpiryDate < today
+                    ? $"{document.Name} — expired"
+                    : $"{document.Name} — rejected",
+                Owner = people[document.EmployeeId],
+                Date = document.ExpiryDate,
+            }));
+
+        // Oldest first, so the worst arrears read first. A null date sorts last: there is
+        // nothing to be late against.
+        return OutstandingActionsResult.Ok(
+        [
+            .. actions
+                .OrderBy(action => action.Date ?? DateOnly.MaxValue)
+                .ThenBy(action => action.Kind)
+                .ThenBy(action => action.Title, StringComparer.Ordinal),
+        ]);
+    }
+
     private static BranchFigureRowDto Row(
         BranchFigureInput input,
         Guid? branchId,
@@ -145,10 +273,8 @@ internal sealed class BranchFiguresService(
         {
             BranchId = branchId,
             BranchName = name,
-            Headcount = branchId is Guid only
-                ? input.People.Count(person => person.BranchId == only)
-                : input.People.Count(person => person.BranchId is Guid posted
-                    && (scope is null || scope.Contains(posted))),
+            Headcount = BranchFigures.Posted(input, branchId, scope),
+            TasksCompleted = BranchFigures.Completed(input, branchId, range, scope),
             Values = values,
             Score = BranchFigures.Score(values, scoreKpis),
         };
@@ -223,6 +349,10 @@ internal sealed class BranchFiguresService(
         DateTimeOffset ceiling = new(
             to.AddDays(2).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
 
+        // Posted is counted off the whole register rather than through the caller's
+        // reach, which the nine rate indicators do use. Staffing is a fact about the
+        // site: a department-scoped manager reaching three of ten people at a full
+        // branch must not be told it is thirty per cent staffed. That was B25.
         List<FigureBranch> branches = await dbContext.Branches
             .AsNoTracking()
             .Where(branch => branchIds.Contains(branch.Id))
@@ -230,6 +360,9 @@ internal sealed class BranchFiguresService(
             {
                 Id = branch.Id,
                 HeadcountTarget = branch.HeadcountTarget,
+                Posted = dbContext.Employees.Count(employee =>
+                    employee.BranchId == branch.Id
+                    && EmployeeLifecycle.InPost.Contains(employee.Status)),
             })
             .ToListAsync(cancellationToken);
 

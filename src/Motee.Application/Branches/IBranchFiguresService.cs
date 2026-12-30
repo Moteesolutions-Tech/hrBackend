@@ -25,6 +25,59 @@ public interface IBranchFiguresService
         BranchFiguresRequest request,
         Viewer viewer,
         CancellationToken cancellationToken = default);
+
+    // What somebody at one branch should chase: the work behind the indicators rather
+    // than the indicators themselves.
+    //
+    // Its own call rather than part of the figures, because it is about one branch as it
+    // stands today and not about a period — and because it carries titles and names,
+    // which the ten figures never need and which would otherwise be loaded for every
+    // branch of every period in a thirteen-period request.
+    Task<OutstandingActionsResult> OutstandingAsync(
+        Guid branchId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+}
+
+public enum OutstandingActionKind
+{
+    OverdueTask,
+    OpenTicket,
+
+    // Never named to a branch manager. The kind says a case is open; who raised it is
+    // HR's business and nobody else's.
+    OpenGrievance,
+
+    Document,
+}
+
+public sealed record OutstandingActionDto
+{
+    public OutstandingActionKind Kind { get; init; }
+
+    public required string Title { get; init; }
+
+    // Whose it is to clear. "HR (confidential)" on a grievance, for the reason above.
+    public required string Owner { get; init; }
+
+    // What the date means depends on the kind: when a task was due, when a ticket was
+    // raised, when a document expired. Null where there is none.
+    public DateOnly? Date { get; init; }
+}
+
+public sealed record OutstandingActionsResult
+{
+    public required BranchFigureRefusal Refusal { get; init; }
+
+    public IReadOnlyList<OutstandingActionDto>? Actions { get; init; }
+
+    public bool Succeeded => Refusal == BranchFigureRefusal.None;
+
+    public static OutstandingActionsResult Failed(BranchFigureRefusal refusal) =>
+        new() { Refusal = refusal };
+
+    public static OutstandingActionsResult Ok(IReadOnlyList<OutstandingActionDto> actions) =>
+        new() { Refusal = BranchFigureRefusal.None, Actions = actions };
 }
 
 public sealed record BranchFiguresRequest
@@ -76,7 +129,15 @@ public sealed record BranchFigureRowDto
 
     public string? BranchName { get; init; }
 
+    // People in post at the site, whether or not the caller reaches them. A fact about
+    // the branch, like its headcount target, and the denominator staffing is measured
+    // against — see B25 in response.md #37.
     public int Headcount { get; init; }
+
+    // Tasks due in the period that were done by the end of it, as a count. The screens
+    // show the number beside the percentage, and a percentage alone cannot say whether
+    // ninety per cent was nine tasks or nine hundred.
+    public int TasksCompleted { get; init; }
 
     // Null means no records behind the indicator, which is not nought. A branch with no
     // tasks has no completion rate, and reporting nought would rank it last for having

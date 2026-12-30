@@ -177,6 +177,27 @@ public class BranchPerformanceController(
                 StatusFor(result.Refusal), MessageFor(result.Refusal));
     }
 
+    // The work behind the indicators for one branch: what a manager there should chase.
+    //
+    // Routed off the branch rather than under performance, because that is where it
+    // belongs from the outside — somebody looking at a branch wants its arrears, and the
+    // fact that we compute them beside the figures is our business and not the caller's.
+    [HttpGet("/api/v{version:apiVersion}/branches/{branchId:guid}/outstanding-actions")]
+    [ProducesResponseType<IReadOnlyList<OutstandingActionDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Outstanding(
+        Guid branchId,
+        CancellationToken cancellationToken)
+    {
+        OutstandingActionsResult result = await figures.OutstandingAsync(
+            branchId, Caller(), cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Actions!)
+            : Failure<IReadOnlyList<OutstandingActionDto>>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal));
+    }
+
     private static string StatusFor(BranchFigureRefusal refusal) => refusal switch
     {
         BranchFigureRefusal.UnknownBranch => MoteeStatusCodes.NotFound,

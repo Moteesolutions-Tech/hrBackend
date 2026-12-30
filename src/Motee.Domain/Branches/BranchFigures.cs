@@ -116,6 +116,16 @@ public sealed record FigureBranch
     public required Guid Id { get; init; }
 
     public int? HeadcountTarget { get; init; }
+
+    // Everybody in post at this site, whether or not the caller reaches them.
+    //
+    // Counted apart from People on purpose. The other nine indicators are rates over
+    // whoever the caller can see and are meaningful on a subset — a department-scoped
+    // manager asking about attendance is asking about their own people's attendance.
+    // Staffing is not like that: it is a fact about the site, and dividing the people
+    // one caller happens to reach by the site's whole target reports a full branch as
+    // a third staffed. That was B25.
+    public int Posted { get; init; }
 }
 
 public sealed record FigureTask
@@ -407,14 +417,7 @@ public static class BranchFigures
         FigureRange range,
         IReadOnlyCollection<Guid>? scope = null)
     {
-        HashSet<Guid> people =
-        [
-            .. input.People
-                .Where(person => InScope(person.BranchId, branchId, scope))
-                .Select(person => person.Id),
-        ];
-
-        int headcount = people.Count;
+        HashSet<Guid> people = People(input, branchId, scope);
 
         return new Dictionary<BranchKpi, decimal?>
         {
@@ -426,10 +429,36 @@ public static class BranchFigures
             [BranchKpi.Compliance] = Compliance(input, people, range),
             [BranchKpi.SicknessRate] = SicknessRate(input, people, range),
             [BranchKpi.Issues] = Issues(input, people, range),
-            [BranchKpi.Staffing] = Staffing(input, branchId, scope, headcount),
+            [BranchKpi.Staffing] = Staffing(input, branchId, scope),
             [BranchKpi.Rating] = Rating(input, people, range),
         };
     }
+
+    // Everybody in post at the branches in play, whether or not the caller reaches them.
+    // A fact about the sites, which is what "staffing vs target" is asking about.
+    public static int Posted(
+        BranchFigureInput input,
+        Guid? branchId,
+        IReadOnlyCollection<Guid>? scope = null) =>
+        Sites(input, branchId, scope).Sum(branch => branch.Posted);
+
+    private static HashSet<Guid> People(
+        BranchFigureInput input,
+        Guid? branchId,
+        IReadOnlyCollection<Guid>? scope) =>
+        [
+            .. input.People
+                .Where(person => InScope(person.BranchId, branchId, scope))
+                .Select(person => person.Id),
+        ];
+
+    private static IEnumerable<FigureBranch> Sites(
+        BranchFigureInput input,
+        Guid? branchId,
+        IReadOnlyCollection<Guid>? scope) =>
+        input.Branches.Where(branch => branchId is Guid only
+            ? branch.Id == only
+            : scope is null || scope.Contains(branch.Id));
 
     // The headline score: the mean attainment of the chosen indicators, 0–100.
     //
@@ -499,32 +528,54 @@ public static class BranchFigures
         return scope is null || (branchId is Guid posted && scope.Contains(posted));
     }
 
+    // Tasks due in the period that were done by the end of it.
+    //
+    // As at the period end, not as things stand now. Reading the current status would
+    // let a task finished in November improve the figures for March, so a trend line
+    // rewrites its own history every time somebody clears old work. devaycon asked for
+    // this explicitly in #37 and it is the right answer: a closed period should not move.
+    public static int Completed(
+        BranchFigureInput input,
+        Guid? branchId,
+        FigureRange range,
+        IReadOnlyCollection<Guid>? scope = null) =>
+        Completed(input, People(input, branchId, scope), range);
+
+    private static int Completed(
+        BranchFigureInput input,
+        HashSet<Guid> people,
+        FigureRange range) =>
+        input.Tasks.Count(task => people.Contains(task.AssigneeId)
+            && task.DueOn is DateOnly day
+            && range.Covers(day)
+            && DoneBy(task, range.End));
+
     private static decimal? TaskCompletion(
         BranchFigureInput input,
         HashSet<Guid> people,
         FigureRange range)
     {
-        List<FigureTask> due =
-        [
-            .. input.Tasks.Where(task => people.Contains(task.AssigneeId)
-                && task.DueOn is DateOnly day
-                && range.Covers(day)),
-        ];
+        int due = input.Tasks.Count(task => people.Contains(task.AssigneeId)
+            && task.DueOn is DateOnly day
+            && range.Covers(day));
 
-        return Percent(due.Count(task => task.CompletedOn is not null), due.Count);
+        return Percent(Completed(input, people, range), due);
     }
 
-    // A stock as at the period end, not a flow through it: everything still open and
-    // past its date, however long ago it was raised. Strictly before the closing day,
-    // so a task due on the last day of the period is not yet late.
+    // A stock as at the period end, not a flow through it: everything past its date and
+    // not yet done at that point, however long ago it was raised. Strictly before the
+    // closing day, so a task due on the last day of the period is not yet late.
     private static decimal Overdue(
         BranchFigureInput input,
         HashSet<Guid> people,
         FigureRange range) =>
         input.Tasks.Count(task => people.Contains(task.AssigneeId)
-            && task.CompletedOn is null
             && task.DueOn is DateOnly day
-            && day < range.End);
+            && day < range.End
+            && !DoneBy(task, range.End));
+
+    private static bool DoneBy(FigureTask task, DateOnly end) =>
+        task.CompletedOn is DateOnly done && done <= end;
 
     private static decimal? Attendance(
         BranchFigureInput input,
@@ -685,19 +736,18 @@ public static class BranchFigures
     private static decimal? Staffing(
         BranchFigureInput input,
         Guid? branchId,
-        IReadOnlyCollection<Guid>? scope,
-        int headcount)
+        IReadOnlyCollection<Guid>? scope)
     {
-        int target = input.Branches
-            .Where(branch => branchId is Guid only
-                ? branch.Id == only
-                : scope is null || scope.Contains(branch.Id))
-            .Sum(branch => branch.HeadcountTarget ?? 0);
+        int target = Sites(input, branchId, scope).Sum(branch => branch.HeadcountTarget ?? 0);
 
         if (target <= 0)
         {
             return null;
         }
+
+        // Both halves from the site, never a reach-filtered numerator over a whole-site
+        // denominator. That mismatch was B25.
+        int headcount = Posted(input, branchId, scope);
 
         // Capped: a branch of twelve against a target of ten is fully staffed, not
         // twenty per cent better than fully staffed, and letting it exceed a hundred

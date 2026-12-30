@@ -218,6 +218,79 @@ public class BranchFigureTests
         Assert.Equal(2m, values[BranchKpi.OverdueTasks]);
     }
 
+    // Read as at the period end, not as things stand now. A task due in March and
+    // finished in November was not done in March, and counting it would have a closed
+    // period's figures improve every time somebody clears old work — so a trend line
+    // rewrites its own history. devaycon asked for this in #37.
+    [Fact]
+    public void ATaskFinishedAfterThePeriodWasNotDoneDuringIt()
+    {
+        BranchFigureInput input = Input(tasks:
+        [
+            new FigureTask
+            {
+                AssigneeId = Person,
+                DueOn = new DateOnly(2025, 11, 11),
+                CompletedOn = new DateOnly(2025, 12, 20),
+            },
+        ]);
+
+        IReadOnlyDictionary<BranchKpi, decimal?> values =
+            BranchFigures.Compute(input, Branch, Range("2025-11-10", "2025-11-14"));
+
+        Assert.Equal(0m, values[BranchKpi.TaskCompletion]);
+        Assert.Equal(1m, values[BranchKpi.OverdueTasks]);
+    }
+
+    // Late but inside the period is still done. The two tests together are the whole
+    // rule: the completion date is compared against the period's end, not against the
+    // task's own due date.
+    [Fact]
+    public void ATaskFinishedLateButInsideThePeriodCounts()
+    {
+        BranchFigureInput input = Input(tasks:
+        [
+            new FigureTask
+            {
+                AssigneeId = Person,
+                DueOn = new DateOnly(2025, 11, 11),
+                CompletedOn = new DateOnly(2025, 11, 13),
+            },
+        ]);
+
+        IReadOnlyDictionary<BranchKpi, decimal?> values =
+            BranchFigures.Compute(input, Branch, Range("2025-11-10", "2025-11-14"));
+
+        Assert.Equal(100m, values[BranchKpi.TaskCompletion]);
+        Assert.Equal(0m, values[BranchKpi.OverdueTasks]);
+    }
+
+    [Fact]
+    public void CompletedTasksAreCountedAsWellAsRated()
+    {
+        BranchFigureInput input = Input(tasks:
+        [
+            new FigureTask
+            {
+                AssigneeId = Person,
+                DueOn = new DateOnly(2025, 11, 11),
+                CompletedOn = new DateOnly(2025, 11, 11),
+            },
+            new FigureTask
+            {
+                AssigneeId = Person,
+                DueOn = new DateOnly(2025, 11, 12),
+                CompletedOn = new DateOnly(2025, 11, 12),
+            },
+            new FigureTask { AssigneeId = Person, DueOn = new DateOnly(2025, 11, 13) },
+        ]);
+
+        FigureRange range = Range("2025-11-10", "2025-11-14");
+
+        Assert.Equal(2, BranchFigures.Completed(input, Branch, range));
+        Assert.Equal(66.7m, BranchFigures.Compute(input, Branch, range)[BranchKpi.TaskCompletion]);
+    }
+
     [Fact]
     public void AnotherBranchesTasksAreNoneOfThisBranchesBusiness()
     {
@@ -553,12 +626,7 @@ public class BranchFigureTests
     public void StaffingIsPeoplePostedAgainstTheHeadcountTarget()
     {
         BranchFigureInput input = Input(
-            people:
-            [
-                new FigurePerson { Id = Person, BranchId = Branch },
-                new FigurePerson { Id = Colleague, BranchId = Branch },
-            ],
-            branches: [new FigureBranch { Id = Branch, HeadcountTarget = 3 }]);
+            branches: [new FigureBranch { Id = Branch, HeadcountTarget = 3, Posted = 2 }]);
 
         IReadOnlyDictionary<BranchKpi, decimal?> values =
             BranchFigures.Compute(input, Branch, Range("2025-11-10", "2025-11-14"));
@@ -571,17 +639,49 @@ public class BranchFigureTests
     public void StaffingNeverExceedsAHundred()
     {
         BranchFigureInput input = Input(
-            people:
-            [
-                new FigurePerson { Id = Person, BranchId = Branch },
-                new FigurePerson { Id = Colleague, BranchId = Branch },
-            ],
-            branches: [new FigureBranch { Id = Branch, HeadcountTarget = 1 }]);
+            branches: [new FigureBranch { Id = Branch, HeadcountTarget = 1, Posted = 2 }]);
 
         IReadOnlyDictionary<BranchKpi, decimal?> values =
             BranchFigures.Compute(input, Branch, Range("2025-11-10", "2025-11-14"));
 
         Assert.Equal(100m, values[BranchKpi.Staffing]);
+    }
+
+    // B25. Staffing is a fact about the site, so it is counted off the site and never
+    // off the people the caller happens to reach. A department-scoped manager who sees
+    // three of ten people at a fully staffed branch was being told it was 30% staffed —
+    // a figure that would have had somebody recruiting against a vacancy that does not
+    // exist.
+    [Fact]
+    public void StaffingIgnoresHowManyOfThePeopleTheCallerCanSee()
+    {
+        BranchFigureInput input = Input(
+            people: [new FigurePerson { Id = Person, BranchId = Branch }],
+            branches: [new FigureBranch { Id = Branch, HeadcountTarget = 10, Posted = 10 }]);
+
+        IReadOnlyDictionary<BranchKpi, decimal?> values =
+            BranchFigures.Compute(input, Branch, Range("2025-11-10", "2025-11-14"));
+
+        Assert.Equal(100m, values[BranchKpi.Staffing]);
+        Assert.Equal(10, BranchFigures.Posted(input, Branch));
+    }
+
+    // The together-figure sums the sites, so two half-staffed branches are half staffed
+    // between them rather than each dragging the other's target along.
+    [Fact]
+    public void StaffingAcrossBranchesSumsBothSides()
+    {
+        BranchFigureInput input = Input(
+            branches:
+            [
+                new FigureBranch { Id = Branch, HeadcountTarget = 4, Posted = 3 },
+                new FigureBranch { Id = Other, HeadcountTarget = 2, Posted = 2 },
+            ]);
+
+        IReadOnlyDictionary<BranchKpi, decimal?> values =
+            BranchFigures.Compute(input, null, Range("2025-11-10", "2025-11-14"), [Branch, Other]);
+
+        Assert.Equal(83.3m, values[BranchKpi.Staffing]);
     }
 
     [Fact]

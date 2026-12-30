@@ -595,6 +595,143 @@ public class BranchFiguresServiceTests(PostgresFixture fixture)
         Assert.Equal(100m, RowFor(figures, _lagosId).Score);
     }
 
+    // ── Outstanding actions ──────────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task OutstandingActionsGatherTheWorkBehindTheIndicators()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await TaskAsync(person, new DateOnly(2026, 6, 3), done: false);
+        await TicketAsync(person, new DateOnly(2026, 6, 1), TicketStatus.Open);
+        await GrievanceAsync(person, new DateOnly(2026, 5, 20), CaseStage.Investigation);
+
+        IReadOnlyList<OutstandingActionDto> actions = await OutstandingAsync(provider, _lagosId);
+
+        Assert.Equal(3, actions.Count);
+        Assert.Contains(actions, action => action.Kind == OutstandingActionKind.OverdueTask);
+        Assert.Contains(actions, action => action.Kind == OutstandingActionKind.OpenTicket);
+        Assert.Contains(actions, action => action.Kind == OutstandingActionKind.OpenGrievance);
+    }
+
+    // The one rule that is not about accuracy. A branch manager is told a grievance is
+    // open and never who raised it — the complainant's name reaching the person they may
+    // be complaining about is the harm this endpoint could do.
+    [SkippableFact]
+    public async Task AGrievanceNeverNamesTheComplainant()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await GrievanceAsync(person, new DateOnly(2026, 5, 20), CaseStage.Investigation);
+
+        OutstandingActionDto action = Assert.Single(
+            await OutstandingAsync(provider, _lagosId));
+
+        Assert.Equal(OutstandingActionKind.OpenGrievance, action.Kind);
+        Assert.DoesNotContain("Ada", action.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Ada", action.Owner, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Adeyemi", action.Owner, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [SkippableFact]
+    public async Task AClosedGrievanceAndASettledTicketAreNotOutstanding()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await TicketAsync(person, new DateOnly(2026, 6, 1), TicketStatus.Resolved);
+        await GrievanceAsync(person, new DateOnly(2026, 5, 20), CaseStage.Closed);
+
+        Assert.Empty(await OutstandingAsync(provider, _lagosId));
+    }
+
+    // A task due today is not yet late, and one already done never was.
+    [SkippableFact]
+    public async Task OnlyTasksPastTheirDateAndStillOpenAreListed()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await TaskAsync(person, new DateOnly(2026, 6, 3), done: false);
+        await TaskAsync(person, new DateOnly(2026, 6, 12), done: false);
+        await TaskAsync(person, new DateOnly(2026, 6, 1), done: true);
+
+        OutstandingActionDto action = Assert.Single(
+            await OutstandingAsync(provider, _lagosId));
+
+        Assert.Equal(OutstandingActionKind.OverdueTask, action.Kind);
+        Assert.Equal(new DateOnly(2026, 6, 3), action.Date);
+        Assert.Contains("Ada", action.Owner, StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task OldestFirstSoTheWorstArrearsReadFirst()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await TaskAsync(person, new DateOnly(2026, 6, 3), done: false);
+        await TaskAsync(person, new DateOnly(2026, 1, 15), done: false);
+        await TaskAsync(person, new DateOnly(2026, 4, 2), done: false);
+
+        IReadOnlyList<OutstandingActionDto> actions = await OutstandingAsync(provider, _lagosId);
+
+        Assert.Equal(
+            [new DateOnly(2026, 1, 15), new DateOnly(2026, 4, 2), new DateOnly(2026, 6, 3)],
+            actions.Select(action => action.Date).ToList());
+    }
+
+    [SkippableFact]
+    public async Task AnotherBranchesArrearsAreNotListedHere()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ada = await HireAsync(provider, "Ada", _lagosId);
+        Guid bisi = await HireAsync(provider, "Bisi", _abujaId);
+
+        await TaskAsync(ada, new DateOnly(2026, 6, 3), done: false);
+        await TaskAsync(bisi, new DateOnly(2026, 6, 3), done: false);
+
+        OutstandingActionDto action = Assert.Single(
+            await OutstandingAsync(provider, _lagosId));
+
+        Assert.Contains("Ada", action.Owner, StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task AskingForABranchOutsideYourReachIsRefusedHereToo()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _lagosId);
+
+        OutstandingActionsResult result = await Figures(provider).OutstandingAsync(
+            _abujaId,
+            Viewer.Of(DataScope.Branches(_lagosId), null));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(BranchFigureRefusal.UnknownBranch, result.Refusal);
+    }
+
+    private static async Task<IReadOnlyList<OutstandingActionDto>> OutstandingAsync(
+        ServiceProvider provider,
+        Guid branchId)
+    {
+        OutstandingActionsResult result = await Figures(provider).OutstandingAsync(
+            branchId, Viewer.Everything);
+
+        Assert.True(result.Succeeded, result.Refusal.ToString());
+
+        return result.Actions!;
+    }
+
     // ── Seeding ──────────────────────────────────────────────────────────────
 
     // Lagos, an hour ahead of UTC and never on daylight saving, so the offset is exact.
