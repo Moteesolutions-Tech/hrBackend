@@ -76,7 +76,8 @@ internal sealed class ApprovalNotices(
             string body = ApprovalNotice.BodyFor(
                 approval.Title, approval.SubmittedByName, approval.CurrentStep?.Label);
 
-            IReadOnlySet<Guid> console = await ConsoleUsersAsync(recipients, cancellationToken);
+            IReadOnlySet<Guid> console = await PortalUsers.ConsoleAsync(
+                dbContext, tenantId, recipients, cancellationToken);
 
             foreach (Guid userId in recipients)
             {
@@ -155,51 +156,8 @@ internal sealed class ApprovalNotices(
         return recipients;
     }
 
-    private async Task<List<Guid>> AccountsOfAsync(
+    private async Task<IReadOnlyList<Guid>> AccountsOfAsync(
         Guid employeeId,
         CancellationToken cancellationToken) =>
-        await dbContext.TenantMemberships
-            .AsNoTracking()
-            .Where(membership => membership.EmployeeId == employeeId)
-            .Select(membership => membership.UserId)
-            .ToListAsync(cancellationToken);
-
-    // Which of these people open the HR console, and which the self-service portal.
-    //
-    // The frontend's own rule, mirrored: the console is for somebody holding an access
-    // level, and a line manager is scoped to the employee portal with a view of their
-    // reports. So anybody holding a level that is not the seeded line-manager one works
-    // in the console, and so does the owner, who holds no level and has every screen.
-    //
-    // Matched on TemplateSlug rather than on name, because a tenant renames levels
-    // freely. A level a tenant created itself has no slug, which counts as the console:
-    // it was created on a console screen for console work.
-    private async Task<IReadOnlySet<Guid>> ConsoleUsersAsync(
-        IReadOnlyCollection<Guid> userIds,
-        CancellationToken cancellationToken)
-    {
-        string lineManager = Roles.ToSlug(Role.LineManager);
-
-        List<Guid> owners = await dbContext.TenantMemberships
-            .AsNoTracking()
-            .Where(membership => membership.TenantId == currentTenant.TenantId
-                && membership.IsOwner
-                && userIds.Contains(membership.UserId))
-            .Select(membership => membership.UserId)
-            .ToListAsync(cancellationToken);
-
-        List<Guid> levelled = await dbContext.UserAccessLevels
-            .AsNoTracking()
-            .Where(assignment => userIds.Contains(assignment.UserId))
-            .Join(
-                dbContext.AccessLevels.Where(level =>
-                    level.Status == AccessLevelStatus.Active
-                    && (level.TemplateSlug == null || level.TemplateSlug != lineManager)),
-                assignment => assignment.AccessLevelId,
-                level => level.Id,
-                (assignment, _) => assignment.UserId)
-            .ToListAsync(cancellationToken);
-
-        return new HashSet<Guid>([.. owners, .. levelled]);
-    }
+        await PortalUsers.AccountsOfAsync(dbContext, employeeId, cancellationToken);
 }

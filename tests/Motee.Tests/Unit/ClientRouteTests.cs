@@ -26,9 +26,12 @@ public class ClientRouteTests
         ClientRoutes.EmployeeRelations,
         ClientRoutes.Attendance,
         ClientRoutes.Leave,
+        ClientRoutes.Tasks,
+        ClientRoutes.WorkforceLens,
         ClientRoutes.MyDocuments,
         ClientRoutes.MyLeave,
         ClientRoutes.MyTraining,
+        ClientRoutes.MyTasks,
     ];
 
     [Theory]
@@ -54,9 +57,12 @@ public class ClientRouteTests
         Assert.Equal("/admin/grievance", ClientRoutes.EmployeeRelations);
         Assert.Equal("/time-payroll/attendance", ClientRoutes.Attendance);
         Assert.Equal("/time-payroll/leave", ClientRoutes.Leave);
+        Assert.Equal("/hr-action-center/tasks", ClientRoutes.Tasks);
+        Assert.Equal("/organization/workforce-lens", ClientRoutes.WorkforceLens);
         Assert.Equal("/employee/documents", ClientRoutes.MyDocuments);
         Assert.Equal("/time-off/request", ClientRoutes.MyLeave);
         Assert.Equal("/growth/training", ClientRoutes.MyTraining);
+        Assert.Equal("/employee/tasks", ClientRoutes.MyTasks);
     }
 
     // What an employee is sent to has to be a screen an employee can open. The
@@ -66,12 +72,14 @@ public class ClientRouteTests
     [InlineData(nameof(ClientRoutes.MyDocuments))]
     [InlineData(nameof(ClientRoutes.MyLeave))]
     [InlineData(nameof(ClientRoutes.MyTraining))]
+    [InlineData(nameof(ClientRoutes.MyTasks))]
     public void AnEmployeesOwnRoutesStayOutOfTheHrConsole(string name)
     {
         string route = name switch
         {
             nameof(ClientRoutes.MyDocuments) => ClientRoutes.MyDocuments,
             nameof(ClientRoutes.MyLeave) => ClientRoutes.MyLeave,
+            nameof(ClientRoutes.MyTasks) => ClientRoutes.MyTasks,
             _ => ClientRoutes.MyTraining,
         };
 
@@ -87,6 +95,18 @@ public class ClientRouteTests
 
         Assert.Equal($"/organization/employees/{id}", ClientRoutes.Employee(id));
         Assert.Equal($"/time-payroll/sickness/records/{id}", ClientRoutes.SicknessRecord(id));
+    }
+
+    // A risk id is a rule id and a subject glued together with a colon, which a path
+    // segment has to carry escaped — as the client escapes it building the same link.
+    [Fact]
+    public void ARiskRouteEscapesTheIdItCarries()
+    {
+        Guid id = Guid.NewGuid();
+
+        Assert.Equal(
+            $"/organization/workforce-lens/risks/rtw-expired%3A{id}",
+            ClientRoutes.WorkforceRisk($"rtw-expired:{id}"));
     }
 
     // One approval, two paths. Both exist and both render the same detail

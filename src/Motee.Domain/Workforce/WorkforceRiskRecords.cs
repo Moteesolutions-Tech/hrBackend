@@ -195,6 +195,13 @@ public class WorkforceRiskTask : ITenantScoped
     // silently is how a plan stalls without anybody noticing.
     public required string AssigneeName { get; set; }
 
+    // Who signs the step off — the client's "verifier", and the person an escalation
+    // goes to. Separate from whoever closes the risk, which is an Administer decision:
+    // the verifier checks that one step was actually done.
+    public Guid? ReviewerEmployeeId { get; set; }
+
+    public string? ReviewerName { get; set; }
+
     public DateOnly DueOn { get; set; }
 
     // Days past due before the plan is escalated. Null never escalates, however late:

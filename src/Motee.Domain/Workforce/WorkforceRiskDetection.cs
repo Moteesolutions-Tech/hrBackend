@@ -187,6 +187,128 @@ public static class WorkforceRiskDetection
             && !input.Settings.DisabledRules.Contains(risk.RuleId, StringComparer.Ordinal)));
     }
 
+    // What every measurable rule reads right now, whether or not it fires. Keyed by the
+    // risk id the rule would use, so a caller holding a stored risk id can ask for its
+    // current figure.
+    //
+    // Detect answers "what is wrong today", which is the wrong question for one job:
+    // what the figure was when HR closed a risk. A risk that cleared before closure is
+    // absent from Detect, so a closure reading the detection fell back to the stored
+    // snapshot and recorded the number the risk *started* with — reporting no
+    // improvement in precisely the case where the problem had been fixed.
+    //
+    // Unfiltered by country or by the disabled list on purpose. This is a measurement,
+    // not a judgement: a rule switched off after a risk was raised still has a figure,
+    // and refusing to read it would lose the result of work already done.
+    public static IReadOnlyDictionary<string, RiskMetric> Measure(RiskDetectionInput input)
+    {
+        Context context = new(input);
+        Dictionary<string, RiskMetric> measured = new(StringComparer.Ordinal);
+        Dictionary<Guid, BranchTally> outstanding = Outstanding(context);
+
+        // Every branch, not only the ones with something outstanding — a branch that has
+        // cleared its list is the whole point of the exercise, and it is absent here.
+        foreach (Guid branchId in context.Branches.Keys.Union(outstanding.Keys))
+        {
+            measured[$"{RiskRules.ComplianceDocs}:{branchId}"] = new RiskMetric
+            {
+                Label = "Outstanding items",
+                Value = outstanding.TryGetValue(branchId, out BranchTally? tally)
+                    ? tally.Items.Count
+                    : 0,
+                Target = 0m,
+                Unit = RiskMetricUnit.Count,
+            };
+        }
+
+        Dictionary<Guid, decimal> scores = context.Input.Bradford
+            .ToDictionary(row => row.EmployeeId, row => row.Score);
+
+        foreach (RiskSubject person in context.Input.People)
+        {
+            measured[$"{RiskRules.Bradford}:{person.Id}"] = new RiskMetric
+            {
+                Label = "Bradford score",
+
+                // Off the board is nought, not unknown. BradfordBoardAsync drops anybody
+                // scoring nothing, and somebody whose absences have aged out of the
+                // window is exactly what a cleared absence risk looks like.
+                Value = scores.TryGetValue(person.Id, out decimal score) ? score : 0m,
+                Target = 0m,
+                Unit = RiskMetricUnit.Score,
+            };
+        }
+
+        foreach (RiskBranchFigures figures in context.Input.Figures)
+        {
+            Guid branchId = figures.BranchId;
+
+            // A null indicator means the engine could not measure it — no shifts, no
+            // target, nothing rated. Recording that as nought would invent a result.
+            void Gauge(string ruleId, BranchKpi kpi, string label, RiskMetricUnit unit)
+            {
+                if (Value(figures.Values, kpi) is not decimal value)
+                {
+                    return;
+                }
+
+                measured[$"{ruleId}:{branchId}"] = new RiskMetric
+                {
+                    Label = label,
+                    Value = value,
+                    Target = context.Target(kpi),
+                    Unit = unit,
+                };
+            }
+
+            Gauge(
+                RiskRules.SicknessTrend,
+                BranchKpi.SicknessRate,
+                "Sickness rate",
+                RiskMetricUnit.Percent);
+
+            Gauge(
+                RiskRules.AttendanceTrend,
+                BranchKpi.Attendance,
+                "Attendance rate",
+                RiskMetricUnit.Percent);
+
+            Gauge(
+                RiskRules.Understaffed,
+                BranchKpi.Staffing,
+                "Staffing vs target",
+                RiskMetricUnit.Percent);
+
+            Gauge(
+                RiskRules.OverdueTasks,
+                BranchKpi.OverdueTasks,
+                "Overdue tasks",
+                RiskMetricUnit.Count);
+
+            foreach (BranchKpi kpi in ImprovementKpis)
+            {
+                if (Value(figures.Values, kpi) is not decimal value)
+                {
+                    continue;
+                }
+
+                BranchKpiDefinition definition = BranchFigures.Definition(kpi);
+
+                measured[$"{RiskRules.KpiBelowTarget}:{branchId}:{Slug(kpi)}"] = new RiskMetric
+                {
+                    Label = definition.Label,
+                    Value = value,
+                    Target = context.Target(kpi),
+                    Unit = definition.Unit == KpiUnit.Rating
+                        ? RiskMetricUnit.Score
+                        : RiskMetricUnit.Percent,
+                };
+            }
+        }
+
+        return measured;
+    }
+
     // ── Rules ───────────────────────────────────────────────────────────────
 
     private static IEnumerable<DetectedRisk> RightToWork(Context context)
@@ -324,7 +446,9 @@ public static class WorkforceRiskDetection
         }
     }
 
-    private static IEnumerable<DetectedRisk> ComplianceDocuments(Context context)
+    // Shared with Measure, so the count a closure records and the count that raised the
+    // risk are the same arithmetic rather than two readings of the same intent.
+    private static Dictionary<Guid, BranchTally> Outstanding(Context context)
     {
         DateOnly asOf = context.AsOf;
         Dictionary<Guid, BranchTally> byBranch = [];
@@ -373,7 +497,14 @@ public static class WorkforceRiskDetection
             }
         }
 
-        foreach ((Guid branchId, BranchTally entry) in byBranch)
+        return byBranch;
+    }
+
+    private static IEnumerable<DetectedRisk> ComplianceDocuments(Context context)
+    {
+        DateOnly asOf = context.AsOf;
+
+        foreach ((Guid branchId, BranchTally entry) in Outstanding(context))
         {
             WorkflowTaskPriority priority = entry.Items.Count >= 5
                 ? WorkflowTaskPriority.High

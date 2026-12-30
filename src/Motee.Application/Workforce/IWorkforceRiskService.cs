@@ -59,6 +59,20 @@ public interface IWorkforceRiskService
         Viewer viewer,
         CancellationToken cancellationToken = default);
 
+    // Nudge whoever the step is waiting on.
+    //
+    // Two prompts behind one call, because they differ only in who hears: a reminder goes
+    // to the owner, an escalation to the verifier who was named to sign the step off.
+    // Both are recorded on the risk's history — the client shows "reminder sent" and
+    // "escalated" as events, and a reminder nobody can see having been sent is one HR
+    // sends twice.
+    Task<RiskEntryResult> RemindAsync(
+        string riskId,
+        Guid taskId,
+        RiskReminderRequest request,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+
     // The outcome and the evidence for it. Both required: a closure with no evidence is
     // the claim the client asked us to stop accepting.
     Task<RiskEntryResult> CloseAsync(
@@ -117,6 +131,21 @@ public enum RiskRefusal
 
     // The person named on a task is not somebody this caller can assign work to.
     AssigneeNotFound,
+
+    // Same, for the verifier named to sign a step off.
+    ReviewerNotFound,
+
+    // Escalating a step that nobody was named to verify. There is no second person to
+    // escalate to, and sending it to the owner again under the word "escalated" is a
+    // record of something that did not happen.
+    NoReviewer,
+
+    // Nudging a step that is finished, skipped, or belongs to a plan already cancelled.
+    TaskNotRunning,
+
+    // Nudging a step nobody holds. "Unassigned" is a state the plan allows, on purpose —
+    // but there is nobody to tell.
+    TaskUnassigned,
 
     // A threshold outside what the rule can mean: a negative warning window, a staffing
     // floor above a hundred per cent.
@@ -185,6 +214,10 @@ public sealed record RiskTaskDto
     public Guid? AssigneeEmployeeId { get; init; }
 
     public required string AssigneeName { get; init; }
+
+    public Guid? ReviewerEmployeeId { get; init; }
+
+    public string? ReviewerName { get; init; }
 
     public required DateOnly DueOn { get; init; }
 
@@ -255,6 +288,14 @@ public sealed record RiskClosureDto
     public required RiskOutcome Outcome { get; init; }
 
     public required string Evidence { get; init; }
+
+    // The figure the risk opened on, carried here so the pair is self-contained.
+    //
+    // Read from the stored snapshot rather than from the entry's risk, which is today's
+    // detection whenever the rule still fires: a risk closed while still firing would
+    // otherwise compare its closing figure against today's rather than against the one
+    // that raised it, and report nothing gained from six weeks of work.
+    public decimal? MetricAtOpen { get; init; }
 
     public decimal? MetricAtClose { get; init; }
 }
@@ -403,9 +444,24 @@ public sealed record RiskTaskInput
 
     public Guid? AssigneeEmployeeId { get; init; }
 
+    // Who signs this step off. The client's action-plan dialog asks for one verifier on
+    // the lead step and leaves the support steps without.
+    public Guid? ReviewerEmployeeId { get; init; }
+
     public DateOnly? DueOn { get; init; }
 
     public int? EscalateAfterDays { get; init; }
+}
+
+public sealed record RiskReminderRequest
+{
+    // False nudges the owner, true the verifier. A plan step with no verifier cannot be
+    // escalated, which is refused rather than quietly sent to the owner twice.
+    public bool Escalate { get; init; }
+
+    public string? Note { get; init; }
+
+    public string? RowVersion { get; init; }
 }
 
 public sealed record RiskPlanRequest
@@ -424,6 +480,8 @@ public sealed record RiskTaskRequest
     public RunTaskState? State { get; init; }
 
     public Guid? AssigneeEmployeeId { get; init; }
+
+    public Guid? ReviewerEmployeeId { get; init; }
 
     public DateOnly? DueOn { get; init; }
 

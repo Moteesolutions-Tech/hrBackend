@@ -141,6 +141,7 @@ internal sealed class WorkforceRiskTaskConfiguration
         builder.Property(task => task.Title).HasMaxLength(300).IsRequired();
         builder.Property(task => task.Description).HasMaxLength(RiskRegister.LongestNote);
         builder.Property(task => task.AssigneeName).HasMaxLength(200).IsRequired();
+        builder.Property(task => task.ReviewerName).HasMaxLength(200);
         builder.Property(task => task.Note).HasMaxLength(RiskRegister.LongestNote);
 
         builder.Property(task => task.Priority).HasConversion<string>().HasMaxLength(20)

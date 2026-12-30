@@ -25,7 +25,8 @@ internal sealed class WorkforceRiskService(
     ISicknessService sickness,
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
-    TimeProvider timeProvider) : IWorkforceRiskService
+    TimeProvider timeProvider,
+    WorkforceRiskNotices notices) : IWorkforceRiskService
 {
     public async Task<RiskRegisterResult> RegisterAsync(
         RiskRegisterQuery query,
@@ -148,6 +149,9 @@ internal sealed class WorkforceRiskService(
         HashSet<Guid> assignees =
             [.. request.Tasks.Select(task => task.AssigneeEmployeeId).OfType<Guid>()];
 
+        HashSet<Guid> reviewers =
+            [.. request.Tasks.Select(task => task.ReviewerEmployeeId).OfType<Guid>()];
+
         Dictionary<Guid, string> named = await NamesAsync(assignees, viewer, cancellationToken);
 
         if (named.Count != assignees.Count)
@@ -155,9 +159,24 @@ internal sealed class WorkforceRiskService(
             return RiskEntryResult.Failed(RiskRefusal.AssigneeNotFound);
         }
 
+        // Checked the same way and refused separately. Naming somebody out of reach as
+        // the verifier is the same quiet way of confirming a name as naming them as the
+        // owner, and telling HR "assignee not found" about the verifier field sends them
+        // looking at the wrong half of the form.
+        Dictionary<Guid, string> verifiers = await NamesAsync(
+            reviewers, viewer, cancellationToken);
+
+        if (verifiers.Count != reviewers.Count)
+        {
+            return RiskEntryResult.Failed(RiskRefusal.ReviewerNotFound);
+        }
+
         DateOnly today = await TodayAsync(cancellationToken);
 
-        return await WriteAsync(
+        List<WorkforceRiskTask> created = [];
+        string? planned = null;
+
+        RiskEntryResult result = await WriteAsync(
             riskId,
             request.RowVersion,
             viewer,
@@ -211,6 +230,7 @@ internal sealed class WorkforceRiskService(
                 };
 
                 dbContext.WorkforceRiskPlans.Add(plan);
+                planned = plan.Title;
 
                 int sequence = 0;
 
@@ -218,7 +238,7 @@ internal sealed class WorkforceRiskService(
                 {
                     sequence += 1;
 
-                    dbContext.WorkforceRiskTasks.Add(new WorkforceRiskTask
+                    WorkforceRiskTask step = new()
                     {
                         Id = Guid.NewGuid(),
                         TenantId = record.TenantId,
@@ -232,6 +252,10 @@ internal sealed class WorkforceRiskService(
                         AssigneeName = input.AssigneeEmployeeId is Guid who
                             ? named[who]
                             : "Unassigned",
+                        ReviewerEmployeeId = input.ReviewerEmployeeId,
+                        ReviewerName = input.ReviewerEmployeeId is Guid verifier
+                            ? verifiers[verifier]
+                            : null,
 
                         // The engine's own suggestion where the form sent no date, so a
                         // plan created from the recommended action inherits the urgency
@@ -240,7 +264,10 @@ internal sealed class WorkforceRiskService(
                             ?? today.AddDays(decision.Snapshot.SuggestedDueDays),
                         EscalateAfterDays = input.EscalateAfterDays,
                         UpdatedAt = timeProvider.GetUtcNow(),
-                    });
+                    };
+
+                    dbContext.WorkforceRiskTasks.Add(step);
+                    created.Add(step);
                 }
 
                 Log(
@@ -252,6 +279,20 @@ internal sealed class WorkforceRiskService(
                 return RiskRefusal.None;
             },
             cancellationToken);
+
+        // After the save, and only on success. A refused plan clears the change tracker,
+        // which leaves these steps detached — telling people about work that was never
+        // written is the one outcome worse than telling them nothing.
+        if (result.Succeeded)
+        {
+            await notices.OnPlanAsync(
+                riskId,
+                planned ?? request.Title ?? "Workforce risk",
+                created,
+                cancellationToken);
+        }
+
+        return result;
     }
 
     public async Task<RiskEntryResult> UpdateTaskAsync(
@@ -268,6 +309,15 @@ internal sealed class WorkforceRiskService(
         if (request.AssigneeEmployeeId is Guid asked && !named.ContainsKey(asked))
         {
             return RiskEntryResult.Failed(RiskRefusal.AssigneeNotFound);
+        }
+
+        Dictionary<Guid, string> verifiers = request.ReviewerEmployeeId is Guid verifier
+            ? await NamesAsync([verifier], viewer, cancellationToken)
+            : [];
+
+        if (request.ReviewerEmployeeId is Guid wanted && !verifiers.ContainsKey(wanted))
+        {
+            return RiskEntryResult.Failed(RiskRefusal.ReviewerNotFound);
         }
 
         Found found = await FindAsync(riskId, viewer, cancellationToken);
@@ -304,6 +354,12 @@ internal sealed class WorkforceRiskService(
             task.AssigneeName = named[assignee];
         }
 
+        if (request.ReviewerEmployeeId is Guid reviewer)
+        {
+            task.ReviewerEmployeeId = reviewer;
+            task.ReviewerName = verifiers[reviewer];
+        }
+
         if (request.DueOn is DateOnly due)
         {
             task.DueOn = due;
@@ -327,6 +383,98 @@ internal sealed class WorkforceRiskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // Reassigned, re-dated, finished or skipped — the bell and the task list are
+        // brought into line with however the step now stands.
+        await notices.OnTaskAsync(
+            riskId, found.Entry.Risk.Title, task, cancellationToken);
+
+        Found again = await FindAsync(riskId, viewer, cancellationToken);
+
+        return again.Entry is null
+            ? RiskEntryResult.Failed(again.Refusal)
+            : RiskEntryResult.Ok(again.Entry);
+    }
+
+    public async Task<RiskEntryResult> RemindAsync(
+        string riskId,
+        Guid taskId,
+        RiskReminderRequest request,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        Found found = await FindAsync(riskId, viewer, cancellationToken);
+
+        if (found.Entry is null)
+        {
+            return RiskEntryResult.Failed(found.Refusal);
+        }
+
+        if (found.Record is not WorkforceRiskRecord record)
+        {
+            return RiskEntryResult.Failed(RiskRefusal.TaskNotFound);
+        }
+
+        WorkforceRiskPlan? plan = await dbContext.WorkforceRiskPlans
+            .FirstOrDefaultAsync(
+                candidate => candidate.RecordId == record.Id
+                    && dbContext.WorkforceRiskTasks.Any(task =>
+                        task.Id == taskId && task.PlanId == candidate.Id),
+                cancellationToken);
+
+        WorkforceRiskTask? step = plan is null
+            ? null
+            : await dbContext.WorkforceRiskTasks
+                .FirstOrDefaultAsync(task => task.Id == taskId, cancellationToken);
+
+        if (plan is null || step is null)
+        {
+            return RiskEntryResult.Failed(RiskRefusal.TaskNotFound);
+        }
+
+        if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, step)))
+        {
+            return RiskEntryResult.Failed(RiskRefusal.StaleVersion);
+        }
+
+        // Nudging finished work is how a register teaches people to ignore it.
+        if (plan.CancelledAt is not null || RiskRegister.IsSettled(step.State))
+        {
+            return RiskEntryResult.Failed(RiskRefusal.TaskNotRunning);
+        }
+
+        if (request.Escalate && step.ReviewerEmployeeId is null)
+        {
+            return RiskEntryResult.Failed(RiskRefusal.NoReviewer);
+        }
+
+        if (!request.Escalate && step.AssigneeEmployeeId is null)
+        {
+            return RiskEntryResult.Failed(RiskRefusal.TaskUnassigned);
+        }
+
+        string? note = Trimmed(request.Note);
+
+        Log(
+            record,
+            request.Escalate ? RiskEventAction.Escalated : RiskEventAction.ReminderSent,
+
+            // Who it went to, on the record. "A reminder was sent" without a recipient is
+            // a line nobody can act on three weeks later.
+            note ?? $"To {(request.Escalate ? step.ReviewerName : step.AssigneeName)}",
+            await ActorAsync(cancellationToken));
+
+        record.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        await notices.OnReminderAsync(
+            riskId,
+            found.Entry.Risk.Title,
+            step,
+            request.Escalate,
+            note,
+            cancellationToken);
+
         Found again = await FindAsync(riskId, viewer, cancellationToken);
 
         return again.Entry is null
@@ -349,7 +497,9 @@ internal sealed class WorkforceRiskService(
             return RiskEntryResult.Failed(RiskRefusal.EvidenceRequired);
         }
 
-        return await WriteAsync(
+        List<WorkforceRiskTask> stranded = [];
+
+        RiskEntryResult result = await WriteAsync(
             riskId,
             request.RowVersion,
             viewer,
@@ -367,22 +517,41 @@ internal sealed class WorkforceRiskService(
                 record.Outcome = request.Outcome;
                 record.ClosureEvidence = evidence;
 
-                // Read again at closure rather than copied from the snapshot, so the
-                // "improvements achieved" figure is a before and after.
-                record.MetricAtClose = decision.Snapshot.Metric?.Value;
-                record.ClosureFingerprint = decision.Snapshot.Fingerprint;
+                // Measured at closure, not copied from the snapshot.
+                //
+                // decision.Snapshot falls back to the stored detection when the rule no
+                // longer fires — which is the case that matters. A problem fixed before
+                // anybody got round to closing the risk is absent from today's detection,
+                // so the snapshot hands back the figure the risk *opened* with, before
+                // equals after, and the register reports no improvement for the one risk
+                // that was actually resolved. Measured is read whether or not the rule
+                // still fires, so a cleared risk closes on its cleared figure.
+                record.MetricAtClose = decision.Measured?.Value ?? decision.Snapshot.Metric?.Value;
+
+                // Null where nothing fires, deliberately. The fingerprint answers "has the
+                // evidence moved since we closed this"; copying the opening fingerprint
+                // onto a cleared risk answers it wrongly, and the same problem returning
+                // unchanged would read as still closed rather than as a recurrence.
+                record.ClosureFingerprint = decision.Detected?.Fingerprint;
 
                 // A dismissal that is then closed properly is no longer a dismissal.
                 record.DismissedAt = null;
                 record.DismissedByUserId = null;
                 record.DismissReason = null;
 
-                CancelPlan(decision);
+                stranded.AddRange(CancelPlan(decision));
                 Log(record, RiskEventAction.Closed, evidence, decision.Actor);
 
                 return RiskRefusal.None;
             },
             cancellationToken);
+
+        if (result.Succeeded)
+        {
+            await notices.OnPlanEndedAsync(stranded, cancellationToken);
+        }
+
+        return result;
     }
 
     public async Task<RiskEntryResult> DismissAsync(
@@ -398,7 +567,9 @@ internal sealed class WorkforceRiskService(
             return RiskEntryResult.Failed(RiskRefusal.ReasonRequired);
         }
 
-        return await WriteAsync(
+        List<WorkforceRiskTask> stranded = [];
+
+        RiskEntryResult result = await WriteAsync(
             riskId,
             request.RowVersion,
             viewer,
@@ -420,12 +591,19 @@ internal sealed class WorkforceRiskService(
                 record.DismissedAt = timeProvider.GetUtcNow();
                 record.DismissReason = reason;
 
-                CancelPlan(decision);
+                stranded.AddRange(CancelPlan(decision));
                 Log(record, RiskEventAction.Dismissed, reason, decision.Actor);
 
                 return RiskRefusal.None;
             },
             cancellationToken);
+
+        if (result.Succeeded)
+        {
+            await notices.OnPlanEndedAsync(stranded, cancellationToken);
+        }
+
+        return result;
     }
 
     public async Task<RiskEntryResult> ReopenAsync(
@@ -593,6 +771,7 @@ internal sealed class WorkforceRiskService(
             BranchIds = branchIds,
             People = [.. people.Select(person => person.Id)],
             Risks = WorkforceRiskDetection.Detect(input),
+            Measurements = WorkforceRiskDetection.Measure(input),
         };
     }
 
@@ -1092,6 +1271,7 @@ internal sealed class WorkforceRiskService(
                     At = closedAt,
                     Outcome = record.Outcome ?? RiskOutcome.Resolved,
                     Evidence = record.ClosureEvidence ?? string.Empty,
+                    MetricAtOpen = record.Snapshot.Metric?.Value,
                     MetricAtClose = record.MetricAtClose,
                 }
                 : null,
@@ -1142,6 +1322,8 @@ internal sealed class WorkforceRiskService(
                     DueOn = task.DueOn,
                     EscalateAfterDays = task.EscalateAfterDays,
                     DaysOverdue = RiskRegister.DaysOverdue(task, today),
+                    ReviewerEmployeeId = task.ReviewerEmployeeId,
+                    ReviewerName = task.ReviewerName,
                     Escalated = RiskRegister.HasEscalated(task, today),
                     CompletedAt = task.CompletedAt,
                     Note = task.Note,
@@ -1182,7 +1364,11 @@ internal sealed class WorkforceRiskService(
 
         foreach (RiskEntryDto entry in closed)
         {
+            // Both ends from the closure, never from today's detection. The label and the
+            // target describe the measure rather than measure anything, so they still come
+            // off the risk.
             if (entry.Risk.Metric is not RiskMetric metric
+                || entry.Closure?.MetricAtOpen is not decimal before
                 || entry.Closure?.MetricAtClose is not decimal after)
             {
                 continue;
@@ -1190,8 +1376,8 @@ internal sealed class WorkforceRiskService(
 
             // A target below the starting value means lower is better — overdue tasks,
             // sickness, outstanding documents.
-            bool lowerIsBetter = metric.Target is decimal target && target < metric.Value;
-            bool better = lowerIsBetter ? after < metric.Value : after > metric.Value;
+            bool lowerIsBetter = metric.Target is decimal target && target < before;
+            bool better = lowerIsBetter ? after < before : after > before;
 
             if (better)
             {
@@ -1200,7 +1386,7 @@ internal sealed class WorkforceRiskService(
                     RiskId = entry.RiskId,
                     Title = entry.Risk.Title,
                     MetricLabel = metric.Label,
-                    Before = metric.Value,
+                    Before = before,
                     After = after,
                 });
             }
@@ -1317,6 +1503,9 @@ internal sealed class WorkforceRiskService(
             Tasks = tasks,
             PlanState = plan is null ? null : RiskRegister.StateOf(tasks, plan.CancelledAt),
             Actor = await ActorAsync(cancellationToken),
+            Measured = run.Measurements.TryGetValue(riskId, out RiskMetric? measured)
+                ? measured
+                : null,
         });
 
         if (refusal != RiskRefusal.None)
@@ -1416,17 +1605,22 @@ internal sealed class WorkforceRiskService(
     // Recording an outcome ends the work. A plan left running behind a closed risk would
     // block the next one and would sit in somebody's list for ever, so the unfinished
     // steps are cancelled — which is the honest word for what happened to them.
-    private void CancelPlan(Decision decision)
+    // Returns the steps the cancellation stranded, so the caller can take back their
+    // notices and their task rows once the save has gone through. Empty when there was no
+    // running plan to cancel.
+    private IReadOnlyList<WorkforceRiskTask> CancelPlan(Decision decision)
     {
         if (decision.Plan is not WorkforceRiskPlan plan
             || decision.PlanState != RunState.Active)
         {
-            return;
+            return [];
         }
 
         plan.CancelledAt = timeProvider.GetUtcNow();
         plan.CancelledByUserId = CurrentUser();
         plan.UpdatedAt = timeProvider.GetUtcNow();
+
+        return decision.Tasks;
     }
 
     // ── Lookups ─────────────────────────────────────────────────────────────
@@ -1559,6 +1753,10 @@ internal sealed class WorkforceRiskService(
         public required IReadOnlyList<Guid> People { get; init; }
 
         public required IReadOnlyList<DetectedRisk> Risks { get; init; }
+
+        // Every measurable rule's current figure, firing or not. Risks tells you what is
+        // wrong; this tells you where a number stands, which is what a closure records.
+        public required IReadOnlyDictionary<string, RiskMetric> Measurements { get; init; }
     }
 
     // Everything one decision needs: the record it writes to, today's detection where
@@ -1576,6 +1774,10 @@ internal sealed class WorkforceRiskService(
         public RunState? PlanState { get; init; }
 
         public required string Actor { get; init; }
+
+        // This rule's figure as it stands now, read whether or not the rule still fires.
+        // Null only where the rule has no figure to read — right to work, probation.
+        public RiskMetric? Measured { get; init; }
 
         // The detection where there is one, and otherwise what was kept.
         public DetectedRisk Snapshot => Detected ?? Record.Snapshot;

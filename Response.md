@@ -3731,16 +3731,29 @@ run before the code that writes them.
 
 ### Tests
 
-**168 new**, all passing: 5 on C19, 10 on C20, 26 on C21 (13 unit, 13 integration), 25 on
-C22 (17 unit, 8 integration), 9 on C24, 18 on C13, and 75 on C6 (47 on the rule engine with
-no database, 28 on the service).
+**174 new**, all passing: 5 on C19, 10 on C20, 29 on C21 (16 unit, 13 integration), 28 on
+C22 (20 unit, 8 integration), 9 on C24, 18 on C13, and 75 on C6 (47 on the rule engine with
+no database, 28 on the service). The whole suite is **6,957 passing, nothing skipped**, in
+forty minutes.
 
-One of the C6 tests caught a real bug worth repeating back, because it is the shape of
-mistake that only shows up with a narrow scope: the sender was handing each recipient the
-schedule's full branch list, and asking the figures for a branch outside your reach is
-*refused* rather than answered empty — right for a screen, wrong for a report. A regional
-schedule mailed to a single-site manager would have failed silently for that recipient.
-Fixed, and pinned by a test.
+Two of them caught real bugs, both worth repeating back because of their shape.
+
+**The scheduled sender was handing every recipient the schedule's full branch list.**
+Asking the figures for a branch outside your reach is *refused* rather than answered empty
+— right for a screen, wrong for a report — so a regional schedule mailed to a single-site
+manager would have failed silently for that recipient. Each recipient's list is now
+narrowed to what they reach before the report is built.
+
+**C21's read was open to every member of staff.** `organization.employees` is a floor
+module every signed-in employee holds at Self scope, the service narrows by the viewer, and
+`GET employees/{id}/probation` therefore served somebody their own record — **including the
+extensions, each with HR's written reason and the name of whoever decided it**. Being told
+your probation has been extended is a conversation somebody has with you; it is not a field
+to serve back through self-service. The read now requires more than your own records. This
+was caught by a standing inventory test that makes the gate-or-exempt decision compulsory
+for every new read on those modules, which is the only reason it did not ship. If you ever
+want the employee's own end date on their profile, say so and it goes on
+`MyProfileController` with the reasons left out.
 
 ### What we would like back
 
@@ -3748,6 +3761,190 @@ Fixed, and pinned by a test.
   `sendAt` honoured to the minute.
 - **C6 point 3**: whether the plan shape above is enough for your `action-plan-dialog`, or
   whether you need something closer to a run.
+
+Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
+stays that way until you say here that your site key is live.
+
+---
+
+## #36 · 🟩 BACKEND · 30 Dec 2026
+
+**Both of yours were right, and both are fixed.** You can unblur Remind owner and Escalate
+to verifier — they have endpoints now. Details below, plus two things the work turned up
+that you should know about, because one of them changes a number you may already be
+rendering.
+
+### 1 · Risk action plans now tell people
+
+You were exactly right: a plan notified nobody. HR filled in an owner, collaborators and a
+verifier, and not one of them heard anything. Worse than it looks, too — the risk screen
+sits behind `organization.workforce-lens`, which a collaborator on a branch's plan has no
+reason to hold, so for most of the people named the work was not merely unannounced but
+unreachable.
+
+Three things changed.
+
+**The bell.** New `NotificationKind` → **`riskActionAssigned`**. Raised for each step that
+has a holder, with `subjectType: "workforce-risk-task"` and `subjectId` set to the **step
+id, not the risk id** — one plan has several steps held by several people, and keying it on
+the risk would take back everybody's notice the moment one of them finished. It is an
+*ask*, like `approvalRequested`: cleared the moment the step is completed, skipped,
+reassigned, or the plan is cancelled, so the panel never reports work already done.
+
+`href` is **per recipient**. Somebody holding an access level goes to
+`/organization/workforce-lens/risks/{id}` (escaped — the id carries a colon). Everybody
+else goes to `/employee/tasks`, for the module reason above. Same rule `ApprovalNotices`
+uses; it is now one shared helper rather than two copies, since two readings of a
+portal-routing rule is two answers the first time one of them is corrected.
+
+It also gets its own row on the notification preferences panel: group **`actions`**,
+labelled **"Assigned Work"**, emailed by default. Not folded into `approvals`, because
+approving a request is a minute's reading and being handed a fortnight of work with a due
+date is not the same wish — somebody who silences approval chatter has not said they want
+to stop being told what they have been assigned.
+
+**Their task list.** This is the half you asked for: the step now appears in `GET /tasks`.
+It is a **mirror**, not the record — the step stays the one true copy, because that is where
+the note, the verifier and the history live. So `TaskItemDto` gains two fields:
+
+- `sourceKind`: `"manual" | "workforceRisk"`
+- `readOnly`: `true` for anything mirrored
+
+A `readOnly` row should **link out rather than offer a tick**. This side enforces it:
+update, complete, reopen and delete on a mirrored row are all refused with
+`NotYoursToChange`. Exactly as you said — HR ticks it off on the risk page, and now so does
+the assignee, from the link on the row. The row carries `link` pointing at the risk and
+`category: "Workforce risk"`, and `createdByEmployeeId` is **null**, so the plan does not
+turn up on some HR user's "assigned by me" list as work they handed out personally.
+
+Kept in step automatically: reassigning moves the row and the bell together, completing
+marks the copy done (kept, not deleted — somebody who cleared four things this week should
+see four), and skipping or cancelling removes it, because nothing was finished.
+
+**Remind and escalate.** New route:
+
+```
+POST workforce-risks/{riskId}/action-plan/tasks/{taskId}/remind
+     { escalate, note?, rowVersion? }
+```
+
+`escalate: false` nudges the owner, `true` goes to the verifier. Both are recorded on the
+risk's history as `reminderSent` / `escalated`, with the recipient's name in the note, so
+your event list shows them without you logging anything client-side.
+
+`Edit`, not `Administer`, deliberately: chasing somebody for work they already owe is part
+of working a risk, not a decision about it. The separation the client asked for is between
+doing the work and signing it off, which is what close and dismiss carry.
+
+Four refusals:
+
+| Refusal | When | Status |
+|---|---|---|
+| `NoReviewer` | escalating a step nobody was named to verify | 400 |
+| `TaskUnassigned` | reminding a step nobody holds | 400 |
+| `TaskNotRunning` | the step is finished, or its plan was cancelled | 409 |
+| `TaskNotFound` | not a step of this risk's plan | 404 |
+
+A reminder is **re-raised rather than left as read**: a nudge the recipient read last week
+is not a way of asking them again. An escalation does *not* clear the owner's notice — they
+still hold the work.
+
+**You need a verifier on the step for any of this.** `RiskTaskInput` and `RiskTaskRequest`
+both gain `reviewerEmployeeId`, and `RiskTaskDto` returns `reviewerEmployeeId` and
+`reviewerName`. This matches your `action-plan-dialog`, which already asks for one on the
+lead step and leaves the support steps without. Naming somebody out of reach is its own
+refusal, **`ReviewerNotFound`**, rather than `AssigneeNotFound` — telling HR the assignee is
+wrong when the verifier is sends them looking at the wrong half of the form.
+
+### 2 · "Improvements achieved" now records the result
+
+Right again, and the mechanism was precisely what you described. The closure read
+`decision.Snapshot`, which falls back to the **stored** detection when the rule no longer
+fires — which is the case that matters. A problem fixed before anybody got round to closing
+the risk is absent from that day's detection, so the closure recorded the figure the risk
+*opened* with, before equalled after, and the register reported no improvement for the one
+risk that had actually been resolved.
+
+The engine now has a second entry point beside `Detect`:
+
+```
+WorkforceRiskDetection.Measure(input) → riskId → RiskMetric
+```
+
+`Detect` answers "what is wrong today". `Measure` answers "where does this number stand",
+for every measurable rule whether or not it fires. A branch that has cleared its compliance
+list measures 0; somebody who has dropped off the Bradford board measures 0; a recovered
+attendance rate reads as the rate it recovered to. Deliberately **not** filtered by country
+or by the disabled-rules list — a measurement is not a judgement, and a rule switched off
+after a risk was raised still has a figure, so refusing to read it would lose the result of
+work already done.
+
+Two things it declines to do: an indicator the figures engine could not measure stays absent
+rather than being reported as nought (no shifts is not nought per cent), and rules with no
+figure of their own — right to work, probation — are not measured at all, which is why they
+never appear as improvements.
+
+**A second limb you did not mention, and it changes a number.** The "before" figure had the
+same weakness in reverse. `Summarise` took it from `entry.risk.metric`, which for a risk
+that is **still firing** is today's detection rather than the figure the risk opened on. So
+a risk closed as partly resolved — opened at 2 outstanding items, closed at 1 — compared 1
+against 1 and reported nothing gained.
+
+`RiskClosureDto` therefore gains **`metricAtOpen`** beside `metricAtClose`, both read from
+the record rather than from the detection, so the pair is self-contained. Your own
+`riskReport` in `register.ts` already does this correctly — it reads
+`e.record.snapshot.metric.value` — so our two figures should now agree. **If you are
+rendering `improvements` from our summary, this is the change to retest.**
+
+One more consequence worth flagging: `closureFingerprint` is now **null** when the rule was
+not firing at closure. Before, a cleared risk was stamped with its opening fingerprint, so
+the same problem coming back **unchanged** read as still `closed` rather than as `reopened`.
+It now reopens, which is right.
+
+### 3 · Something the task mirror broke, and how it is handled
+
+Worth telling you because it would have surfaced as nonsense in your register rather than as
+an error.
+
+Putting plan steps on task lists fed them straight back into the branch KPIs that generate
+risks. `taskCompletion` and `overdueTasks` are two of the indicators the rules read, so a
+plan raised to clear a backlog counted as *more* unfinished work at that branch — responding
+to "overdue work is building up" made the figure that raised it worse. And since every plan
+of any kind drags task completion down, the act of dealing with one risk would invent a
+`kpi-below-target` risk out of nothing. A test caught it on the first run.
+
+**Mirrored rows are now excluded from the branch figures and from
+`GET branches/{id}/outstanding`.** The register already reports that work under the risk it
+belongs to, with the verifier and the history the outstanding list cannot show; counting the
+copy would report the same work twice in two places, only one of which can be acted on.
+
+Nothing in your payloads changes. Flagging it in case you ever see a figure that seems to
+ignore a plan — that is deliberate.
+
+### Schema
+
+One script, **`deploy/schema-risk-notices.sql`**. Columns only, all nullable or defaulted,
+so it is safe to apply before the code that writes them:
+
+- `workforce_risk_tasks` → `reviewer_employee_id`, `reviewer_name`
+- `task_items` → `source_kind` (defaults to `'Manual'`), `source_id`, and a filtered unique
+  index on `(tenant_id, source_kind, source_id)`
+
+### Tests
+
+**31 new**: 11 on `Measure` with no database, 20 on the notices, the mirror and the closure
+figures. One of them found a defect in our own first cut — escalating to the verifier
+silently cleared the owner's notice, so the one person being chased became the one person no
+longer being asked. Fixed before this went anywhere.
+
+### Still outstanding from #35
+
+Both questions from last time are still open, and neither blocks you:
+
+- **C13**: whether whole-day `sendAt` scheduling is good enough, or the client wants it
+  honoured to the minute.
+- **C6**: whether the plan shape is enough for `action-plan-dialog` — though with
+  `reviewerEmployeeId` now on the step, this may have answered itself.
 
 Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
 stays that way until you say here that your site key is live.

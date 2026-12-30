@@ -215,6 +215,14 @@ internal sealed class TaskService(
             return TaskResult.Failed(outcome);
         }
 
+        // A mirrored row is read-only here. Retitling or re-dating the copy would leave
+        // it disagreeing with the plan step it stands for, and the risk page is where the
+        // due date and the owner are actually decided.
+        if (TaskItems.IsMirrored(task))
+        {
+            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
+        }
+
         Apply(task, request, timeProvider.GetUtcNow());
 
         TaskRefusal refusal = TaskItems.Refusal(task);
@@ -242,6 +250,14 @@ internal sealed class TaskService(
             return TaskResult.Failed(outcome);
         }
 
+        // Ticked off where it came from. The plan step carries a note, a verifier and a
+        // history; marking the copy done would report work finished with none of that
+        // recorded, and the next detection would find the problem still there.
+        if (TaskItems.IsMirrored(task))
+        {
+            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
+        }
+
         task.CompletedOn = completedOn ?? await TodayAsync(cancellationToken);
         task.UpdatedAt = timeProvider.GetUtcNow();
 
@@ -262,6 +278,11 @@ internal sealed class TaskService(
             return TaskResult.Failed(outcome);
         }
 
+        if (TaskItems.IsMirrored(task))
+        {
+            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
+        }
+
         task.CompletedOn = null;
         task.UpdatedAt = timeProvider.GetUtcNow();
 
@@ -280,6 +301,14 @@ internal sealed class TaskService(
         if (task is null || me is null)
         {
             return TaskResult.Failed(outcome);
+        }
+
+        // Deleting the copy would take the work off the list without taking it off the
+        // plan, which is the one outcome worse than not showing it at all. It goes when
+        // the step goes.
+        if (TaskItems.IsMirrored(task))
+        {
+            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
         }
 
         dbContext.TaskItems.Remove(task);
@@ -465,6 +494,8 @@ internal sealed class TaskService(
                 Done = TaskItems.IsDone(task),
                 DueState = TaskItems.DueStateOf(task, today),
                 Source = TaskItems.SourceOf(task, viewerEmployeeId),
+                SourceKind = task.SourceKind,
+                ReadOnly = TaskItems.IsMirrored(task),
                 Link = task.Link,
                 Sequence = task.Sequence,
                 UpdatedAt = task.UpdatedAt,

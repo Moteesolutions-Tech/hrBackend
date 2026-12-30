@@ -88,6 +88,21 @@ public class WorkforceRiskController(IWorkforceRiskService risks) : ApiControlle
             await risks.UpdateTaskAsync(riskId, taskId, request, Caller(), cancellationToken),
             "Action updated.");
 
+    // Edit, not Administer. Chasing somebody for work they already owe is part of working
+    // a risk, not a decision about it — the separation the client asked for is between
+    // doing the work and signing it off, which is what close and dismiss carry.
+    [HttpPost("{riskId}/action-plan/tasks/{taskId:guid}/remind")]
+    [ProducesResponseType<RiskEntryDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> Remind(
+        string riskId,
+        Guid taskId,
+        RiskReminderRequest request,
+        CancellationToken cancellationToken) =>
+        Answer(
+            await risks.RemindAsync(riskId, taskId, request, Caller(), cancellationToken),
+            request.Escalate ? "Escalated to the verifier." : "Reminder sent.");
+
     // Administer rather than Edit. Recording an outcome is the entry an audit reads, and
     // whoever closes a risk is saying it was dealt with — the client asked for that to be
     // a different hand from whoever does the work.
@@ -163,12 +178,16 @@ public class WorkforceRiskController(IWorkforceRiskService risks) : ApiControlle
             or RiskRefusal.AlreadyDismissed
             or RiskRefusal.NotClosed
             or RiskRefusal.PlanAlreadyRunning
+            or RiskRefusal.TaskNotRunning
             or RiskRefusal.StaleVersion => MoteeStatusCodes.Conflict,
         RiskRefusal.NoTasks
             or RiskRefusal.TooManyTasks
             or RiskRefusal.ReasonRequired
             or RiskRefusal.EvidenceRequired
             or RiskRefusal.AssigneeNotFound
+            or RiskRefusal.ReviewerNotFound
+            or RiskRefusal.NoReviewer
+            or RiskRefusal.TaskUnassigned
             or RiskRefusal.InvalidThreshold => MoteeStatusCodes.InvalidRequest,
         RiskRefusal.TaskNotFound => MoteeStatusCodes.NotFound,
         _ => MoteeStatusCodes.InternalServerError,
@@ -199,6 +218,16 @@ public class WorkforceRiskController(IWorkforceRiskService risks) : ApiControlle
             + "record of anything.",
         RiskRefusal.AssigneeNotFound =>
             "One of the people named on this plan is not somebody you can assign work to.",
+        RiskRefusal.ReviewerNotFound =>
+            "The verifier named on this plan is not somebody you can assign work to.",
+        RiskRefusal.NoReviewer =>
+            "Nobody was named to verify this step, so there is no one to escalate it to. "
+            + "Name a verifier on the step first.",
+        RiskRefusal.TaskNotRunning =>
+            "That step is finished or its plan has been cancelled, so there is nothing to "
+            + "chase.",
+        RiskRefusal.TaskUnassigned =>
+            "Nobody holds that step yet, so there is nobody to remind.",
         RiskRefusal.InvalidThreshold =>
             "One of those thresholds is outside what the rule can mean. Check the warning "
             + "windows and the staffing percentage.",

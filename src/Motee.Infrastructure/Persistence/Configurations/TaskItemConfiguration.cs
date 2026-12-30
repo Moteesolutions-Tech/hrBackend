@@ -22,6 +22,20 @@ internal sealed class TaskItemConfiguration : IEntityTypeConfiguration<TaskItem>
             .HasMaxLength(10)
             .IsRequired();
 
+        builder.Property(task => task.SourceKind)
+            .HasConversion<string>()
+            .HasMaxLength(20)
+            .IsRequired();
+
+        // The mirror lookup: one plan step has at most one row on a list. Filtered,
+        // because every manually written task shares a null SourceId and a unique index
+        // over the lot of them would refuse the second one.
+        builder
+            .HasIndex(task => new { task.TenantId, task.SourceKind, task.SourceId })
+            .HasDatabaseName("ux_task_items_source")
+            .HasFilter("source_id IS NOT NULL")
+            .IsUnique();
+
         // Every read is somebody's own list, in their own order.
         builder
             .HasIndex(task => new { task.TenantId, task.AssigneeEmployeeId, task.Sequence })

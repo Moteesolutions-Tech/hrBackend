@@ -75,6 +75,15 @@ public enum NotificationKind
     // "this needs your approval" is false, so the engine clears it rather than
     // leaving a queue that reports work already done. See ApprovalNotices.
     ApprovalRequested,
+
+    // A step on a workforce risk action plan is yours.
+    //
+    // An ask, like ApprovalRequested above, and cleared the same way: the moment the step
+    // is done, skipped or the plan is cancelled, "this is yours to do" is false. It also
+    // covers the two prompts HR sends by hand — a reminder to the owner and an escalation
+    // to the verifier — because all three say the same thing to the person reading them,
+    // and splitting them would be three bell switches for one wish.
+    RiskActionAssigned,
 }
 
 // How it reads, which is the icon and colour the client picks.

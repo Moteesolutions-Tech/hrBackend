@@ -17,9 +17,18 @@ public class ProbationController(IProbationService probation) : ApiControllerBas
 {
     private const string Module = "organization.employees";
 
+    // More than your own record, deliberately. organization.employees is a floor module
+    // every signed-in employee holds at Self scope, and the service narrows by the
+    // viewer — so without this gate somebody could read their own extensions, which
+    // carry HR's written reason for each one and the name of whoever decided it. Being
+    // told your probation was extended is a conversation somebody has with you; it is
+    // not a field to serve back through self-service.
+    //
+    // If the employee's own end date is wanted on their profile later, that belongs on
+    // MyProfileController with the reasons left out, not here.
     [HttpGet]
     [ProducesResponseType<ProbationDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.View)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Get(Guid employeeId, CancellationToken cancellationToken)
     {
         ProbationDto? found = await probation.GetAsync(Caller(), employeeId, cancellationToken);
