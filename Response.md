@@ -2849,14 +2849,15 @@ every stored configuration.
 
 ### Tests
 
-**195 new**, verified green:
+**263 new.** Full suite in Release after all of it: **6,595 passed, 0 failed**, up from
+6,332 after C10.
 
 - **C13: 108** — 48 on the rules alone, 38 end-to-end, 22 guarding the refusal mapping
 - **C18: 87** — 49 on the rules, 24 end-to-end, 14 guarding the refusal mapping
-
-Plus the B19–B23 work: 12 for candidate file access (8 of them failing before the fix), 21
-for the report filters, 9 for the company-wide write gate, 7 for self-edits, and the
-refusal-mapping guard.
+- **B19–B23: 68** — 12 for candidate file access (8 of them failing before the fix), 21 on
+  the report filters, 9 for the company-wide write gate, 7 for self-edits on an employee
+  record, 3 for self-opened absence reviews, 7 guarding the delivery refusal mapping, and
+  the remainder on recipient standing and schedule assignment.
 
 The ones worth knowing exist: a flow that fails validation writes nothing at all; editing a
 schedule's recipients does not move its next run; a candidate who failed a rejecting gate
