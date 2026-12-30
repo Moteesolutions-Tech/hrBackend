@@ -16,36 +16,19 @@ internal sealed class BranchPerformanceService(
     IRequestContext requestContext,
     TimeProvider timeProvider) : IBranchPerformanceService
 {
-    // What every company starts on, matching KPI_DEFS in the frontend's performance
-    // engine. Declared rather than seeded: a company that has never opened the screen
-    // still has targets, and a row of nulls would read as "target nought" on seven
-    // indicators where higher is better.
+    // What every company starts on, and which indicators its headline score averages.
+    //
+    // Both read from BranchFigures, which is the one place the ten indicators are
+    // defined and is itself a port of the frontend's KPI_DEFS and DEFAULT_SCORE_KPIS.
+    // They were written out again here when this service was the only thing that needed
+    // them, and a second copy of a list of targets is a list that drifts — the score
+    // membership had already drifted into a different order, which is exactly the kind of
+    // difference nothing fails on and somebody eventually has to chase.
     private static readonly IReadOnlyDictionary<BranchKpi, decimal> DefaultTargets =
-        new Dictionary<BranchKpi, decimal>
-        {
-            [BranchKpi.TaskCompletion] = 90m,
-            [BranchKpi.Compliance] = 90m,
-            [BranchKpi.OverdueTasks] = 2m,
-            [BranchKpi.Training] = 85m,
-            [BranchKpi.Issues] = 2m,
-            [BranchKpi.Attendance] = 95m,
-            [BranchKpi.Punctuality] = 85m,
-            [BranchKpi.SicknessRate] = 3m,
-            [BranchKpi.Staffing] = 100m,
-            [BranchKpi.Rating] = 3.5m,
-        };
+        BranchFigures.DefaultTargets();
 
-    // The headline score's default membership, also from the frontend's own
-    // DEFAULT_SCORE_KPIS. Kept in step deliberately: a company that has never touched the
-    // screen must score the same on both sides, or the dashboard and the emailed report
-    // disagree on day one.
     private static readonly IReadOnlyList<BranchKpi> DefaultScoreKpis =
-    [
-        BranchKpi.TaskCompletion,
-        BranchKpi.Compliance,
-        BranchKpi.Attendance,
-        BranchKpi.Training,
-    ];
+        BranchFigures.DefaultScoreKpis;
 
     private static readonly IReadOnlyDictionary<BranchKpi, decimal> EmptyTargets =
         new Dictionary<BranchKpi, decimal>();

@@ -15,15 +15,16 @@ namespace Motee.Api.Controllers;
 // module would have meant anybody who can build a report could also move the targets
 // every branch is scored against.
 //
-// Nothing here computes an indicator. The ten KPIs come from records the product already
-// holds and are composed by one engine, which today lives on the frontend — so a
-// scheduled run has nothing to put in the attachment until that is settled. The settings,
-// the schedules and the log are all independent of it, and are what this controller is.
+// The ten indicators are computed here, by POST figures. They used to be worked out in
+// the browser, which cannot happen at seven in the morning with nobody signed in — and
+// that is exactly when a scheduled branch report goes out. Moving them here leaves one
+// engine rather than two, which was devaycon's own condition for the change.
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/branches/performance")]
-public class BranchPerformanceController(IBranchPerformanceService performance)
-    : ApiControllerBase
+public class BranchPerformanceController(
+    IBranchPerformanceService performance,
+    IBranchFiguresService figures) : ApiControllerBase
 {
     private const string Module = "organization.branches";
 
@@ -149,6 +150,79 @@ public class BranchPerformanceController(IBranchPerformanceService performance)
         [FromQuery] Guid? scheduleId,
         CancellationToken cancellationToken) =>
         Ok(await performance.DeliveriesAsync(scheduleId, cancellationToken));
+
+    // The ten indicators themselves, for as many periods as the caller asks for.
+    //
+    // A POST rather than a GET because the request carries a list of periods and a list
+    // of branches — thirteen date pairs in a query string is a URL nobody can read and a
+    // length limit somebody eventually hits. It reads and changes nothing, and takes
+    // View like every other read here.
+    //
+    // Scoped to what the caller reaches: naming no branches means every branch they may
+    // see, and naming one they may not is refused rather than answered with an empty row
+    // that would read as "that branch has no records".
+    [HttpPost("figures")]
+    [ProducesResponseType<BranchFiguresDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Figures(
+        BranchFiguresRequest request,
+        CancellationToken cancellationToken)
+    {
+        BranchFiguresResult result = await figures.FiguresAsync(
+            request, Caller(), cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Figures!)
+            : Failure<BranchFiguresDto>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal));
+    }
+
+    // The work behind the indicators for one branch: what a manager there should chase.
+    //
+    // Routed off the branch rather than under performance, because that is where it
+    // belongs from the outside — somebody looking at a branch wants its arrears, and the
+    // fact that we compute them beside the figures is our business and not the caller's.
+    [HttpGet("/api/v{version:apiVersion}/branches/{branchId:guid}/outstanding-actions")]
+    [ProducesResponseType<IReadOnlyList<OutstandingActionDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Outstanding(
+        Guid branchId,
+        CancellationToken cancellationToken)
+    {
+        OutstandingActionsResult result = await figures.OutstandingAsync(
+            branchId, Caller(), cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Actions!)
+            : Failure<IReadOnlyList<OutstandingActionDto>>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal));
+    }
+
+    private static string StatusFor(BranchFigureRefusal refusal) => refusal switch
+    {
+        BranchFigureRefusal.UnknownBranch => MoteeStatusCodes.NotFound,
+        _ => MoteeStatusCodes.InvalidRequest,
+    };
+
+    private static string MessageFor(BranchFigureRefusal refusal) => refusal switch
+    {
+        BranchFigureRefusal.NoRanges =>
+            "Ask for at least one period.",
+
+        BranchFigureRefusal.TooManyRanges =>
+            $"Ask for at most {BranchFigureLimits.MostRanges} periods in one call.",
+
+        BranchFigureRefusal.RangeEndsBeforeItStarts =>
+            "A period has to end on or after the day it starts.",
+
+        BranchFigureRefusal.RangeTooLong =>
+            $"A period can cover at most {BranchFigureLimits.LongestRangeDays} days.",
+
+        BranchFigureRefusal.UnknownBranch =>
+            "One of those branches does not exist, or is not one you can see.",
+
+        _ => "Those figures could not be worked out.",
+    };
 
     private static string StatusFor(BranchReportRefusal refusal) => refusal switch
     {

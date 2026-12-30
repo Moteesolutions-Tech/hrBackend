@@ -85,6 +85,9 @@ public static class DependencyInjection
             Motee.Application.Branches.IBranchPerformanceService,
             Motee.Infrastructure.Branches.BranchPerformanceService>();
         services.AddScoped<
+            Motee.Application.Branches.IBranchFiguresService,
+            Motee.Infrastructure.Branches.BranchFiguresService>();
+        services.AddScoped<
             Motee.Application.Recruitment.IRecruitmentFlowService,
             Motee.Infrastructure.Recruitment.RecruitmentFlowService>();
         services.AddScoped<IBusinessUnitService, BusinessUnitService>();
