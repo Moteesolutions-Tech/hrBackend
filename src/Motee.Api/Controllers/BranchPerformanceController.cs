@@ -24,6 +24,7 @@ namespace Motee.Api.Controllers;
 [Route("api/v{version:apiVersion}/branches/performance")]
 public class BranchPerformanceController(
     IBranchPerformanceService performance,
+    IBranchReportRunner reports,
     IBranchFiguresService figures) : ApiControllerBase
 {
     private const string Module = "organization.branches";
@@ -130,6 +131,41 @@ public class BranchPerformanceController(
                 request.IsActive ? "Scheduled report resumed." : "Scheduled report paused.")
             : Failure<BranchReportScheduleDto>(
                 StatusFor(result.Refusal), MessageFor(result.Refusal, result.Offending));
+    }
+
+    // Send now: out of turn, because somebody pressed the button.
+    //
+    // Does not move the next run. The first of the month is still the first of the
+    // month — a manual send on the 3rd because the 1st did not go out should not push the
+    // next one into February — and the delivery log records it as Manual so the two
+    // stories stay apart.
+    //
+    // Works on a paused schedule too. Pausing stops it going out by itself; being asked
+    // for it by name is not it going out by itself, and refusing would leave somebody
+    // resuming a report just to send one copy.
+    [HttpPost("schedules/{id:guid}/send")]
+    [ProducesResponseType<BranchReportRunResult>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> SendNow(Guid id, CancellationToken cancellationToken)
+    {
+        BranchReportRunResult result = await reports.SendNowAsync(id, cancellationToken);
+
+        if (result.NotFound)
+        {
+            return Failure<BranchReportRunResult>(
+                MoteeStatusCodes.NotFound, "That scheduled report does not exist.");
+        }
+
+        // Queued, not sent. The files are built on the worker and mailed from there, so
+        // the honest message is that they are on their way — and when nobody on the list
+        // could be reached, it says so rather than reporting a send of nothing.
+        return Ok(
+            result,
+            result.Queued == 0
+                ? "Nobody on this report could be sent it. Check the recipients still "
+                    + "work here and can see the branches."
+                : $"Sending to {result.Queued} recipient(s). The files are being prepared "
+                    + "and will arrive by email.");
     }
 
     [HttpDelete("schedules/{id:guid}")]

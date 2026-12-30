@@ -102,6 +102,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<EmployeeInvitation> EmployeeInvitations => Set<EmployeeInvitation>();
 
+    public DbSet<ProbationExtension> ProbationExtensions => Set<ProbationExtension>();
+
     public DbSet<WorkSchedule> WorkSchedules => Set<WorkSchedule>();
 
     public DbSet<AttendanceRecord> AttendanceRecords => Set<AttendanceRecord>();
@@ -200,6 +202,16 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<DiversityDeclaration> DiversityDeclarations => Set<DiversityDeclaration>();
 
     public DbSet<WorkforceRequest> WorkforceRequests => Set<WorkforceRequest>();
+
+    public DbSet<WorkforceRiskRecord> WorkforceRiskRecords => Set<WorkforceRiskRecord>();
+
+    public DbSet<WorkforceRiskEvent> WorkforceRiskEvents => Set<WorkforceRiskEvent>();
+
+    public DbSet<WorkforceRiskPlan> WorkforceRiskPlans => Set<WorkforceRiskPlan>();
+
+    public DbSet<WorkforceRiskTask> WorkforceRiskTasks => Set<WorkforceRiskTask>();
+
+    public DbSet<WorkforceRiskSettings> WorkforceRiskSettings => Set<WorkforceRiskSettings>();
 
     public DbSet<EmploymentTypeConfig> EmploymentTypeConfigs => Set<EmploymentTypeConfig>();
 

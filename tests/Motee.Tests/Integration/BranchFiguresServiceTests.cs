@@ -720,6 +720,96 @@ public class BranchFiguresServiceTests(PostgresFixture fixture)
         Assert.Equal(BranchFigureRefusal.UnknownBranch, result.Refusal);
     }
 
+    [SkippableFact]
+    public async Task TrainingPastItsDueDateIsOutstandingWork()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await AssignAsync(person, "Fire safety", new DateOnly(2026, 6, 5), EnrollmentStatus.Enrolled);
+
+        OutstandingActionDto action = Assert.Single(
+            await OutstandingAsync(provider, _lagosId));
+
+        Assert.Equal(OutstandingActionKind.Training, action.Kind);
+        Assert.Equal(new DateOnly(2026, 6, 5), action.Date);
+        Assert.Contains("Fire safety", action.Title, StringComparison.Ordinal);
+        Assert.Contains("Ada", action.Owner, StringComparison.Ordinal);
+    }
+
+    // The same three exemptions a task gets: not yet due, already done, and never given a
+    // date at all. Training with no due date is not late — there is nothing to be late
+    // against — which is the rule the ordering already assumes.
+    [SkippableFact]
+    public async Task TrainingDueLaterOrFinishedOrUndatedIsNotChased()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await AssignAsync(person, "Due later", new DateOnly(2026, 6, 20), EnrollmentStatus.Enrolled);
+        await AssignAsync(person, "Due today", Pinned, EnrollmentStatus.InProgress);
+        await AssignAsync(person, "Finished", new DateOnly(2026, 6, 1), EnrollmentStatus.Completed);
+        await AssignAsync(person, "No date", null, EnrollmentStatus.NotAttempted);
+
+        Assert.Empty(await OutstandingAsync(provider, _lagosId));
+    }
+
+    // A failed attempt is still owed — it has to be retaken, and the mandatory-training
+    // engine counts it as overdue too. Somebody taken off the course is not owed: the
+    // assignment was withdrawn, and chasing a branch manager for work nobody expects any
+    // more is the noise that makes a list like this get ignored.
+    [SkippableFact]
+    public async Task AFailedCourseIsStillOwedAndADroppedOneIsNot()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await AssignAsync(person, "Failed it", new DateOnly(2026, 6, 2), EnrollmentStatus.Failed);
+        await AssignAsync(person, "Taken off", new DateOnly(2026, 6, 3), EnrollmentStatus.Dropped);
+
+        OutstandingActionDto action = Assert.Single(
+            await OutstandingAsync(provider, _lagosId));
+
+        Assert.Contains("Failed it", action.Title, StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task OverdueTrainingSortsAmongTheOtherArrearsByDate()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid person = await HireAsync(provider, "Ada", _lagosId);
+
+        await TaskAsync(person, new DateOnly(2026, 6, 9), done: false);
+        await AssignAsync(person, "Fire safety", new DateOnly(2026, 6, 2), EnrollmentStatus.Enrolled);
+
+        IReadOnlyList<OutstandingActionDto> actions = await OutstandingAsync(provider, _lagosId);
+
+        Assert.Equal(2, actions.Count);
+        Assert.Equal(OutstandingActionKind.Training, actions[0].Kind);
+        Assert.Equal(OutstandingActionKind.OverdueTask, actions[1].Kind);
+    }
+
+    [SkippableFact]
+    public async Task AnotherBranchesOverdueTrainingIsNotListedHere()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid ada = await HireAsync(provider, "Ada", _lagosId);
+        Guid bisi = await HireAsync(provider, "Bisi", _abujaId);
+
+        await AssignAsync(ada, "Fire safety", new DateOnly(2026, 6, 2), EnrollmentStatus.Enrolled);
+        await AssignAsync(bisi, "Fire safety", new DateOnly(2026, 6, 2), EnrollmentStatus.Enrolled);
+
+        OutstandingActionDto action = Assert.Single(
+            await OutstandingAsync(provider, _lagosId));
+
+        Assert.Contains("Ada", action.Owner, StringComparison.Ordinal);
+    }
+
     private static async Task<IReadOnlyList<OutstandingActionDto>> OutstandingAsync(
         ServiceProvider provider,
         Guid branchId)
@@ -818,6 +908,44 @@ public class BranchFiguresServiceTests(PostgresFixture fixture)
             StartDate = from,
             EndDate = to,
             NotifiedAt = new DateTimeOffset(from.ToDateTime(new TimeOnly(8, 0)), TimeSpan.Zero),
+        });
+
+        await seed.SaveChangesAsync();
+    }
+
+    // An enrolment with a deadline on it, which is what the outstanding list reads. The
+    // course carries the title so the branch is told which training is late rather than
+    // that some training is.
+    private async Task AssignAsync(
+        Guid employeeId,
+        string title,
+        DateOnly? dueOn,
+        EnrollmentStatus status)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid courseId = Guid.NewGuid();
+
+        seed.Courses.Add(new Course
+        {
+            Id = courseId,
+            TenantId = _tenantId,
+            Title = title,
+            Category = CourseCategory.Compliance,
+            IsMandatory = true,
+        });
+
+        seed.CourseEnrollments.Add(new CourseEnrollment
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            CourseId = courseId,
+            EmployeeId = employeeId,
+            Status = status,
+            Progress = status == EnrollmentStatus.Completed ? 100 : 20,
+            EnrolledOn = new DateOnly(2026, 5, 1),
+            DueOn = dueOn,
+            CompletedOn = status == EnrollmentStatus.Completed ? dueOn : null,
         });
 
         await seed.SaveChangesAsync();

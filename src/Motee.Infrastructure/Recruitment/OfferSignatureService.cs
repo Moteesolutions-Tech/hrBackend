@@ -77,7 +77,25 @@ internal sealed class OfferSignatureService(
 
         dbContext.OfferSignatures.Add(signature);
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The candidate signed the outstanding link while this one was being issued.
+            // Their signature stands, so the revocation it lost to is dropped and the new
+            // link is written on its own — which is what HR asked for, and leaves the
+            // signed letter on file beside it.
+            //
+            // One retry and no loop: the second pass finds nothing live to revoke, so
+            // there is nothing left to lose a race with.
+            dbContext.ChangeTracker.Clear();
+
+            dbContext.OfferSignatures.Add(signature);
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
 
         return OfferSignatureLinkResult.Ok(
             token, await DescribeAsync(signature, offer, cancellationToken));
@@ -132,7 +150,20 @@ internal sealed class OfferSignatureService(
             return OfferSignatureResultCode.NoLiveLink;
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The candidate signed it while this was being withdrawn. Their signature
+            // stands — a row that is both signed and revoked tells no screen which to
+            // believe — and HR is told there was nothing live left to withdraw, which is
+            // the truth: the link had been used.
+            dbContext.ChangeTracker.Clear();
+
+            return OfferSignatureResultCode.NoLiveLink;
+        }
 
         return OfferSignatureResultCode.Succeeded;
     }

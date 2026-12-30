@@ -121,6 +121,17 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         Respond(await offboarding.CompleteExitInterviewAsync(
             id, request?.Notes, request?.WouldRecommend, cancellationToken));
 
+    // PUT rather than POST: the answer is set and can be set back to undecided, and
+    // sending it twice leaves the record where one send would.
+    [HttpPut("{id:guid}/rehire")]
+    [ProducesResponseType<OffboardingDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> DecideRehire(
+        Guid id,
+        RehireDecisionRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(await offboarding.DecideRehireAsync(id, request, cancellationToken));
+
     [HttpPost("{id:guid}/exit-documents")]
     [ProducesResponseType<OffboardingDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
@@ -230,7 +241,9 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         // the actions that are permitted.
         OffboardingOutcome.NotAllowed =>
             "That is not possible for this record in its current state.",
-        OffboardingOutcome.ReasonRequired => "A reason is required when turning down an exit.",
+        OffboardingOutcome.ReasonRequired =>
+            "A reason is required when turning down an exit, and when recording that "
+            + "somebody would not be re-employed.",
 
         // Names the chain rather than only refusing, because the caller has a button in
         // front of them that looks like it should work: the approval is on the record

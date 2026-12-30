@@ -28,9 +28,41 @@ internal static class RowVersions
 {
     private const string Property = "xmin";
 
+    // The guarded form needs a name of its own: see Guard.
+    private const string Version = "RowVersion";
+
     // Called from the entity configuration. The column is a system column, so nothing
     // is created and nothing has to be kept up to date.
     public static void Track<T>(EntityTypeBuilder<T> builder)
+        where T : class =>
+        Map(builder);
+
+    // The same column, but checked on every write rather than only when a form sends a
+    // token — so an update against a row that has moved is refused by the database, and
+    // the caller is told rather than quietly winning.
+    //
+    // The opposite trade-off from Track, and only for records where every writer wants
+    // it. Track exists because a concurrency token would fail the many internal writes
+    // that never came from a form and have no version to compare; an offer signature has
+    // three writers in total — issue, withdraw and sign — and all three are the kind of
+    // write that must lose to whoever got there first. A candidate's signature is the
+    // one row in the product that exists to be evidence, so "the last write wins" is the
+    // wrong rule for it: the first does.
+    // Its own property name, mapped to the same system column, rather than reusing
+    // Map's. A shadow property called "xmin" that is also marked a concurrency token is
+    // dropped from the model without a word — the configuration reads as though the
+    // guard is there and at runtime it is not — and UseXminAsConcurrencyToken, which
+    // used to do this, was removed in Npgsql 7. This is the shape its release notes
+    // replaced it with.
+    public static void Guard<T>(EntityTypeBuilder<T> builder)
+        where T : class =>
+        builder.Property<uint>(Version)
+            .HasColumnName(Property)
+            .HasColumnType("xid")
+            .ValueGeneratedOnAddOrUpdate()
+            .IsConcurrencyToken();
+
+    private static PropertyBuilder<uint> Map<T>(EntityTypeBuilder<T> builder)
         where T : class =>
         builder.Property<uint>(Property)
             .HasColumnName(Property)

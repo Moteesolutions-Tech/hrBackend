@@ -85,6 +85,26 @@ public class OffboardingRecord : ITenantScoped
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; set; }
 
+    // Whether the company would have this person back. The employer's side of the
+    // question above, and a different one: somebody can leave on good terms and still
+    // not be welcome back in the role they held.
+    //
+    // Three states for the same reason as the recommendation — not decided, yes, no —
+    // because a default of false marks every leaver nobody has got round to assessing
+    // as barred, and the list recruitment reads is the barred one.
+    public bool? RehireEligible { get; set; }
+
+    // Why. Required when the answer is no, by the same rule as DecisionReason: a leaver
+    // shut out of every future vacancy with no stated reason is a decision nobody can
+    // defend when it is challenged, and it will be.
+    public string? RehireNote { get; set; }
+
+    // Who decided and when, kept per decision like the approval above. HR's own
+    // register is read by several people and this is the field with consequences.
+    public Guid? RehireDecidedByUserId { get; set; }
+
+    public DateTimeOffset? RehireDecidedAt { get; set; }
+
     public required DateTimeOffset UpdatedAt { get; set; }
 }
 

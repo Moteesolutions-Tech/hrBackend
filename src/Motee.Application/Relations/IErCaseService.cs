@@ -1,5 +1,6 @@
 using Motee.Application.Common;
 using Motee.Application.Files;
+using Motee.Domain.Authorization;
 using Motee.Domain.Files;
 using Motee.Domain.Relations;
 
@@ -25,6 +26,19 @@ public interface IErCaseService
     // which needs no module grant: somebody must be able to raise a grievance
     // about their own manager.
     Task<PagedResult<CaseRowDto>> MineAsync(
+        CaseQuery query,
+        CancellationToken cancellationToken = default);
+
+    // One named employee's file, for the two tabs on their record. Null where the
+    // viewer's scope does not reach them, which the route answers as not found:
+    // holding the grievances key says the caller may read grievances, not whose.
+    //
+    // The subject is pinned from this argument rather than taken off the query, so a
+    // caller cannot name somebody else in the query string and be checked against the
+    // id in the route.
+    Task<PagedResult<CaseRowDto>?> ForEmployeeAsync(
+        Viewer viewer,
+        Guid employeeId,
         CaseQuery query,
         CancellationToken cancellationToken = default);
 

@@ -516,6 +516,23 @@ internal sealed class ReportService(
             return SavedReportResult.Refused(SavedReportRefusal.DefinitionTooLarge);
         }
 
+        // The other side of the rule ScheduleAsync already applies. A report with a
+        // delivery on it holds only filters a delivered file can carry, and until now
+        // that bound when the schedule was set and not when the report was edited — so a
+        // plain report could be scheduled and then filtered into one the runner skips
+        // every month in silence.
+        //
+        // Only when a schedule exists: a report nobody delivers keeps every filter the
+        // Studio can express, which is most of them.
+        if (id is Guid scheduled
+            && UndeliverableIn(definition) is string lost
+            && await dbContext.ReportDeliveries.AnyAsync(
+                delivery => delivery.SavedReportId == scheduled, cancellationToken))
+        {
+            return SavedReportResult.Refused(
+                SavedReportRefusal.ScheduledReportNeedsPlainFilters, lost);
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
         SavedReport row;
 
@@ -840,10 +857,15 @@ internal sealed class ReportService(
     // Shared by the schedule and the runner: the report can be edited after a schedule is
     // set, so the check cannot live only at setup — see ReportDeliveryRunner, which skips
     // rather than sending a file that answers a different question from the report.
-    internal static string? UndeliverableFilter(SavedReport report)
+    internal static string? UndeliverableFilter(SavedReport report) =>
+        UndeliverableIn(report.Definition);
+
+    // The same question of a definition that is not on a row yet, which is what a save
+    // has: the point of asking is to refuse before it is stored.
+    private static string? UndeliverableIn(string? definition)
     {
         (IReadOnlyList<ReportFilterClause> clauses, ReportFilterMatch match) =
-            ReportDefinitionJson.Read(report.Definition);
+            ReportDefinitionJson.Read(definition);
 
         return ReportFilters.CannotBeDelivered(clauses, match) is [string first, ..]
             ? first

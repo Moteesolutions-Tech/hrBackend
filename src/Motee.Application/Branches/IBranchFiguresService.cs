@@ -37,6 +37,17 @@ public interface IBranchFiguresService
         Guid branchId,
         Viewer viewer,
         CancellationToken cancellationToken = default);
+
+    // Which branches this caller may be told about at all.
+    //
+    // Exposed because asking the figures for a branch outside your reach is refused
+    // rather than answered empty, which is right for a screen and wrong for a scheduled
+    // report: a regional report naming five sites, sent to somebody who manages one,
+    // should produce their one site rather than failing. The sender narrows the list
+    // through this first.
+    Task<IReadOnlyList<Guid>> ReachableAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 }
 
 public enum OutstandingActionKind
@@ -49,6 +60,9 @@ public enum OutstandingActionKind
     OpenGrievance,
 
     Document,
+
+    // Assigned training whose deadline has passed and which has not been completed.
+    Training,
 }
 
 public sealed record OutstandingActionDto

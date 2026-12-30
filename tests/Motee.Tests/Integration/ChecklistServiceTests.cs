@@ -5,6 +5,7 @@ using Motee.Application.Checklists;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Checklists;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
@@ -316,7 +317,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         ChecklistItemDto added = await AddedAsync(provider, Task());
 
         await Checklist(provider).CompleteAsync(
-            employeeId, added.Id, new ChecklistCompletionRequest());
+            Viewer.Everything, employeeId, added.Id, new ChecklistCompletionRequest());
 
         ChecklistResult result = await Checklist(provider).DeleteItemAsync(added.Id);
 
@@ -340,7 +341,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
 
         Guid employeeId = await HireAsync(provider, "Emeka", new DateOnly(2026, 1, 15));
 
-        EmployeeChecklistDto? checklist = await Checklist(provider).ForEmployeeAsync(employeeId);
+        EmployeeChecklistDto? checklist = await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId);
 
         Assert.NotNull(checklist);
         Assert.Equal(ChecklistSeeds.All.Count, checklist.Tasks.Count);
@@ -376,7 +377,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
             await update.SaveChangesAsync();
         }
 
-        EmployeeChecklistDto? checklist = await Checklist(provider).ForEmployeeAsync(employeeId);
+        EmployeeChecklistDto? checklist = await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId);
 
         Assert.Equal(
             new DateOnly(2026, 2, 23),
@@ -393,13 +394,13 @@ public class ChecklistServiceTests(PostgresFixture fixture)
 
         Guid employeeId = await HireAsync(provider, "Emeka");
 
-        int before = (await Checklist(provider).ForEmployeeAsync(employeeId))!.Tasks.Count;
+        int before = (await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId))!.Tasks.Count;
 
         await AddedAsync(provider, Task());
 
         Assert.Equal(
             before + 1,
-            (await Checklist(provider).ForEmployeeAsync(employeeId))!.Tasks.Count);
+            (await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId))!.Tasks.Count);
     }
 
     [SkippableFact]
@@ -416,7 +417,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         await Checklist(provider).RetireItemAsync(added.Id);
 
         Assert.DoesNotContain(
-            (await Checklist(provider).ForEmployeeAsync(employeeId))!.Tasks,
+            (await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId))!.Tasks,
             task => task.Item.Id == added.Id);
     }
 
@@ -427,7 +428,8 @@ public class ChecklistServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        Assert.Null(await Checklist(provider).ForEmployeeAsync(Guid.NewGuid()));
+        Assert.Null(await Checklist(provider)
+            .ForEmployeeAsync(Viewer.Everything, Guid.NewGuid()));
     }
 
     // Overdue needs a deadline to be late against, and a starter with no start
@@ -451,7 +453,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
             await update.SaveChangesAsync();
         }
 
-        EmployeeChecklistDto? checklist = await Checklist(provider).ForEmployeeAsync(employeeId);
+        EmployeeChecklistDto? checklist = await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId);
 
         Assert.All(checklist!.Tasks, task =>
         {
@@ -477,6 +479,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         ChecklistItemDto orientation = await SeededAsync(provider, "HR orientation session");
 
         ChecklistResult result = await Checklist(provider).CompleteAsync(
+            Viewer.Everything,
             employeeId,
             orientation.Id,
             new ChecklistCompletionRequest { Note = "Ran through the handbook." });
@@ -506,6 +509,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         ChecklistItemDto item = await SeededAsync(provider, "Set up workstation and accounts");
 
         ChecklistResult result = await Checklist(provider).CompleteAsync(
+            Viewer.Everything,
             employeeId,
             item.Id,
             new ChecklistCompletionRequest { CompletedOn = new DateOnly(2026, 1, 15) });
@@ -529,10 +533,13 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         ChecklistItemDto item = await SeededAsync(provider, "HR orientation session");
 
         await Checklist(provider).CompleteAsync(
-            employeeId, item.Id, new ChecklistCompletionRequest());
+            Viewer.Everything, employeeId, item.Id, new ChecklistCompletionRequest());
 
         ChecklistResult again = await Checklist(provider).CompleteAsync(
-            employeeId, item.Id, new ChecklistCompletionRequest { Note = "Second pass." });
+            Viewer.Everything,
+            employeeId,
+            item.Id,
+            new ChecklistCompletionRequest { Note = "Second pass." });
 
         Assert.True(again.Succeeded);
         Assert.Equal(1, again.Checklist!.Hire.Progress.Completed);
@@ -555,9 +562,10 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         ChecklistItemDto item = await SeededAsync(provider, "HR orientation session");
 
         await Checklist(provider).CompleteAsync(
-            employeeId, item.Id, new ChecklistCompletionRequest());
+            Viewer.Everything, employeeId, item.Id, new ChecklistCompletionRequest());
 
-        ChecklistResult cleared = await Checklist(provider).ClearAsync(employeeId, item.Id);
+        ChecklistResult cleared =
+            await Checklist(provider).ClearAsync(Viewer.Everything, employeeId, item.Id);
 
         Assert.True(cleared.Succeeded);
         Assert.Equal(0, cleared.Checklist!.Hire.Progress.Completed);
@@ -575,7 +583,10 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         Assert.Equal(
             ChecklistOutcome.EmployeeNotFound,
             (await Checklist(provider).CompleteAsync(
-                Guid.NewGuid(), item.Id, new ChecklistCompletionRequest())).Outcome);
+                Viewer.Everything,
+                Guid.NewGuid(),
+                item.Id,
+                new ChecklistCompletionRequest())).Outcome);
     }
 
     [SkippableFact]
@@ -592,10 +603,11 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         foreach (ChecklistItemDto item in items.Where(row => row.IsRequired))
         {
             await Checklist(provider).CompleteAsync(
-                employeeId, item.Id, new ChecklistCompletionRequest());
+                Viewer.Everything, employeeId, item.Id, new ChecklistCompletionRequest());
         }
 
-        EmployeeChecklistDto checklist = (await Checklist(provider).ForEmployeeAsync(employeeId))!;
+        EmployeeChecklistDto checklist =
+            (await Checklist(provider).ForEmployeeAsync(Viewer.Everything, employeeId))!;
 
         Assert.Equal(ChecklistProgressState.Completed, checklist.Hire.Progress.State);
 
@@ -618,7 +630,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
         ChecklistItemDto item = await SeededAsync(provider, "HR orientation session");
 
         await Checklist(provider).CompleteAsync(
-            employeeId, item.Id, new ChecklistCompletionRequest());
+            Viewer.Everything, employeeId, item.Id, new ChecklistCompletionRequest());
 
         ChecklistHireDto hire = Assert.Single(
             (await Checklist(provider).HiresAsync(new ChecklistHireQuery())).Items);
@@ -672,7 +684,7 @@ public class ChecklistServiceTests(PostgresFixture fixture)
             (await Checklist(provider).ListItemsAsync()).Where(row => row.IsRequired))
         {
             await Checklist(provider).CompleteAsync(
-                finished, item.Id, new ChecklistCompletionRequest());
+                Viewer.Everything, finished, item.Id, new ChecklistCompletionRequest());
         }
 
         PagedResult<ChecklistHireDto> done = await Checklist(provider).HiresAsync(

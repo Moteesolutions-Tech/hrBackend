@@ -1,14 +1,18 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Motee.Application.Auth;
+using Motee.Application.Branches;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Exports;
 using Motee.Application.Notifications;
 using Motee.Application.Reports;
 using Motee.Application.Tenancy;
+using Motee.Domain.Authorization;
+using Motee.Domain.Branches;
 using Motee.Domain.Exports;
 using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
@@ -21,6 +25,7 @@ internal sealed class ExportRunner(
     MoteeDbContext dbContext,
     IEmployeeService employees,
     Reports.ReportRowProviders reports,
+    IBranchFiguresService figures,
     IFileStorage storage,
     IEmailDispatcher email,
     Common.AppLinks links,
@@ -108,9 +113,145 @@ internal sealed class ExportRunner(
     private async Task<Built> BuildAsync(
         ExportJob job,
         CancellationToken cancellationToken) =>
-        job.Kind.StartsWith(ExportService.ReportKindPrefix, StringComparison.Ordinal)
-            ? await BuildReportAsync(job, cancellationToken)
-            : await BuildEmployeesAsync(job, cancellationToken);
+        job.Kind switch
+        {
+            ExportService.BranchReportKind => await BuildBranchReportAsync(job, cancellationToken),
+            _ => job.Kind.StartsWith(ExportService.ReportKindPrefix, StringComparison.Ordinal)
+                ? await BuildReportAsync(job, cancellationToken)
+                : await BuildEmployeesAsync(job, cancellationToken),
+        };
+
+    // A branch KPI summary: one row per branch the recipient reaches, a column per
+    // indicator the schedule asked for, and the company's own together-row at the foot.
+    //
+    // Through the same figures engine the screen reads, under the recipient's own scope
+    // as it was resolved when the send was queued. A branch manager's copy has their
+    // branches in it and nobody else's, which is the whole reason the scope travels with
+    // the job.
+    private async Task<Built> BuildBranchReportAsync(
+        ExportJob job,
+        CancellationToken cancellationToken)
+    {
+        BranchReportExportFilters filters =
+            JsonSerializer.Deserialize<BranchReportExportFilters>(job.Filters, SerializerOptions)!;
+
+        BranchFiguresResult result = await figures.FiguresAsync(
+            new BranchFiguresRequest
+            {
+                BranchIds = filters.BranchIds,
+                Ranges = [new FigureRangeRequest { Start = filters.From, End = filters.To }],
+            },
+            Viewer.Of(filters.Scope, filters.ViewerEmployeeId),
+            cancellationToken);
+
+        // Thrown rather than written empty, matching the report path. A refusal here can
+        // only mean a branch was deleted between queueing and running, and a file of
+        // nothing but a header would look like an answer.
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Branch report could not be built: {result.Refusal}.");
+        }
+
+        BranchFigurePeriodDto period = result.Figures!.Ranges[0];
+
+        // The indicators the schedule asked for, in the enum's own order so two sends of
+        // the same report have their columns in the same places.
+        List<BranchKpi> kpis =
+        [
+            .. Enum.GetValues<BranchKpi>().Where(kpi => filters.Kpis.Contains(kpi)),
+        ];
+
+        List<string> header = ["Branch", "Headcount", "Tasks completed"];
+        header.AddRange(kpis.Select(Label));
+        header.Add("Score");
+
+        List<IReadOnlyList<string?>> rows =
+        [
+            .. period.Branches.Select(branch => Line(branch, branch.BranchName, kpis)),
+
+            // The company together, from everybody's records rather than the mean of the
+            // rows above: a branch of two and a branch of two hundred do not contribute
+            // equally, and an average of the two rates says they do.
+            Line(period.Together, "All branches", kpis),
+        ];
+
+        string subject = $"branch-report-{filters.PeriodLabel}"
+            .Replace(' ', '-')
+            .Replace('–', '-');
+
+        return filters.Format == BranchReportFormat.Xlsx
+            ? new Built
+            {
+                Bytes = ReportWorkbookWriter.WriteRows(filters.PeriodLabel, header, rows),
+                Rows = rows.Count,
+                Subject = subject,
+                Format = ReportExportFormat.Xlsx,
+            }
+            : Built.Text(
+                Delimited(header, rows), rows.Count, subject, ReportExportFormat.Csv);
+    }
+
+    // One branch's line. Null where an indicator has no records behind it, which is not
+    // nought: a branch with no tasks has no completion rate, and a nought would rank it
+    // last for having nothing to do.
+    private static IReadOnlyList<string?> Line(
+        BranchFigureRowDto row,
+        string? name,
+        IReadOnlyList<BranchKpi> kpis)
+    {
+        List<string?> line =
+        [
+            name ?? "Unnamed branch",
+            row.Headcount.ToString(CultureInfo.InvariantCulture),
+            row.TasksCompleted.ToString(CultureInfo.InvariantCulture),
+        ];
+
+        line.AddRange(kpis.Select(kpi =>
+            row.Values.GetValueOrDefault(kpi)?.ToString(CultureInfo.InvariantCulture)));
+
+        line.Add(row.Score?.ToString(CultureInfo.InvariantCulture));
+
+        return line;
+    }
+
+    // Spaced out from the enum, because the recipient reads this one and "SicknessRate"
+    // is not a column heading anybody wrote.
+    private static string Label(BranchKpi kpi) => kpi switch
+    {
+        BranchKpi.TaskCompletion => "Task completion %",
+        BranchKpi.OverdueTasks => "Overdue tasks",
+        BranchKpi.Attendance => "Attendance %",
+        BranchKpi.Punctuality => "Punctuality %",
+        BranchKpi.Training => "Training %",
+        BranchKpi.Compliance => "Compliance %",
+        BranchKpi.SicknessRate => "Sickness %",
+        BranchKpi.Issues => "Open issues",
+        BranchKpi.Staffing => "Staffing %",
+        BranchKpi.Rating => "Rating",
+        _ => kpi.ToString(),
+    };
+
+    private static string Delimited(
+        IReadOnlyList<string> header,
+        IReadOnlyList<IReadOnlyList<string?>> rows)
+    {
+        StringBuilder csv = new();
+
+        csv.AppendLine(string.Join(',', header.Select(Quoted)));
+
+        foreach (IReadOnlyList<string?> row in rows)
+        {
+            csv.AppendLine(string.Join(',', row.Select(cell => Quoted(cell ?? string.Empty))));
+        }
+
+        return csv.ToString();
+    }
+
+    // Quoted whatever it holds. A branch called "Ikeja, Lagos" splits a line otherwise,
+    // and a figure that is already safe is no worse for the quotes.
+    private static string Quoted(string value) =>
+        $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
     // One finished export: the bytes, how many rows went into them, what to call the
     // file and which format it actually is.

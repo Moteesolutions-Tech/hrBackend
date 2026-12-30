@@ -96,6 +96,20 @@ internal sealed class RecurringJobRegistrar(
                     job => job.RunAsync(CancellationToken.None),
                     "50 * * * *");
 
+                // Hourly and per company, because a weekly branch report due on Monday has
+                // to leave on Monday where the company is. Five past, keeping it off the
+                // minute every other per-tenant sweep uses.
+                //
+                // The send-at time on a schedule is not honoured to the minute: this
+                // reads whole days, so a report set for 07:00 goes out on the first pass
+                // of its due day rather than at seven exactly. Deliberate for now — the
+                // alternative is a per-tenant time comparison on every hourly pass — and
+                // the day is the part a reader notices.
+                recurringJobs.AddOrUpdate<BranchReportJob>(
+                    BranchReportJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "5 * * * *");
+
                 // Hourly and per company for the same reason: a role scheduled for Monday
                 // has to go live on Monday where the company is. Quarter past, keeping
                 // the per-tenant sweeps a quarter of an hour apart from each other.

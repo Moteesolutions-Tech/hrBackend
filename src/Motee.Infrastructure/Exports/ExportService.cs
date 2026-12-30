@@ -51,6 +51,11 @@ internal sealed class ExportService(
     // runner branches on this.
     public const string ReportKindPrefix = "report:";
 
+    // Its own kind rather than a dataset under the prefix above: the figures are ten
+    // derived indicators per branch rather than rows of a table, so the filters shape and
+    // the writer are both different. The runner branches on this first.
+    public const string BranchReportKind = "branch-report";
+
     public async Task<ExportJobDto> RequestReportExportAsync(
         Motee.Application.Reports.ReportExportFilters filters,
         CancellationToken cancellationToken = default)
@@ -94,6 +99,37 @@ internal sealed class ExportService(
 
             // The recipient, not whoever built the schedule. /exports reads scope to this,
             // so it is what makes the download theirs alone.
+            RequestedByUserId = recipient.UserId,
+            RequestedByEmail = recipient.Email,
+            ReportDeliveryId = recipient.DeliveryId,
+            ReportName = recipient.ReportName,
+            Filters = JsonSerializer.Serialize(filters, SerializerOptions),
+            Status = ExportStatus.Queued,
+            CreatedAt = now,
+        };
+
+        dbContext.ExportJobs.Add(job);
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        queue.Enqueue(job.Id);
+
+        return ToDto(job);
+    }
+
+    public async Task<ExportJobDto> RequestBranchReportExportAsync(
+        Motee.Application.Branches.BranchReportExportFilters filters,
+        ScheduledExportFor recipient,
+        CancellationToken cancellationToken = default)
+    {
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        ExportJob job = new()
+        {
+            Id = Guid.NewGuid(),
+            Kind = BranchReportKind,
+
+            // Null for an outside address, which is how the runner knows to mail a signed
+            // storage link rather than a link into an app they have no account for.
             RequestedByUserId = recipient.UserId,
             RequestedByEmail = recipient.Email,
             ReportDeliveryId = recipient.DeliveryId,

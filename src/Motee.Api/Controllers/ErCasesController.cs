@@ -265,27 +265,48 @@ public class ErCasesController(IErCaseService cases) : ApiControllerBase
     // The two tabs on an employee's record, each under its own key. An appeal
     // or an investigation shows on both rather than one of them hiding a case
     // that plainly concerns the person.
+    //
+    // Both narrowed to the caller's reach inside the service. Holding the key says they
+    // may read grievances, not whose — and an id in a route is not an access rule, since
+    // ids travel in links, logs and other endpoints' responses. This is also how
+    // somebody reads their own file, so gating it above the floor would take that away.
     [HttpGet("/api/v{version:apiVersion}/employees/{employeeId:guid}/grievances")]
     [ProducesResponseType<PagedResult<CaseRowDto>>(StatusCodes.Status200OK)]
     [RequiresPermission("employee.grievances", PermissionAction.View)]
-    public async Task<IActionResult> Grievances(
+    public Task<IActionResult> Grievances(
         Guid employeeId,
         [FromQuery] CaseQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await cases.ListAsync(
-            query with { SubjectEmployeeId = employeeId, Group = CaseGroup.Grievance },
-            cancellationToken));
+        ForEmployee(employeeId, query, CaseGroup.Grievance, cancellationToken);
 
     [HttpGet("/api/v{version:apiVersion}/employees/{employeeId:guid}/disciplinaries")]
     [ProducesResponseType<PagedResult<CaseRowDto>>(StatusCodes.Status200OK)]
     [RequiresPermission("employee.disciplinary", PermissionAction.View)]
-    public async Task<IActionResult> Disciplinaries(
+    public Task<IActionResult> Disciplinaries(
         Guid employeeId,
         [FromQuery] CaseQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await cases.ListAsync(
-            query with { SubjectEmployeeId = employeeId, Group = CaseGroup.Disciplinary },
-            cancellationToken));
+        ForEmployee(employeeId, query, CaseGroup.Disciplinary, cancellationToken);
+
+    // Out of reach answers as not found, matching how a restricted case already answers:
+    // that a file exists about somebody is itself the confidential part.
+    private async Task<IActionResult> ForEmployee(
+        Guid employeeId,
+        CaseQuery query,
+        CaseGroup group,
+        CancellationToken cancellationToken)
+    {
+        PagedResult<CaseRowDto>? rows = await cases.ForEmployeeAsync(
+            Caller(),
+            employeeId,
+            query with { Group = group },
+            cancellationToken);
+
+        return rows is null
+            ? Failure<PagedResult<CaseRowDto>>(
+                MoteeStatusCodes.NotFound, "Employee not found.")
+            : Ok(rows);
+    }
 
     private IActionResult Respond(CaseResult result, string message) =>
         result.Succeeded

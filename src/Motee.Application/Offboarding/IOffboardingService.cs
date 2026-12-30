@@ -69,6 +69,16 @@ public interface IOffboardingService
         Guid id,
         CancellationToken cancellationToken = default);
 
+    // Whether the company would have this person back.
+    //
+    // Deliberately not folded into UpdateAsync. It is recorded after the exit has
+    // completed, which is when every other write to the record is refused, and it is
+    // usually answered by somebody other than whoever filed the notice.
+    Task<OffboardingResult> DecideRehireAsync(
+        Guid id,
+        RehireDecisionRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<OffboardingOutcome> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 
     // ── handover ────────────────────────────────────────────────────────────
@@ -98,6 +108,17 @@ public interface IOffboardingService
         Guid stepId,
         bool completed,
         CancellationToken cancellationToken = default);
+}
+
+public sealed record RehireDecisionRequest
+{
+    // Null clears the answer back to "not decided", which is how a decision recorded in
+    // error is taken back. Not the same as a no, and the register counts them apart.
+    public bool? Eligible { get; init; }
+
+    // Required when the answer is no. Optional otherwise — "yes, no reservations" needs
+    // no essay, and demanding one would get "n/a" typed into every box.
+    public string? Note { get; init; }
 }
 
 public sealed record HandoverRequest
@@ -234,6 +255,10 @@ public sealed record OffboardingQuery : PagedQuery
     // "not asked".
     public bool? WouldRecommend { get; init; }
 
+    // Same three states, same reason. Recruitment reads this one: "who have we said we
+    // would take back" is the question a re-applying candidate raises.
+    public bool? RehireEligible { get; init; }
+
     public ExitReason? ExitReason { get; init; }
 
     public string? Search { get; init; }
@@ -318,6 +343,10 @@ public sealed record OffboardingListItemDto
     // On the list as well as the detail, because the leavers report charts the share
     // who would recommend and a report should not have to fetch each record to do it.
     public bool? ExitInterviewWouldRecommend { get; init; }
+
+    // On the row as well, so the register can badge it and HR can see at a glance which
+    // leavers still have no answer. The note is not here — that is read on the record.
+    public bool? RehireEligible { get; init; }
 
     public required DateTimeOffset InitiatedAt { get; init; }
 
@@ -422,6 +451,16 @@ public sealed record OffboardingDto
     public bool? ExitInterviewWouldRecommend { get; init; }
 
     public DateTimeOffset? ExitDocumentsGeneratedAt { get; init; }
+
+    // Whether the company would have them back, why, and who said so. Null means nobody
+    // has decided — not a no.
+    public bool? RehireEligible { get; init; }
+
+    public string? RehireNote { get; init; }
+
+    public Guid? RehireDecidedByUserId { get; init; }
+
+    public DateTimeOffset? RehireDecidedAt { get; init; }
 
     // The same four numbers as on the register row, so the exit form can disable the
     // complete button without a second call. The steps themselves come from the handover

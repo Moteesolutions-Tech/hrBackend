@@ -254,6 +254,44 @@ public class SicknessController(
                 MoteeStatusCodes.InvalidRequest, MessageFor(result.Refusal));
     }
 
+    // ── retention ───────────────────────────────────────────────────────────
+
+    // What clearing the old records would take. Read before the button is pressed: the
+    // delete that follows cannot be undone, and nobody should be asked to confirm a
+    // number they have not seen.
+    //
+    // Company-wide reach, like the rules it acts on and like the delete itself. A
+    // manager's view of their own team is not the place to be told how many of the
+    // company's health records are about to go.
+    [HttpGet("retention/preview")]
+    [ProducesResponseType<SicknessPurgeTally>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Administer, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> RetentionPreview(CancellationToken cancellationToken) =>
+        Ok(await settings.RetentionPreviewAsync(cancellationToken));
+
+    // Take it: the written medical detail and the attachments go from every absence past
+    // the company's retention period. The person, the dates, the kind of absence and
+    // everything a published figure was derived from stay.
+    //
+    // Administer rather than Delete, and never a job. The retention period is the
+    // company's own answer, and acting on it unprompted would delete health records on a
+    // timer nobody watched — so a person presses this, having seen the preview, and
+    // their name is on the audit entry.
+    [HttpPost("retention/purge")]
+    [ProducesResponseType<SicknessPurgeTally>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Administer, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> PurgeRetainedDetail(CancellationToken cancellationToken)
+    {
+        SicknessPurgeTally taken = await settings.PurgeRetainedDetailAsync(cancellationToken);
+
+        return Ok(
+            taken,
+            taken.Records == 0
+                ? "No absence records are past the retention period."
+                : $"Cleared the medical detail from {taken.Records} absence record(s) "
+                    + $"and deleted {taken.Documents} attachment(s).");
+    }
+
     // ── review cases ────────────────────────────────────────────────────────
 
     [HttpGet("reviews")]

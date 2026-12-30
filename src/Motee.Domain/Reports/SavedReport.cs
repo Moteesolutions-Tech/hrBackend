@@ -90,6 +90,17 @@ public enum SavedReportRefusal
     // The Studio's setup blob is past the cap. Opaque fields are the one place somebody
     // can park anything, so this one has a size and the others do not.
     DefinitionTooLarge,
+
+    // The report has a delivery schedule, and the filters being saved are ones a
+    // delivered file cannot carry — see ReportFilters.CannotBeDelivered for the three
+    // ways to get there.
+    //
+    // The same rule ScheduleAsync applies, enforced from the other side. Scheduling such
+    // a report was already refused; editing a scheduled report into one was not, and the
+    // result was a delivery that stopped arriving with nothing on any screen to say why.
+    // Carries the column, so the Studio can point at the row rather than saying the
+    // report is unsavable.
+    ScheduledReportNeedsPlainFilters,
 }
 
 public static class SavedReports

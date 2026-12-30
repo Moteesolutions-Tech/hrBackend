@@ -152,6 +152,23 @@ internal sealed class PublicOfferSignatureService(
         OfferSignature row = await dbContext.OfferSignatures
             .FirstAsync(candidate => candidate.Id == signature.Id, cancellationToken);
 
+        // Asked again, of the row about to be written rather than of the copy read
+        // before the letter was hashed and the drawing stored. Those two take long enough
+        // for another request to sign in between, and the check at the top of this method
+        // would still be reading its own snapshot from before it happened.
+        //
+        // The version token below catches the rest — the moment between this read and the
+        // save — but it cannot catch this, because a signature committed before this read
+        // is already in the version this row was loaded at.
+        if (Refusal(row, offer.Status) is PublicOfferOutcome taken)
+        {
+            dbContext.ChangeTracker.Clear();
+
+            await DiscardAsync(imageId, cancellationToken);
+
+            return PublicOfferSignResult.Failed(taken);
+        }
+
         row.SignedAt = now;
         row.SignedAs = OfferSignatures.Shorten(signedAs, OfferSignatures.LongestSignedAs);
         row.SignatureFileId = imageId;
@@ -162,13 +179,60 @@ internal sealed class PublicOfferSignatureService(
         row.SignedFileId = letterId;
         row.SignedFileHash = letterHash;
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Somebody signed this link between the check above and this write. The row
+            // carries a version token, so the database refused rather than letting the
+            // second signature replace the first — and the first is the one that counts.
+            //
+            // Re-read for the refusal rather than assuming AlreadySigned: the write could
+            // equally have lost to HR withdrawing the link, and sending a candidate to
+            // "you have already signed" when the offer was pulled is the wrong screen.
+            dbContext.ChangeTracker.Clear();
+
+            await DiscardAsync(imageId, cancellationToken);
+
+            return PublicOfferSignResult.Failed(
+                await RefusalNowAsync(signature.Id, offer.Status, cancellationToken));
+        }
 
         // The offer's own status is deliberately left alone. Signing a letter is not the
         // same act as accepting the job, and HR records the answer themselves — the
         // frontend keeps "Record their answer" as a separate step, and a signature that
         // silently moved a candidate to accepted would make that step a lie.
         return PublicOfferSignResult.Ok(now);
+    }
+
+    // Why the write lost, read fresh. Falls back to AlreadySigned rather than to a dead
+    // link: something took this row, and the row is gone from under us only if the offer
+    // was deleted outright, which the caller has already ruled out.
+    private async Task<PublicOfferOutcome> RefusalNowAsync(
+        Guid signatureId,
+        OfferStatus offer,
+        CancellationToken cancellationToken)
+    {
+        OfferSignature? current = await dbContext.OfferSignatures
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == signatureId, cancellationToken);
+
+        return current is null
+            ? PublicOfferOutcome.AlreadySigned
+            : Refusal(current, offer) ?? PublicOfferOutcome.AlreadySigned;
+    }
+
+    // The signature image stored for a signature that did not happen. Left behind it is
+    // a stranger's handwriting filed against somebody else's offer, so it goes with the
+    // attempt that produced it.
+    private async Task DiscardAsync(Guid? imageId, CancellationToken cancellationToken)
+    {
+        if (imageId is Guid id)
+        {
+            await files.DeleteAsync(id, Domain.Authorization.Viewer.Everything, cancellationToken);
+        }
     }
 
     // Why the link does not work, or null when it does.

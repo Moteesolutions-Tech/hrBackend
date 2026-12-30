@@ -1,4 +1,5 @@
 using Motee.Application.Common;
+using Motee.Domain.Authorization;
 using Motee.Domain.Checklists;
 
 namespace Motee.Application.Checklists;
@@ -50,17 +51,27 @@ public interface IChecklistService
         ChecklistHireQuery query,
         CancellationToken cancellationToken = default);
 
-    // One starter's tasks, resolved against their start date.
+    // One starter's tasks, resolved against their start date. Null where the
+    // viewer's scope does not reach them: the module grant says the caller may
+    // read checklists, not whose.
     Task<EmployeeChecklistDto?> ForEmployeeAsync(
+        Viewer viewer,
         Guid employeeId,
         CancellationToken cancellationToken = default);
 
     // The signed-in employee's own. Two of the eight seeded tasks are theirs
     // to do — compliance training and the probation form — and nothing else
     // tells them so.
+    //
+    // No viewer, because there is nothing to narrow: the id comes from the
+    // session rather than from the caller, so there is no other record this can
+    // be pointed at.
     Task<EmployeeChecklistDto?> MineAsync(CancellationToken cancellationToken = default);
 
+    // Narrowed before anything is written. A refused tick that still saved the
+    // row would leave the screen and the database disagreeing.
     Task<ChecklistResult> CompleteAsync(
+        Viewer viewer,
         Guid employeeId,
         Guid itemId,
         ChecklistCompletionRequest request,
@@ -69,6 +80,7 @@ public interface IChecklistService
     // Unticks it. A task marked done by mistake has to be undoable, or the
     // only way back is a database edit.
     Task<ChecklistResult> ClearAsync(
+        Viewer viewer,
         Guid employeeId,
         Guid itemId,
         CancellationToken cancellationToken = default);

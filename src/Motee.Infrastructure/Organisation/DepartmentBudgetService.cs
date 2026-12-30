@@ -1,7 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Organisation;
 using Motee.Application.Tenancy;
+using Motee.Domain.Common;
+using Motee.Domain.Compensation;
+using Motee.Domain.Employees;
+using Motee.Domain.Expenses;
 using Motee.Domain.Organisation;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Organisation;
@@ -130,6 +135,104 @@ internal sealed class DepartmentBudgetService(
             UnallocatedAmount = BudgetCategories.Amount(
                 department.BudgetMonthly, 100m - allocated),
         };
+    }
+
+    public async Task<IReadOnlyList<BudgetUsageRow>> UsageAsync(
+        CancellationToken cancellationToken = default)
+    {
+        List<BudgetedDepartment> departments = await dbContext.Departments
+            .AsNoTracking()
+            .Select(department => new BudgetedDepartment
+            {
+                Id = department.Id,
+                Name = department.Name,
+                BudgetMonthly = department.BudgetMonthly,
+            })
+            .ToListAsync(cancellationToken);
+
+        if (departments.Count == 0)
+        {
+            return [];
+        }
+
+        // Everybody with a department, whatever their status. A leaver's pay for the
+        // months they worked is money the department spent, and leaving them out would
+        // make a department look cheaper the more people left it.
+        List<BudgetedPerson> people = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.DepartmentId != null
+                && employee.Status != EmployeeStatus.Deleted)
+            .Select(employee => new BudgetedPerson
+            {
+                EmployeeId = employee.Id,
+                DepartmentId = employee.DepartmentId,
+                StartDate = employee.StartDate,
+                DateOfLeaving = employee.DateOfLeaving,
+            })
+            .ToListAsync(cancellationToken);
+
+        if (people.Count == 0)
+        {
+            return BudgetUsage.Of(departments, [], [], [], await TodayAsync(cancellationToken));
+        }
+
+        List<Guid> ids = [.. people.Select(person => person.EmployeeId)];
+
+        // Approved changes only. A raise still waiting on a chain is not money the
+        // department has spent, and a rejected one never will be.
+        List<BudgetedPay> pay = await dbContext.SalaryChanges
+            .AsNoTracking()
+            .Where(change => ids.Contains(change.EmployeeId)
+                && change.Status == SalaryChangeStatus.Approved)
+            .Select(change => new BudgetedPay
+            {
+                EmployeeId = change.EmployeeId,
+                EffectiveDate = change.EffectiveDate,
+                Amount = change.NewAmount,
+                Period = change.Period,
+                Currency = change.Currency,
+            })
+            .ToListAsync(cancellationToken);
+
+        // Reimbursed, not approved. Clearing the last step of the chain means the money
+        // has gone, and an approved claim nobody has paid yet is a commitment rather
+        // than a spend.
+        List<BudgetedExpense> expenses = await dbContext.ExpenseClaims
+            .AsNoTracking()
+            .Where(claim => ids.Contains(claim.EmployeeId)
+                && claim.Status == ExpenseStatus.Reimbursed)
+            .Select(claim => new BudgetedExpense
+            {
+                EmployeeId = claim.EmployeeId,
+                Amount = claim.Amount,
+                IncurredOn = claim.IncurredOn,
+                Currency = claim.Currency,
+            })
+            .ToListAsync(cancellationToken);
+
+        return BudgetUsage.Of(
+            departments, people, pay, expenses, await TodayAsync(cancellationToken));
+    }
+
+    // The company's own date. A figure headed "Jan–Dec" that turns over at midnight UTC
+    // puts Lagos into next year an hour early and keeps Auckland in the old one all day.
+    private async Task<DateOnly> TodayAsync(CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId)
+        {
+            return TenantClock.DayOf(timeProvider.GetUtcNow(), null);
+        }
+
+        // The whole Settings object: it is jsonb behind a value converter, so selecting
+        // a property of it does not reach the column. Scoped by id because tenants are
+        // not themselves tenant-scoped.
+        TenantSettings? settings = await dbContext.Tenants
+            .AsNoTracking()
+            .Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Settings)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return TenantClock.DayOf(timeProvider.GetUtcNow(), settings?.TimeZoneId);
     }
 
     private IOrderedQueryable<BudgetCategory> Ordered() => dbContext.BudgetCategories
