@@ -1,13 +1,16 @@
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Attendance;
 using Motee.Domain.Attendance;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
+using Motee.Infrastructure.Authorization;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Attendance;
 
 internal sealed class WorkScheduleService(
     MoteeDbContext dbContext,
+    EmployeeReach reach,
     TimeProvider timeProvider) : IWorkScheduleService
 {
     public async Task<IReadOnlyList<WorkScheduleDto>> ListAsync(
@@ -233,9 +236,14 @@ internal sealed class WorkScheduleService(
     public async Task<WorkScheduleOutcome> AssignAsync(
         Guid employeeId,
         Guid? scheduleId,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        Employee? employee = await dbContext.Employees
+        // Narrowed as well as permissioned. Asked of the viewer's own register rather
+        // than of the whole table, so somebody out of reach reads as not working here —
+        // the same answer the narrowed reads give, because confirming that an id belongs
+        // to a real colleague is itself a disclosure.
+        Employee? employee = await reach.Of(viewer)
             .FirstOrDefaultAsync(candidate => candidate.Id == employeeId, cancellationToken);
 
         if (employee is null)

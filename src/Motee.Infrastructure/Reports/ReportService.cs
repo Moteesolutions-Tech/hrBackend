@@ -435,7 +435,7 @@ internal sealed class ReportService(
             {
                 employee.Id,
                 Name = employee.FirstName + " " + employee.LastName,
-                Employed = employee.Status == EmployeeStatus.Active,
+                Employed = EmployeeLifecycle.InPost.Contains(employee.Status),
                 HasAccount = dbContext.TenantMemberships.Any(
                     membership => membership.EmployeeId == employee.Id
                         && membership.Status == MembershipStatus.Active),
@@ -670,6 +670,14 @@ internal sealed class ReportService(
             return ReportDeliveryResult.Failed(ReportDeliveryRefusal.ReportArchived);
         }
 
+        // Asked before the recipients, deliberately: this is a fact about the report
+        // rather than about who is on the list, and changing the list would not fix it.
+        if (UndeliverableFilter(report) is string undeliverable)
+        {
+            return ReportDeliveryResult.Refused(
+                ReportDeliveryRefusal.ReportHasRicherFilters, undeliverable);
+        }
+
         List<Guid> wanted = [.. request.RecipientEmployeeIds.Distinct()];
 
         if (ReportDeliveries.Check(wanted) is ReportDeliveryRefusal refusal
@@ -684,20 +692,32 @@ internal sealed class ReportService(
         // of the month, when nobody is watching.
         // Two queries for the whole list rather than two per person: fifty recipients would
         // otherwise be a hundred round trips to answer a question about fifty rows.
-        HashSet<Guid> employed =
-        [
-            .. await dbContext.Employees
-                .Where(employee => wanted.Contains(employee.Id))
-                .Select(employee => employee.Id)
-                .ToListAsync(cancellationToken),
-        ];
+        Dictionary<Guid, EmployeeStatus> employed = await dbContext.Employees
+            .Where(employee => wanted.Contains(employee.Id))
+            .ToDictionaryAsync(
+                employee => employee.Id, employee => employee.Status, cancellationToken);
 
-        List<Guid> strangers = [.. wanted.Where(id => !employed.Contains(id))];
+        List<Guid> strangers = [.. wanted.Where(id => !employed.ContainsKey(id))];
 
         if (strangers.Count > 0)
         {
             return ReportDeliveryResult.Failed(
                 ReportDeliveryRefusal.UnknownRecipient, strangers[0]);
+        }
+
+        // In post, not merely on file. Somebody who has not started or who has left has a
+        // row and may still have an account, so without this they were accepted here and
+        // skipped by the runner — a schedule that looked right and delivered to fewer
+        // people than it listed.
+        List<Guid> gone =
+        [
+            .. wanted.Where(id => !EmployeeLifecycle.InPost.Contains(employed[id])),
+        ];
+
+        if (gone.Count > 0)
+        {
+            return ReportDeliveryResult.Failed(
+                ReportDeliveryRefusal.RecipientNotInPost, gone[0]);
         }
 
         HashSet<Guid> withAccounts =
@@ -813,6 +833,22 @@ internal sealed class ReportService(
         CancellationToken cancellationToken) =>
         (await SchedulesAsync([savedReportId], cancellationToken))
             .GetValueOrDefault(savedReportId);
+
+    // The first filter a delivered file could not honour, or null when it can honour them
+    // all. Named rather than counted, so the panel can say which filter has to change.
+    //
+    // Shared by the schedule and the runner: the report can be edited after a schedule is
+    // set, so the check cannot live only at setup — see ReportDeliveryRunner, which skips
+    // rather than sending a file that answers a different question from the report.
+    internal static string? UndeliverableFilter(SavedReport report)
+    {
+        (IReadOnlyList<ReportFilterClause> clauses, ReportFilterMatch match) =
+            ReportDefinitionJson.Read(report.Definition);
+
+        return ReportFilters.CannotBeDelivered(clauses, match) is [string first, ..]
+            ? first
+            : null;
+    }
 
     private static readonly JsonSerializerOptions DefinitionJson = new(JsonSerializerDefaults.Web);
 

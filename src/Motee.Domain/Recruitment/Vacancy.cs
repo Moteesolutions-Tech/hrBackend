@@ -278,6 +278,17 @@ public class Vacancy : ITenantScoped
     // VacancyPostings.CheckFilters.
     public List<VacancyFilterConstraint> FilterConstraints { get; set; } = [];
 
+    // This role's own pipeline configuration: what each stage checks before somebody
+    // enters it, and the two automatic behaviours.
+    //
+    // Deliberately holds no enabled flag. Which of the five stages this role runs is
+    // Stages above, read through RecruitmentPipeline.StagesFor, and that stays the one
+    // answer to the question — see the note at the top of RecruitmentFlow.cs.
+    //
+    // Empty means every stage is manual with no gates, which is what a role that has
+    // never opened the flow builder should do.
+    public List<FlowStage> Flow { get; set; } = [];
+
     // The careers link. Random, URL-safe, and stored in clear rather than hashed,
     // unlike an invitation token — this one is printed on LinkedIn and handed around, so
     // it is not a secret and the endpoint has to find a vacancy by it.

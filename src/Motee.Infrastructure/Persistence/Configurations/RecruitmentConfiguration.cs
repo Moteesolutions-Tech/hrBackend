@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -13,6 +14,60 @@ namespace Motee.Infrastructure.Persistence.Configurations;
 internal static class RecruitmentJson
 {
     public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+
+    // The same, but writing enums as their names.
+    //
+    // For anything whose stored shape contains a stage or a field type. Vacancy.Stages
+    // spells its own members out by hand for this reason: inserting a member into an enum
+    // later silently repoints every stored ordinal, and a flow configured for the
+    // interview stage would come back configured for whatever took its number.
+    //
+    // Only for new columns. Switching an existing one over would need the rows migrating,
+    // and every column already holding an ordinal is left alone.
+    public static readonly JsonSerializerOptions Named = Build();
+
+    private static JsonSerializerOptions Build()
+    {
+        JsonSerializerOptions options = new(JsonSerializerDefaults.Web);
+
+        options.Converters.Add(new JsonStringEnumConverter());
+
+        return options;
+    }
+
+    // A list whose items contain an enum. Same as AsJsonb, on the Named options.
+    public static void AsNamedJsonb<TEntity, TItem>(PropertyBuilder<List<TItem>> property)
+        where TEntity : class =>
+        property
+            .HasColumnType("jsonb")
+            .HasConversion(
+                value => JsonSerializer.Serialize(value, Named),
+                json => JsonSerializer.Deserialize<List<TItem>>(json, Named)!,
+                new ValueComparer<List<TItem>>(
+                    (left, right) => JsonSerializer.Serialize(left, Named)
+                        == JsonSerializer.Serialize(right, Named),
+                    value => JsonSerializer.Serialize(value, Named).GetHashCode(),
+                    value => JsonSerializer.Deserialize<List<TItem>>(
+                        JsonSerializer.Serialize(value, Named), Named)!))
+            .IsRequired();
+
+    // A map keyed by an enum. The key is written as its name too, so the stored object
+    // reads as {"interview": {...}} rather than {"1": {...}}.
+    public static void AsNamedJsonb<TKey, TValue>(
+        PropertyBuilder<Dictionary<TKey, TValue>> property)
+        where TKey : notnull =>
+        property
+            .HasColumnType("jsonb")
+            .HasConversion(
+                value => JsonSerializer.Serialize(value, Named),
+                json => JsonSerializer.Deserialize<Dictionary<TKey, TValue>>(json, Named)!,
+                new ValueComparer<Dictionary<TKey, TValue>>(
+                    (left, right) => JsonSerializer.Serialize(left, Named)
+                        == JsonSerializer.Serialize(right, Named),
+                    value => JsonSerializer.Serialize(value, Named).GetHashCode(),
+                    value => JsonSerializer.Deserialize<Dictionary<TKey, TValue>>(
+                        JsonSerializer.Serialize(value, Named), Named)!))
+            .IsRequired();
 
     public static void AsJsonb<TEntity, TItem>(
         PropertyBuilder<List<TItem>> property)
@@ -147,6 +202,12 @@ internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
         RecruitmentJson.AsJsonb<Vacancy, VacancyFilterConstraint>(
             builder.Property(vacancy => vacancy.FilterConstraints));
 
+        // On the Named options: a FlowStage holds a stage type and the field types of any
+        // quiz questions, and both have to survive a member being inserted into their
+        // enum. Stages above spells its members out by hand for exactly this reason.
+        RecruitmentJson.AsNamedJsonb<Vacancy, FlowStage>(
+            builder.Property(vacancy => vacancy.Flow));
+
         builder.Property(vacancy => vacancy.ScheduledPublishFailure).HasMaxLength(300);
 
         // The scheduling sweep's own query: everything this company has a publish date
@@ -208,6 +269,11 @@ internal sealed class CandidateConfiguration : IEntityTypeConfiguration<Candidat
 
         RecruitmentJson.AsJsonb<Candidate, ApplicationAnswer>(
             builder.Property(candidate => candidate.Answers));
+
+        // Keyed by stage, and the key is stored as its name: {"interview": {...}}. A map
+        // keyed by ordinal would repoint everybody's progress the day a stage is inserted
+        // into the enum, and gate progress is the record of a decision about a person.
+        RecruitmentJson.AsNamedJsonb(builder.Property(candidate => candidate.GateProgress));
 
         builder.Ignore(candidate => candidate.FullName);
 

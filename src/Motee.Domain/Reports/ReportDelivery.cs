@@ -112,6 +112,25 @@ public enum ReportDeliveryRefusal
     // Scheduling an archived report. It is out of the way on purpose, and a schedule
     // would keep delivering it.
     ReportArchived,
+
+    // A recipient who is not in post: somebody who has not started, or who has left.
+    //
+    // Its own refusal rather than UnknownRecipient, which would say "not an employee
+    // here" about somebody whose record is plainly here. Refused when the schedule is set
+    // rather than skipped on the first of the month, which is the same argument as the
+    // account check above — the two now agree, having disagreed once: setup took anybody
+    // with a row and the delivery wanted Active exactly, so probation and sick leave were
+    // accepted and then quietly dropped.
+    RecipientNotInPost,
+
+    // The report asks something a delivered file cannot ask.
+    //
+    // A file is built from the saved report's plain Filters — equality, AND, one per
+    // column — and a report filtered on "over 5,000,000" would be delivered as everybody.
+    // Refused rather than sent, because the failure is invisible at the other end: the
+    // file arrives, it is the right shape, it has the right title, and it is the wrong
+    // report. See ReportFilters.CannotBeDelivered for the three ways to get here.
+    ReportHasRicherFilters,
 }
 
 public static class ReportDeliveries

@@ -83,6 +83,27 @@ internal sealed class ReportDeliveryRunner(
                 continue;
             }
 
+            // The report has gained a filter a delivered file cannot honour — somebody
+            // edited it in the Studio after the schedule was set, which setting the
+            // schedule cannot have refused because the filter was not there yet.
+            //
+            // Not sent, because the file would be the wrong report rather than an
+            // incomplete one: "paid over 5,000,000" delivered as everybody, under the
+            // report's own name. Advanced so the schedule does not go due for ever, and
+            // logged with the column so the reason is findable.
+            if (ReportService.UndeliverableFilter(report) is string undeliverable)
+            {
+                logger.LogWarning(
+                    "Report delivery {DeliveryId} was not sent: the report filters on "
+                        + "{Column} in a way a delivered file cannot express, so the file "
+                        + "would contain rows the report does not show.",
+                    delivery.Id,
+                    undeliverable);
+
+                Advance(delivery, today, sent: false);
+                continue;
+            }
+
             ReportDataset? dataset = ReportCatalogue.Find(report.Dataset);
 
             if (dataset is null)
@@ -171,14 +192,17 @@ internal sealed class ReportDeliveryRunner(
             return false;
         }
 
-        // Still here, and still employed. A leaver stays on the recipient list until
+        // Still here, and still in post. A leaver stays on the recipient list until
         // somebody tidies it, and a scheduled salary report should stop reaching them the
         // day they go rather than the day the list is tidied.
+        //
+        // In post rather than Active exactly: probation, sick leave and notice are all
+        // still employment, and asking for Active dropped those three without saying so.
         Employee? employee = await dbContext.Employees
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == employeeId, cancellationToken);
 
-        if (employee is null || employee.Status != EmployeeStatus.Active)
+        if (employee is null || !EmployeeLifecycle.InPost.Contains(employee.Status))
         {
             return false;
         }

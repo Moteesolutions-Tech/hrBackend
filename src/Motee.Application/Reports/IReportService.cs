@@ -153,11 +153,19 @@ public sealed record ReportDeliveryResult
     // The recipient that was refused, where naming one helps. Null otherwise.
     public Guid? RecipientEmployeeId { get; init; }
 
+    // The column a refusal is about, where the problem is a column rather than a person:
+    // the filter the delivered file could not have honoured. Null otherwise.
+    public string? Offending { get; init; }
+
     public bool Succeeded => Refusal == ReportDeliveryRefusal.None;
 
     public static ReportDeliveryResult Failed(
         ReportDeliveryRefusal refusal, Guid? recipient = null) =>
         new() { Refusal = refusal, RecipientEmployeeId = recipient };
+
+    public static ReportDeliveryResult Refused(
+        ReportDeliveryRefusal refusal, string? offending) =>
+        new() { Refusal = refusal, Offending = offending };
 
     public static ReportDeliveryResult Ok(ReportDeliveryDto? delivery = null) =>
         new() { Refusal = ReportDeliveryRefusal.None, Delivery = delivery };

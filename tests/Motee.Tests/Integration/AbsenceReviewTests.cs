@@ -265,6 +265,83 @@ public class AbsenceReviewTests(PostgresFixture fixture)
         Assert.Empty(await Reviews(provider).ListAsync(new AbsenceReviewQuery(), Viewer.Everything));
     }
 
+    // Reported as B20. EmployeeReach counts somebody as one of their own direct reports,
+    // so a manager was within reach of themselves: they could open a review into their own
+    // absence, record its outcome, and close it. An attendance review is a conversation
+    // about somebody held by somebody else, and a case whose subject and reviewer are the
+    // same person is not a review of anything.
+    [SkippableFact]
+    public async Task AManagerCannotOpenAReviewIntoTheirOwnAbsence()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        AbsenceReviewResult opened = await Reviews(provider).OpenAsync(
+            new AbsenceReviewRequest
+            {
+                EmployeeId = _bolaId,
+                Trigger = ReviewTrigger.BradfordThreshold,
+            },
+            Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, _bolaId));
+
+        Assert.Equal(AbsenceReviewRefusal.TheirOwnCase, opened.Refusal);
+        Assert.Empty(await Reviews(provider).ListAsync(
+            new AbsenceReviewQuery(), Viewer.Everything));
+    }
+
+    // Opening is refused above; without this, a case opened by somebody else could still
+    // be closed by its own subject, with their own outcome written on it.
+    [SkippableFact]
+    public async Task AManagerCannotCloseAReviewIntoTheirOwnAbsence()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        AbsenceReviewResult opened = await Reviews(provider).OpenAsync(
+            new AbsenceReviewRequest
+            {
+                EmployeeId = _bolaId,
+                Trigger = ReviewTrigger.BradfordThreshold,
+            },
+            Viewer.Everything);
+
+        Assert.True(opened.Succeeded, $"{opened.Outcome} / {opened.Refusal}");
+
+        AbsenceReviewResult closed = await Reviews(provider).UpdateAsync(
+            opened.Review!.Id,
+            new AbsenceReviewUpdate
+            {
+                Status = ReviewCaseStatus.Closed,
+                Outcome = ReviewOutcome.NoAction,
+            },
+            Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, _bolaId));
+
+        Assert.Equal(AbsenceReviewRefusal.TheirOwnCase, closed.Refusal);
+    }
+
+    // The exception, and the reason the rule is written against company-wide reach: HR
+    // acts on everybody and themselves with them, and a one-officer company would
+    // otherwise have no way to record a case about that officer at all.
+    [SkippableFact]
+    public async Task SomebodyWhoReachesTheWholeCompanyCanOpenTheirOwnCase()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        AbsenceReviewResult opened = await Reviews(provider).OpenAsync(
+            new AbsenceReviewRequest
+            {
+                EmployeeId = _bolaId,
+                Trigger = ReviewTrigger.BradfordThreshold,
+            },
+            Viewer.Of(DataScope.Everything, _bolaId));
+
+        Assert.True(opened.Succeeded, $"{opened.Outcome} / {opened.Refusal}");
+    }
+
     [SkippableFact]
     public async Task ACaseIsOpenedAgainstAnEmployee()
     {
@@ -737,8 +814,14 @@ public class AbsenceReviewTests(PostgresFixture fixture)
     // The one-live-case rule is checked without the narrowing. An open case belonging to
     // somebody the caller cannot see is still an open case, and answering "no case here"
     // would let a second one be opened.
+    //
+    // Asked as Bola's manager rather than as Bola. It used to be asked as Bola — the only
+    // caller who reaches an employee without reaching their case, because Self sees its
+    // own record — and B20 now refuses that earlier, with TheirOwnCase. What is left to
+    // hold here is that a narrow grant still meets the duplicate rule rather than quietly
+    // opening a second case, which is the half of this that could go wrong in practice.
     [SkippableFact]
-    public async Task ASecondCaseIsStillRefusedWhenTheFirstIsOutOfReach()
+    public async Task ASecondCaseIsStillRefusedForANarrowlyScopedCaller()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
 
@@ -747,7 +830,8 @@ public class AbsenceReviewTests(PostgresFixture fixture)
         Assert.True((await OpenAsync(provider)).Succeeded);
 
         AbsenceReviewResult second = await Reviews(provider).OpenAsync(
-            Request(), Viewer.Themselves(_bolaId));
+            Request(),
+            Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, _caraId));
 
         Assert.False(second.Succeeded);
         Assert.Equal(AbsenceReviewRefusal.AlreadyUnderReview, second.Refusal);

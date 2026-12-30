@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
@@ -113,6 +114,20 @@ public class ReportDeliveryTests(PostgresFixture fixture)
 
     private static IReportDeliveryRunner Runner(ServiceProvider provider) =>
         Resolve<IReportDeliveryRunner>(provider);
+
+    // Straight onto the row. EmployeeLifecycle.CanMove refuses most of these as a
+    // transition, and what is under test is who may receive a report at a given status,
+    // not how they arrived at it.
+    private async Task StatusAsync(Guid employeeId, EmployeeStatus status)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Employee row = await seed.Employees.FirstAsync(employee => employee.Id == employeeId);
+
+        row.Status = status;
+
+        await seed.SaveChangesAsync();
+    }
 
     private async Task<Guid> HireAsync(
         ServiceProvider provider,
@@ -236,7 +251,8 @@ public class ReportDeliveryTests(PostgresFixture fixture)
         ServiceProvider provider,
         IReadOnlyList<string>? columns = null,
         IReadOnlyDictionary<string, string?>? filters = null,
-        string name = "Headcount")
+        string name = "Headcount",
+        string? definition = null)
     {
         SavedReportResult saved = await Reports(provider).SaveAsync(null, new SavedReportRequest
         {
@@ -244,6 +260,9 @@ public class ReportDeliveryTests(PostgresFixture fixture)
             Dataset = "employees",
             Columns = columns ?? ["fullName", "department"],
             Filters = filters,
+            Definition = definition is null
+                ? null
+                : JsonDocument.Parse(definition).RootElement.Clone(),
             IsShared = true,
         });
 
@@ -939,6 +958,208 @@ public class ReportDeliveryTests(PostgresFixture fixture)
         SavedReportDto listed = Assert.Single(await Reports(provider).SavedAsync());
 
         Assert.False(Assert.Single(listed.Schedule!.Recipients).CanReceive);
+    }
+
+    // Reported as B22. The file is built from the report's plain Filters, and the runner
+    // never read Definition, where "over 5,000,000" actually lives — so the delivered file
+    // was everybody, under the report's own name. Refused when the schedule is set, which
+    // is the only moment anybody is watching.
+    [SkippableFact]
+    public async Task AReportFilteredOnMoreThanEqualityCannotBeScheduled()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(
+            provider,
+            definition: """
+                {"version":1,"match":"all","filters":[
+                    {"field":"salary","op":"gt","value":"5000000"}]}
+                """);
+
+        ReportDeliveryResult result = await ScheduleAsync(provider, reportId, [adaId]);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReportDeliveryRefusal.ReportHasRicherFilters, result.Refusal);
+
+        // Named, so the panel can point at the filter to change rather than saying the
+        // report is unschedulable and leaving somebody to guess which row is the problem.
+        Assert.Equal("salary", result.Offending);
+    }
+
+    [SkippableFact]
+    public async Task AReportWhoseFiltersAreAllPlainEqualityIsScheduled()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(
+            provider,
+            filters: new Dictionary<string, string?> { ["department"] = "Engineering" },
+            definition: """
+                {"version":1,"match":"all","groupBy":"department","output":"chart",
+                 "filters":[{"field":"department","op":"eq","value":"Engineering"}]}
+                """);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+    }
+
+    // The presentational half of a definition is still never read. Grouping, sorting and a
+    // chart make a delivered file a plain table, which is said on the screen already — it
+    // is not a wrong file, so it refuses nothing.
+    [SkippableFact]
+    public async Task GroupingAndSortingDoNotStopADeliveryBeingScheduled()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(
+            provider,
+            definition: """
+                {"version":1,"groupBy":"department","sort":{"key":"fullName","dir":"asc"},
+                 "calculated":[{"key":"cost","expr":"salary * 1.1"}],"output":"kpi"}
+                """);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+    }
+
+    // A report with no definition at all: saved through the plainer Build Custom Report
+    // path, which the Studio is not the only way to reach. Nothing richer exists, so
+    // nothing is refused.
+    [SkippableFact]
+    public async Task AReportWithNoDefinitionIsScheduled()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        Assert.True((await ScheduleAsync(provider, reportId, [adaId])).Succeeded);
+    }
+
+    // The case setting the schedule cannot catch: the filter was added afterwards. Without
+    // this the runner would send the wrong file every month and nothing would say so.
+    [SkippableFact]
+    public async Task AFilterAddedAfterSchedulingStopsTheDeliveryRatherThanSendingTheWrongFile()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        await ScheduleAsync(provider, reportId, [adaId], DeliveryFrequency.Daily);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            SavedReport row = await seed.SavedReports.FirstAsync(r => r.Id == reportId);
+
+            row.Definition =
+                """{"filters":[{"field":"salary","op":"gte","value":"5000000"}]}""";
+
+            await seed.SaveChangesAsync();
+        }
+
+        ReportDeliveryRunResult run = await Runner(provider).SendDueAsync(Pinned.AddDays(1));
+
+        Assert.Equal(0, run.Queued);
+        Assert.Empty(await JobsAsync());
+
+        // Advanced rather than left due, so it does not come up on every run from now on
+        // reporting the same nothing — the same treatment an archived report gets.
+        await using MoteeDbContext after = fixture.CreateContext(_tenantId);
+
+        ReportDelivery delivery = await after.ReportDeliveries.FirstAsync();
+
+        Assert.Equal(Pinned.AddDays(2), delivery.NextRunOn);
+        Assert.Null(delivery.LastRunAt);
+    }
+
+    // Reported as B23. The runner and the panel both asked for Active exactly, so anybody
+    // on probation, signed off sick, or working their notice was accepted the day the
+    // schedule was set and then silently skipped every run after it. Nothing said so: the
+    // delivery simply reached one person fewer than the list showed.
+    //
+    // InPost is the house rule and its own comment is the argument for it — every figure
+    // that counts people has to agree on who is in post, or two parts of the product
+    // report different workforces off the same table.
+    [SkippableTheory]
+    [InlineData(EmployeeStatus.Probation)]
+    [InlineData(EmployeeStatus.OnLeave)]
+    [InlineData(EmployeeStatus.Offboarding)]
+    public async Task SomebodyInPostStillReceivesIt(EmployeeStatus status)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        await ScheduleAsync(provider, reportId, [adaId], DeliveryFrequency.Daily);
+
+        await StatusAsync(adaId, status);
+
+        ReportDeliveryRunResult run = await Runner(provider).SendDueAsync(Pinned.AddDays(1));
+
+        Assert.Equal(1, run.Queued);
+        Assert.Equal(0, run.Skipped);
+        Assert.Single(await JobsAsync());
+
+        // And the panel agrees, rather than telling HR the delivery will not arrive while
+        // it does.
+        SavedReportDto listed = Assert.Single(await Reports(provider).SavedAsync());
+
+        Assert.True(Assert.Single(listed.Schedule!.Recipients).CanReceive);
+    }
+
+    // The other half of the same rule. Somebody who has not started yet has an employee
+    // row and may well have an account, so nothing refused them — and then the delivery
+    // skipped them on the first of the month, which is the discovery this refusal exists
+    // to prevent.
+    [SkippableTheory]
+    [InlineData(EmployeeStatus.Pending)]
+    [InlineData(EmployeeStatus.Onboarded)]
+    [InlineData(EmployeeStatus.Inactive)]
+    public async Task SomebodyNotInPostIsRefusedWhenTheScheduleIsSet(EmployeeStatus status)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await AccountAsync(
+            provider, adaId, "ada", DataScope.Everything, ["organization.employees"]);
+
+        Guid reportId = await SaveReportAsync(provider);
+
+        await StatusAsync(adaId, status);
+
+        ReportDeliveryResult result = await ScheduleAsync(provider, reportId, [adaId]);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReportDeliveryRefusal.RecipientNotInPost, result.Refusal);
+        Assert.Equal(adaId, result.RecipientEmployeeId);
     }
 
     [SkippableFact]

@@ -215,6 +215,19 @@ public enum AbsenceReviewRefusal
     ConsiderationsIncomplete,
 
     AlreadyClosed,
+
+    // Their own case, opened or closed by themselves.
+    //
+    // EmployeeReach counts somebody as one of their own direct reports, which is right
+    // for the list a manager works from and wrong here: a manager could open a review
+    // into their own absence, record its outcome, and close it. An attendance review is
+    // a conversation about somebody, held by somebody else, and a case whose subject and
+    // reviewer are one person is not a review of anything.
+    //
+    // Company-wide reach is the exception, as it is on an employee write: HR acts on
+    // everybody, and a company whose only officer could not record their own case would
+    // have no way to record it at all.
+    TheirOwnCase,
 }
 
 public static class AbsenceReviews

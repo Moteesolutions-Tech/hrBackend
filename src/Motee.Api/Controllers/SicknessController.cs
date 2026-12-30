@@ -230,9 +230,17 @@ public class SicknessController(
     public async Task<IActionResult> Settings(CancellationToken cancellationToken) =>
         Ok(await settings.SettingsAsync(cancellationToken));
 
+    // Company-wide reach to change a company-wide rule.
+    //
+    // Reported as B19. The seeded Line Manager level holds Edit on this module for their
+    // direct reports, and Edit was all this asked for — so a manager could change the
+    // Bradford bands, the trigger days and the review rules for everybody, from a screen
+    // meant to show them their own team's absence. Reading them stays open to anybody
+    // holding the module, because a score quoted under a policy the reader cannot see is
+    // not evidence of anything.
     [HttpPut("settings")]
     [ProducesResponseType<SicknessSettingsDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> SaveSettings(
         [FromBody] SicknessSettingsDto request,
         CancellationToken cancellationToken)
@@ -304,6 +312,9 @@ public class SicknessController(
                 "Confirm you have considered disability, pregnancy, adjustments and "
                 + "their other circumstances before recording a formal attendance meeting.",
             AbsenceReviewRefusal.AlreadyClosed => "This review is closed.",
+            AbsenceReviewRefusal.TheirOwnCase =>
+                "An attendance review cannot be opened or closed by the person it is "
+                + "about. Somebody with company-wide access has to handle this one.",
             _ => "Could not save the review.",
         },
     };

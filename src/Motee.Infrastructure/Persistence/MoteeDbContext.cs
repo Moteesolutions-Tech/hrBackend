@@ -7,6 +7,7 @@ using Motee.Application.Tenancy;
 using Motee.Domain.Announcements;
 using Motee.Domain.Auth;
 using Motee.Domain.Benefits;
+using Motee.Domain.Branches;
 using Motee.Domain.Common;
 using Motee.Domain.Community;
 using Motee.Domain.Company;
@@ -360,6 +361,15 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<Branch> Branches => Set<Branch>();
 
     public DbSet<BranchMove> BranchMoves => Set<BranchMove>();
+
+    public DbSet<BranchPerformanceSettings> BranchPerformanceSettings =>
+        Set<BranchPerformanceSettings>();
+
+    public DbSet<BranchReportSchedule> BranchReportSchedules => Set<BranchReportSchedule>();
+
+    public DbSet<BranchReportRecipient> BranchReportRecipients => Set<BranchReportRecipient>();
+
+    public DbSet<BranchReportDelivery> BranchReportDeliveries => Set<BranchReportDelivery>();
 
     public DbSet<ExportJob> ExportJobs => Set<ExportJob>();
 

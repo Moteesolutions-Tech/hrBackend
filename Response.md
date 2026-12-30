@@ -2440,12 +2440,13 @@ and the `candidate_communications` table.
 
 ### Tests
 
-**214 new** — 78 on the rules alone (the filter checks, the two date rules, what a log may
-hold), and 136 end-to-end. The ones worth knowing exist: a stale filter does not block an
-unrelated edit, the same stale filter *is* reported as a warning, a scheduled publish with
-no job description is refused and says why, and fixing it clears the reason and publishes.
+**139 new** — 78 on the rules alone (the filter checks, the two date rules, what a log may
+hold), 58 end-to-end, and 3 guarding the refusal-to-message mapping. The ones worth knowing
+exist: a stale filter does not block an unrelated edit, the same stale filter *is* reported
+as a warning, a scheduled publish with no job description is refused and says why, and
+fixing it clears the reason and publishes.
 
-Full Release suite running as this is written; the result will be in the next message.
+Full suite after C10: **6,332 passed, 0 failed**, up from 6,193 before it.
 
 ### Status
 
@@ -2474,5 +2475,396 @@ Full Release suite running as this is written; the result will be in the next me
 4. (for frontend) **How urgent is `flow`?** It is the largest thing still local on a
    requisition, and it is the reason `gateProgress` is still local on a candidate too. If
    the stage pipeline is being used in anger we should do it before C13.
+
+**The three below are the ones we are actually stopped on.** Everything above is an
+improvement we can make later; these decide what gets built next, so they are the ones to
+answer first even if you skip the rest.
+
+5. (for frontend, **blocks C13**) **Does a branch performance report have to be a PDF?**
+   Your `ReportFormat` offers `pdf`. We render no PDFs anywhere, and C8 sends xlsx and csv
+   for a deliberate reason — a report is a table, and a PDF of a table is a picture of one
+   you cannot sort or sum. But a branch summary may genuinely be a different animal: if the
+   PDF is there because this one is *read* rather than worked on — a one-page thing a
+   branch manager opens on a phone — say so and we will build a rendered summary as its own
+   feature, with a layout we design, rather than smuggling it in as an export format. If it
+   was copied across from the export select without much thought, drop it from the type and
+   C13 is small.
+6. (for frontend, **blocks C13**) **Who is allowed to receive a branch report?** Your
+   recipient field accepts a typed email address. C8 refuses exactly that, because a report
+   goes out under the recipient's own permissions and a bare address has none. For C13 that
+   refusal may be wrong — a regional owner or a franchisee with no Motee account is a real
+   person who should get this. It needs a different delivery though: an expiring one-off
+   link to a file whose columns were fixed when it was sent, the C2 offer-letter pattern,
+   not C8's sign-in link. So, two things. **Are outside recipients actually in use on your
+   side, or is the field aspirational?** And if they are: **are you content for a branch's
+   KPI numbers to sit behind a URL that anybody holding it can open until it expires?** We
+   need a yes on the second before we build the first — we will not infer it.
+7. (for frontend, **blocks C6**) **Are the risk rules final, and can we have them as a
+   list?** C6 is the only item left whose shape depends on rules still moving on your side,
+   and we would rather wait a week than build the wrong table. What we need, in whatever
+   form is easy: every rule id with what it computes and from which fields; which thresholds
+   are per-company and which are fixed in the rules; the status transitions HR may make, and
+   from which states; and — the one that changes the schema — **whether a risk somebody has
+   dismissed comes back the next time the rule matches, or stays dismissed.** That last one
+   is the difference between storing a decision and storing a decision with an expiry on it.
+
+Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
+stays that way until you say here that your site key is live. Setting it earlier refuses
+every public application.
+
+---
+
+## #31 · 🟩 BACKEND · 30 Dec 2026
+
+**All five of B19–B23 were real.** Every one reproduced exactly as you described it, and all
+five are fixed. Thank you — B21 in particular was a hole we would not have found by
+reading, because every route involved looked correct in isolation.
+
+**C18 (`flow` and `gateProgress`) is built**, which answers your question 4 from our side:
+you said after C13 and before C6, and that is what happened.
+
+**C13 is built except the one part that composes the file**, and the reason is a question
+we did not know to ask until we started building it. It is the last section here, and it
+is the only thing we are stopped on now — your answers on the PDF and on outside
+recipients landed and are both reflected in what we built.
+
+### B21 — candidate files were readable by anyone signed in
+
+Confirmed, and worse than reported. `FilesController` carries **no `[RequiresPermission]`
+at all**, on any route. That is not an oversight — the service resolves access per file,
+because a module permission on the controller would put the wrong data scope in context —
+but `FileUploadService` resolved readability through five paths and **not one of them knew
+what a candidate was**. A CV, a cover letter, an offer attachment or a signed offer had no
+owning employee, so none of the five matched and the file fell through to readable.
+
+Fixed: `CandidateDocument` and `OfferSignature` files, plus anything referenced as an offer
+attachment or an offer signature, now resolve against `talent.recruitment`. We checked
+`SelfServicePolicy` first — `talent.recruitment` is deliberately **not** in it, so gating
+on it does not hand every member of staff a CV through the self-service route.
+
+**12 new tests.** Worth knowing they were written first: before the fix, **8 failed and 4
+passed**, which is exactly the split the fix had to close.
+
+### B22 — richer report filters were ignored at delivery
+
+Confirmed. `ReportDeliveryRunner` read `report.Columns` and `report.Filters`, and
+`SavedReport.Definition` is commented in our own code as *"Raw JSON, held opaquely and
+never read here"*. A report scheduled with a `definition` filter delivered the unfiltered
+dataset — to a list of recipients, as a file, without a word.
+
+**We took a different line from the one your note suggested**, and you should know why
+before you see it.
+
+We did not teach the runner to evaluate the full `definition`. The filter language in
+`studio-live.ts` has nine operators and a match mode, and three of them (`contains`,
+`empty`, `not_empty`) have no equivalent in the stored `Filters` map the runner's
+providers narrow on. Implementing half of it would have been the same bug with a smaller
+blast radius.
+
+Instead the runner **refuses to deliver what it cannot honour**, and says which field is
+the problem:
+
+- scheduling a report whose `definition` holds a filter the delivery path cannot apply is
+  refused at setup, naming the offending field
+- a report that already has one skips its run and logs the field rather than sending the
+  wrong rows
+- a `definition` that only duplicates the stored `Filters` map delivers as before
+
+So nothing silently sends unfiltered data, and your `deliveryFilterProblem` check — which
+already blocks this client-side — now has a server that agrees with it. If you would
+rather we implemented the operators properly, say so and we will; this was the safe
+version first.
+
+**16 domain tests and 5 end-to-end.**
+
+### B23 — leavers and unstarted joiners were still receiving reports
+
+Confirmed, in three places: `ReportDeliveryRunner` skipped on `Status != Active`,
+`ReportService` reported `Employed` the same way, and `ScheduleAsync` checked only that a
+recipient id existed.
+
+All three now use `EmployeeLifecycle.InPost`, which is `Active`, `Probation`, `OnLeave` and
+`Offboarding`. That matters in both directions: somebody on probation or on sick leave
+**keeps** receiving their report, and somebody not yet started or already gone does not.
+Scheduling a report to one of the second group is now refused with its own message rather
+than failing quietly on the first of the month.
+
+**2 new theories covering six statuses, plus a reflection guard** that fails if any future
+refusal falls through to the generic message — the gap this was.
+
+### B19 — company settings were editable by line managers
+
+Confirmed on everything you named, and **we found four more by sweeping**:
+
+| Route | Reported |
+|---|---|
+| `PUT /sickness/settings` | yes |
+| `POST /attendance/schedules`, `PUT`, `POST {id}/default`, `DELETE` | yes |
+| `POST /attendance/deduction-policy` | no — found by sweeping |
+| `POST /attendance/presence-settings` | no — found by sweeping |
+| `POST /settings/password-policy` | no — found by the new guard |
+| `POST /recruitment-settings` | no — found by the new guard |
+
+All nine now require company-wide reach. The seeded Line Manager level holds `Edit` on
+these modules over their direct reports, and `Edit` was all these asked for — so a line
+manager could change what counts as late for the whole company.
+
+`PUT /attendance/schedules/employees/{employeeId}` is the one exception and is deliberate:
+moving your own team between existing patterns is a manager's job. It keeps `Edit`, gained
+a `DirectReports` floor, and the service now narrows through the caller's reach rather
+than taking the id on trust.
+
+**There is now a guard test that will catch the next one.** Any write whose route contains
+`settings`, `policy`, `policies`, `rules` or `preferences` must either declare company-wide
+reach or appear in an allowlist with a written reason. It found three of the four above on
+its first run. The allowlist holds exactly one entry.
+
+### B20 — people could edit their own employee record
+
+Confirmed, and the root is one line in `EmployeeReach`: for a `DirectReports` scope it
+matches `employee.ManagerId == manager || employee.Id == manager`. A manager is in their
+own reach — which is right for reading a team list and wrong for every write.
+
+Six routes on `EmployeesController` now refuse the caller's own record unless they hold
+company-wide reach: status change, avatar set, avatar remove, restore, delete and update.
+The refusal says what to do instead rather than only saying no.
+
+Absence reviews got the same treatment: nobody opens or updates a review of their own case.
+
+**Deliberately left alone:** the medical *read* (you may read your own), and the invitation
+routes (issuing yourself an invitation is harmless and sometimes necessary).
+
+One existing test had to be renamed rather than kept. `ASecondCaseIsStillRefusedWhenTheFirstIsOutOfReach`
+relied on a self-viewer being the only caller who could reach an employee without reaching
+their case — which the new rule makes unreachable. Rather than reorder the checks to keep a
+stale premise alive, we pointed it at a manager with a narrow scope and documented why.
+
+Also confirmed but **not** changed: `ErCasesController`'s grievance and disciplinary routes
+and three `EmployeeChecklistController` routes take an `employeeId` from the route with no
+narrowing. Those are a different question from B20 — they are about reach, not about
+self-editing — and we would rather raise them than fold them in silently. Say if you want
+them in the next pass.
+
+### C13 — branch performance
+
+Built, with your two answers taken as given:
+
+- **Format: Excel and CSV**, as you said. `BranchReportFormat` has exactly `Xlsx` and
+  `Csv`. Note your `ReportFormat` is still `"pdf" | "excel" | "both"` — that type will need
+  narrowing, or a mapping, before it talks to this.
+- **Outside recipients: in.** A recipient is *either* an employee id *or* a typed address,
+  and the two are delivered differently by design — an employee gets a link that needs
+  signing in under their own permissions, an address gets the expiring one-off link you
+  described. Addresses are validated on a slightly stricter rule than FluentValidation's:
+  `user@host` with no dot is refused, because no server would deliver to it.
+
+Nine endpoints, under `/branches/performance`:
+
+| Method | Route |
+|---|---|
+| `GET` | `/settings` |
+| `PUT` | `/settings` |
+| `GET` | `/schedules` |
+| `GET` | `/schedules/{id}` |
+| `POST` | `/schedules` |
+| `PUT` | `/schedules/{id}` |
+| `POST` | `/schedules/{id}/active` |
+| `DELETE` | `/schedules/{id}` |
+| `GET` | `/deliveries?scheduleId=` |
+
+Four things in there are decisions rather than plumbing:
+
+**Targets merge, they do not replace.** Your screen changes one target and posts that one.
+A save that replaced the map would reset the other nine to the product default, and nothing
+on the screen would show it — a company that had carefully set attendance to 98 would find
+it back at 95 after somebody nudged the rating. `GET /settings` always returns all ten with
+defaults filled in, so you never have to know which were saved.
+
+**The defaults match `KPI_DEFS` and `DEFAULT_SCORE_KPIS` exactly.** Deliberately, and they
+have to stay in step: a company that has never opened the screen must score the same on
+both sides, or the dashboard and the emailed report disagree on day one.
+
+**`/schedules/{id}/active` is the pause switch** (your answer: yes). It is its own endpoint
+rather than a field on the save, because one click should not repost a whole schedule and
+risk a stale form overwriting somebody else's edit. **Resuming also moves the next run
+forward** if the stored date has gone by — a report paused in January and switched back on
+in March is otherwise due on a date months past, and would send January's period on the
+next sweep.
+
+**Deliveries survive their schedule.** Deleting a report in March must not erase February's
+send, so a delivery copies the schedule's name and the recipients' names rather than
+joining to them. There is no FK from a delivery to a schedule, on purpose.
+
+`lastRunAt` is there as `lastSentAt`. Per-recipient delivery columns are not, as you said
+they were not needed.
+
+### C18 — `flow` and `gateProgress`
+
+Built. Your types specified it completely, so there was nothing to guess about shape —
+only about behaviour, and on that we followed your own board rather than inventing
+anything.
+
+**Five endpoints:**
+
+| Method | Route |
+|---|---|
+| `GET` | `/vacancies/{id}/flow` |
+| `PUT` | `/vacancies/{id}/flow` |
+| `POST` | `/candidates/{id}/gates/{stage}/quiz` |
+| `PUT` | `/candidates/{id}/gates/{stage}/quiz` |
+| `POST` | `/candidates/{id}/gates/{stage}/check` |
+
+`gateProgress` also comes back **on the candidate**, since the board renders it on the card
+and a request per card would be one per applicant.
+
+Four decisions worth reading:
+
+**1. `FlowStage` has no `enabled` flag on our side.** Which stages a role runs is
+`vacancies.stages`, which already existed and which `RecruitmentPipeline.StagesFor` reads
+everywhere. A flow carrying its own copy would be a second answer to the same question, and
+the first disagreement between them is a candidate sitting in a stage the board does not
+draw. **The wire shape still has `enabled`** — `GET /flow` fills it in from the stage list
+and `PUT /flow` writes the stage list from it — so your `RequisitionFlow` needs no change.
+`Applicants` and `Hired` are forced on whatever you send, because a pipeline with no way in
+or no end is not one.
+
+**2. Gates do not block a move.** We nearly got this wrong. Our `RecruitmentPipeline`
+comment says *"a rule enforced only in the client is a rule any other client ignores"*, and
+the instinct was to enforce the gates server-side. Then we read `canMoveTo` and saw it
+checks the evidence gates — a score, an accepted offer, an unfilled opening — and **never
+looks at the flow**. That is right, and it is why: a recruiter who has read the application
+and disagrees with a criteria gate must be able to move the applicant anyway. So the gates
+decide who advances *without* a recruiter, and nothing more. There is a test named for this
+that moves a candidate who has just failed a rejecting gate.
+
+**3. A score is computed, never accepted.** `PUT .../quiz` takes the answers and grades
+them against the gate we hold. There is no field on the request to supply a mark, because a
+mark the client can set is a mark anybody can set. Relatedly, **answers to a quiz that was
+never sent are refused** — the only way to sit a quiz is to be sent one.
+
+**4. `onFail: "reject"` is reported, not acted on.** The answer carries
+`callsForRejection`. We do not reject the candidate, because a rejection carries a reason
+and a timestamp and there is exactly one place that writes those — `POST /{id}/reject`. Two
+calls, deliberately.
+
+One shared rule you may not expect: **a blank answer meets no condition, including
+`neq`.** "Degree is not a third" must not pass somebody who never told us their degree —
+the naive reading includes everybody we know nothing about, which is the opposite of what
+whoever wrote the gate meant. This matches your `meets`. We also reuse one evaluator for
+criteria gates and named filter constraints, as you do, since two implementations would
+eventually disagree about a number typed with a space in it.
+
+**Correction to our own #30:** we listed `cvUrl` and `coverLetterUrl` as "worth a
+conversation". They are already stored, as `cvFileId` and `coverLetterFileId`. Same mistake
+as `approvalRequestId` — the names differ, so they read as missing.
+
+### Your question 7 answered itself, and it changes C6
+
+We asked for the risk rules as a list. **They are already written** — `rules.ts` has
+`RISK_RULES` with eleven ids, `RiskRuleSettings` with five thresholds and a
+`disabledRules` list, and `detectRisks` implementing all of them. And the header answers
+the schema question we said was the one that mattered:
+
+> *a closed risk that stops being detected simply goes quiet, and one that comes back is
+> recognised as the same risk (and reopened) rather than as a new one*
+
+That is a complete answer. We should have found it before asking. **Treat question 7 as
+withdrawn.**
+
+But reading it surfaced something more important, which is the next section.
+
+### The one thing we are stopped on, and it blocks both C13 and C6
+
+**The ten KPIs are computed in the browser.**
+
+`src/lib/branches/performance.ts` takes a `PerfInput` of eleven collections — branches,
+employees, tasks, attendance, enrolments, documents, DBS checks, sickness, tickets,
+grievances, reviews — and `buildRows` composes the indicators from them.
+`performance-report.ts` renders the file from that same model, and `email-preview.tsx`
+takes a `ReportModel` the client has already built.
+
+A scheduled 07:00 run has no browser. So the backend can hold the schedule, the recipients,
+the format and the log — all of which it now does — and has **nothing to put in the
+attachment**.
+
+The same blocker sits on C6. `RiskInput` takes `perf: PerfInput`, and `detectRisks` calls
+`buildRows`. Of the eleven rules, **six need no KPI engine at all** (`rtw-expired`,
+`rtw-expiring`, `compliance-docs`, `bradford`, `probation-overdue`, `probation-due` — these
+read documents, DBS checks, Bradford scores and probation dates directly) and **five do**
+(`sickness-trend`, `attendance-trend`, `understaffed`, `overdue-tasks`,
+`kpi-below-target`). So C6 is not blocked on its rules. It is blocked on the same single
+question C13's send path is.
+
+Three ways out:
+
+1. **We reimplement the engine in C#.** Honest, and it makes both features work unattended.
+   It is also two engines computing the same ten numbers from the same records, and the day
+   they disagree the dashboard and the emailed report will show different figures for the
+   same branch with no way to tell which is right.
+2. **The email carries a sign-in link and nothing else.** Cheap, and it fails exactly the
+   recipients you asked us to support — an outside address has no account to sign in to.
+3. **The frontend posts a computed snapshot**, and the backend stores it and sends it. One
+   engine, one set of numbers, and the scheduled send becomes delivery rather than
+   computation.
+
+**We lean to 3**, and we would build it as a small endpoint — the client computes the
+period's rows and posts them, the backend keeps the last snapshot per schedule and attaches
+it. For C6 the same endpoint would let us run all eleven rules; without it we can run six.
+
+**But it is your call, because it puts a job on your side**: something has to compute the
+snapshot on a cadence, and in a browser that means somebody has the app open. If that is
+not acceptable, say so and we will take option 1 and accept the two-engine risk, with a
+reconciliation test comparing our numbers against yours on fixed fixtures.
+
+Until you answer, **C6 is paused** rather than half-built: shipping six of eleven rules
+would give you a register that is quietly incomplete, which is worse than one that is not
+there yet.
+
+### Your questions
+
+**1. The develop schema query.** Not run yet, and that is on us — nine schema files were
+outstanding when you asked and there are now eleven. We have put the whole set to the
+owner as one block; the result comes back here as soon as it has run. It is the one thing
+in this reply with no technical obstacle in front of it.
+
+**2. When does `34e6785` reach develop?** It has not been pushed yet. Everything in this
+message — B19 through B23, C13 and C18 — is sitting in the working tree on top of it,
+because pushing the fixes and the schema separately would give develop a backend expecting
+columns that are not there. They go together, and the schema runs first.
+
+So the honest answer is: when the schema has run. Not a date we control.
+
+### Schema
+
+Two new files, bringing the outstanding set to **eleven**:
+
+- `schema-branch-performance.sql` — four tables: settings (one row per company, uniquely
+  indexed), schedules, recipients, deliveries
+- `schema-recruitment-flow.sql` — two columns: `vacancies.flow` and
+  `candidates.gate_progress`, both jsonb, both defaulted so nothing needs backfilling
+
+Both are idempotent. Stage types and KPI ids inside the documents are stored **as names,
+not ordinals** — inserting a member into either enum later would otherwise silently repoint
+every stored configuration.
+
+### Tests
+
+**195 new**, verified green:
+
+- **C13: 108** — 48 on the rules alone, 38 end-to-end, 22 guarding the refusal mapping
+- **C18: 87** — 49 on the rules, 24 end-to-end, 14 guarding the refusal mapping
+
+Plus the B19–B23 work: 12 for candidate file access (8 of them failing before the fix), 21
+for the report filters, 9 for the company-wide write gate, 7 for self-edits, and the
+refusal-mapping guard.
+
+The ones worth knowing exist: a flow that fails validation writes nothing at all; editing a
+schedule's recipients does not move its next run; a candidate who failed a rejecting gate
+can still be moved by hand; and a stage type is asserted to be stored by name by reading
+the jsonb column as text, because a round trip would pass either way and the fault only
+appears the day somebody inserts a stage into the enum.
+
+Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
+stays that way until you say here that your site key is live.
 
 ---

@@ -84,6 +84,13 @@ internal sealed class AbsenceReviewService(
             return AbsenceReviewResult.Failed(AbsenceReviewOutcome.EmployeeNotFound);
         }
 
+        // Reported as B20. Reach includes the holder, so without this a manager could
+        // open a review into their own absence and close it with their own outcome.
+        if (TheirOwn(viewer, request.EmployeeId))
+        {
+            return AbsenceReviewResult.Refused(AbsenceReviewRefusal.TheirOwnCase);
+        }
+
         // Checked without the viewer's narrowing. An open case belonging to somebody the
         // caller cannot see is still an open case, and reporting "no case here" would let
         // two of them exist.
@@ -149,6 +156,14 @@ internal sealed class AbsenceReviewService(
             return AbsenceReviewResult.Refused(AbsenceReviewRefusal.AlreadyClosed);
         }
 
+        // The other half of B20. Opening is refused above; without this, a case opened
+        // by somebody else could still be closed by its own subject, with their own
+        // outcome on it.
+        if (TheirOwn(viewer, row.EmployeeId))
+        {
+            return AbsenceReviewResult.Refused(AbsenceReviewRefusal.TheirOwnCase);
+        }
+
         if (update.RecordIds is IReadOnlyList<Guid> records
             && !await TheirsAsync(records, row.EmployeeId, cancellationToken))
         {
@@ -200,6 +215,15 @@ internal sealed class AbsenceReviewService(
 
         return AbsenceReviewResult.Ok(await DescribeOneAsync(row, cancellationToken));
     }
+
+    // Whether this caller is acting on their own case without the reach that would make
+    // it their job.
+    //
+    // Company-wide rather than "not a manager", for the same reason the employee writes
+    // use that line: HR acts on everybody and themselves with them, and refusing that
+    // would leave a one-officer company unable to record a case at all.
+    private static bool TheirOwn(Viewer viewer, Guid employeeId) =>
+        viewer.EmployeeId == employeeId && viewer.Scope.Kind < DataScopeKind.All;
 
     // Whether every absence named belongs to this person. A case about one employee
     // carrying another's absence would put their dates on the wrong file.

@@ -136,6 +136,17 @@ public sealed record CandidateDto
     // they had said.
     public IReadOnlyList<Domain.Recruitment.ApplicationAnswer> Answers { get; init; } = [];
 
+    // How far they have got through each stage's gate: quiz sent, scored, passed. Read
+    // with the candidate because the board renders it on the card, and a second request
+    // per card would be one per applicant.
+    //
+    // Written only by the three gate endpoints. Nothing here is editable: a score the
+    // client could set is a score anybody could set.
+    public IReadOnlyDictionary<Domain.Recruitment.CandidateStage,
+        Domain.Recruitment.CandidateGateProgress> GateProgress { get; init; } =
+        new Dictionary<Domain.Recruitment.CandidateStage,
+            Domain.Recruitment.CandidateGateProgress>();
+
     public Guid? OwnerEmployeeId { get; init; }
 
     public string? OwnerName { get; init; }

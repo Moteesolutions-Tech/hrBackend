@@ -219,6 +219,13 @@ public class ReportsController(IReportService reports) : ApiControllerBase
         ReportDeliveryRefusal.UnknownRecipient => "One of those people is not on your team.",
         ReportDeliveryRefusal.RecipientHasNoAccount =>
             "Everyone on the list needs an active account to receive a report.",
+        ReportDeliveryRefusal.RecipientNotInPost =>
+            "One of those people has not started yet, or has left.",
+        ReportDeliveryRefusal.ReportHasRicherFilters =>
+            "A sent report's filters must all apply together, each an exact match on a "
+            + $"different field. This one filters on {result.Offending ?? "a field"} in a "
+            + "way the sent file cannot, so the file would contain rows the report does "
+            + "not show.",
         ReportDeliveryRefusal.ReportArchived => "An archived report cannot be scheduled.",
         _ => "Could not schedule the report.",
     };

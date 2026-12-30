@@ -81,6 +81,12 @@ public static class DependencyInjection
         services.AddScoped<IDepartmentService, DepartmentService>();
         services.AddScoped<IDepartmentBudgetService, Organisation.DepartmentBudgetService>();
         services.AddScoped<IBranchService, BranchService>();
+        services.AddScoped<
+            Motee.Application.Branches.IBranchPerformanceService,
+            Motee.Infrastructure.Branches.BranchPerformanceService>();
+        services.AddScoped<
+            Motee.Application.Recruitment.IRecruitmentFlowService,
+            Motee.Infrastructure.Recruitment.RecruitmentFlowService>();
         services.AddScoped<IBusinessUnitService, BusinessUnitService>();
         services.AddScoped<Application.Onboarding.IOnboardingService, Onboarding.OnboardingService>();
         services.AddScoped<Application.Onboarding.IOnboardingDay, Onboarding.OnboardingDay>();

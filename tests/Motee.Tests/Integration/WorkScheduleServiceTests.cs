@@ -4,6 +4,7 @@ using Motee.Application.Attendance;
 using Motee.Application.Auth;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Persistence;
@@ -135,6 +136,68 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
         Assert.True(effective.IsDefault);
     }
 
+    // Reported as B19. AssignAsync checked that the employee and the schedule existed and
+    // never asked whose employee it was, so a Line Manager with Edit over their direct
+    // reports could put anybody in the company on a night shift by putting their id in the
+    // URL — the gap the employee writes had, in a service that had not been swept.
+    //
+    // Out of reach reads as not working here, the same answer the narrowed reads give.
+    [SkippableFact]
+    public async Task SomebodyOutsideTheCallersReachCannotBePutOnASchedule()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid strangerId = await HireAsync(provider);
+        Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
+
+        // A manager with nobody reporting to them: the stranger is not theirs.
+        Viewer manager = Viewer.Of(
+            new DataScope { Kind = DataScopeKind.DirectReports }, Guid.NewGuid());
+
+        Assert.Equal(
+            WorkScheduleOutcome.EmployeeNotFound,
+            await schedules.AssignAsync(strangerId, nightsId, manager));
+
+        // Refused, and nothing written — the fault was that it went through. They are
+        // still on the company default rather than on nights.
+        Assert.NotEqual(nightsId, (await schedules.EffectiveForAsync(strangerId))!.Id);
+    }
+
+    [SkippableFact]
+    public async Task AManagerCanStillPutTheirOwnReportOnASchedule()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid managerId = await HireAsync(provider, "cara@acme.com");
+        Guid reportId = await HireAsync(provider);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee report = await seed.Employees.FirstAsync(row => row.Id == reportId);
+
+            report.ManagerId = managerId;
+
+            await seed.SaveChangesAsync();
+        }
+
+        Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
+
+        Assert.Equal(
+            WorkScheduleOutcome.Succeeded,
+            await schedules.AssignAsync(
+                reportId,
+                nightsId,
+                Viewer.Of(new DataScope { Kind = DataScopeKind.DirectReports }, managerId)));
+
+        Assert.Equal(nightsId, (await schedules.EffectiveForAsync(reportId))!.Id);
+    }
+
     [SkippableFact]
     public async Task SomebodyOnTheirOwnScheduleFollowsThatOne()
     {
@@ -148,7 +211,7 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
 
         Assert.Equal(
             WorkScheduleOutcome.Succeeded,
-            await schedules.AssignAsync(employeeId, nightsId));
+            await schedules.AssignAsync(employeeId, nightsId, Viewer.Everything));
 
         WorkScheduleDto effective = (await schedules.EffectiveForAsync(employeeId))!;
 
@@ -171,7 +234,7 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
         Guid employeeId = await HireAsync(provider);
         Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
 
-        await schedules.AssignAsync(employeeId, nightsId);
+        await schedules.AssignAsync(employeeId, nightsId, Viewer.Everything);
 
         await using (MoteeDbContext retire = fixture.CreateContext(_tenantId))
         {
@@ -197,8 +260,8 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
         Guid employeeId = await HireAsync(provider);
         Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
 
-        await schedules.AssignAsync(employeeId, nightsId);
-        await schedules.AssignAsync(employeeId, null);
+        await schedules.AssignAsync(employeeId, nightsId, Viewer.Everything);
+        await schedules.AssignAsync(employeeId, null, Viewer.Everything);
 
         Assert.True((await schedules.EffectiveForAsync(employeeId))!.IsDefault);
     }
@@ -263,7 +326,7 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
         Guid employeeId = await HireAsync(provider);
         Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
 
-        await schedules.AssignAsync(employeeId, nightsId);
+        await schedules.AssignAsync(employeeId, nightsId, Viewer.Everything);
 
         Assert.Equal(WorkScheduleOutcome.InUse, await schedules.DeleteAsync(nightsId));
     }
@@ -333,7 +396,7 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
         await HireAsync(provider, "cara@acme.com");
 
         Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
-        await schedules.AssignAsync(first, nightsId);
+        await schedules.AssignAsync(first, nightsId, Viewer.Everything);
 
         IReadOnlyList<WorkScheduleDto> all = await schedules.ListAsync();
 

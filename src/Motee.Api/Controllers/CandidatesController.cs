@@ -20,7 +20,8 @@ namespace Motee.Api.Controllers;
 public class CandidatesController(
     ICandidateService candidates,
     IOfferSignatureService signatures,
-    ICandidateCommunicationService communications) : ApiControllerBase
+    ICandidateCommunicationService communications,
+    IRecruitmentFlowService flows) : ApiControllerBase
 {
     private const string Module = "talent.recruitment";
 
@@ -123,6 +124,62 @@ public class CandidatesController(
         Respond(
             await candidates.AssignOwnerAsync(id, request.OwnerEmployeeId, cancellationToken),
             "Owner assigned.");
+
+    // ── stage gates ─────────────────────────────────────────────────────────
+    //
+    // A gate decides who advances *without* a recruiter. It is deliberately not a
+    // blocker: /can-move and /move check the evidence gates — a score, an accepted offer,
+    // an unfilled opening — and never look at the flow, which matches the client's own
+    // board. Somebody who has read the application and disagrees with a gate must be able
+    // to move the applicant anyway.
+    //
+    // What these three record is the verdict, and `callsForRejection` on the answer says
+    // whether the role asked for a failure to be a rejection. Acting on that is a
+    // separate call to /reject, because a rejection carries a reason and a timestamp and
+    // there is one place that writes those.
+
+    // Marks the stage's quiz as sent. The quiz goes out over email; what this records is
+    // that it went, which is what the panel reads as "awaiting their answers" rather than
+    // "not started".
+    [HttpPost("{id:guid}/gates/{stage}/quiz")]
+    [ProducesResponseType<GateProgressDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SendQuiz(
+        Guid id,
+        CandidateStage stage,
+        CancellationToken cancellationToken) =>
+        Gate(await flows.SendQuizAsync(id, stage, cancellationToken), "Quiz sent.");
+
+    // What they sent back. The score and the pass are computed from the gate here and
+    // never read off the request — a mark the client supplies is a mark anybody supplies.
+    [HttpPut("{id:guid}/gates/{stage}/quiz")]
+    [ProducesResponseType<GateProgressDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> RecordQuiz(
+        Guid id,
+        CandidateStage stage,
+        QuizSubmissionRequest request,
+        CancellationToken cancellationToken) =>
+        Gate(
+            await flows.RecordQuizAsync(id, stage, request, cancellationToken),
+            "Quiz marked.");
+
+    // Runs the stage's criteria against the answers already on file.
+    [HttpPost("{id:guid}/gates/{stage}/check")]
+    [ProducesResponseType<GateProgressDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> CheckCriteria(
+        Guid id,
+        CandidateStage stage,
+        CancellationToken cancellationToken) =>
+        Gate(await flows.CheckCriteriaAsync(id, stage, cancellationToken), "Criteria checked.");
+
+    private IActionResult Gate(GateProgressResult result, string message) =>
+        result.Succeeded
+            ? Ok(result.Progress!, message)
+            : Failure<GateProgressDto>(
+                RecruitmentFlowMessages.StatusFor(result.Refusal),
+                RecruitmentFlowMessages.MessageFor(result.Refusal));
 
     [HttpPost("{id:guid}/scorecards")]
     [ProducesResponseType<CandidateDto>(StatusCodes.Status200OK)]

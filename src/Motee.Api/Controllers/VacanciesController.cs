@@ -18,7 +18,9 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/vacancies")]
-public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
+public class VacanciesController(
+    IVacancyService vacancies,
+    IRecruitmentFlowService flows) : ApiControllerBase
 {
     // Its own grant, not recruitment's. A line manager raises the vacancy and
     // Finance signs it off; the recruiter owns what happens after. Gating this
@@ -103,6 +105,45 @@ public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Resume(Guid id, CancellationToken cancellationToken) =>
         Respond(await vacancies.ResumeAsync(id, cancellationToken), "Vacancy reopened.");
+
+    // This role's pipeline configuration: what each stage checks before somebody enters
+    // it, and the two automatic behaviours.
+    //
+    // All five stages come back whether or not they have been configured, so the builder
+    // never has to invent a default — and a role saved before a stage existed gains that
+    // stage rather than quietly losing it. The application form comes back with it,
+    // because a gate's conditions can only name questions the form asks and the builder
+    // would otherwise need a second request to know which those are.
+    [HttpGet("{id:guid}/flow")]
+    [ProducesResponseType<RecruitmentFlowDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Flow(Guid id, CancellationToken cancellationToken)
+    {
+        RecruitmentFlowDto? flow = await flows.FlowAsync(id, cancellationToken);
+
+        return flow is null
+            ? Failure<RecruitmentFlowDto>(MoteeStatusCodes.NotFound, "Vacancy not found.")
+            : Ok(flow);
+    }
+
+    // The whole flow, as the builder holds it. A stage left out is a stage switched off,
+    // which is why the builder posts all five rather than the ones it changed.
+    [HttpPut("{id:guid}/flow")]
+    [ProducesResponseType<RecruitmentFlowDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SaveFlow(
+        Guid id,
+        RecruitmentFlowRequest request,
+        CancellationToken cancellationToken)
+    {
+        RecruitmentFlowResult result = await flows.SaveFlowAsync(id, request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Flow!, "Pipeline saved.")
+            : Failure<RecruitmentFlowDto>(
+                RecruitmentFlowMessages.StatusFor(result.Refusal),
+                RecruitmentFlowMessages.MessageFor(result.Refusal, result.Offending));
+    }
 
     // Issues the careers link, or replaces it.
     //

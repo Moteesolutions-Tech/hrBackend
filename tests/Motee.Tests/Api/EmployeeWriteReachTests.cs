@@ -69,6 +69,126 @@ public class EmployeeWriteReachTests(PostgresFixture fixture)
         Assert.Equal("Senior Engineer", await JobTitleAsync(_bolaId));
     }
 
+    // ── their own record ────────────────────────────────────────────────────
+
+    // Reported as B20. EmployeeReach counts a manager as one of their own direct reports,
+    // which is right for the list they work from and wrong for every write that uses it:
+    // Cara could promote herself by putting her own id in the URL.
+    //
+    // It was never only managers. SelfServicePolicy grants organization.employees Edit at
+    // Self scope to every signed-in employee, and Self reaches self, so anybody with an
+    // account could rewrite their own job title, grade, manager, start date and status.
+    //
+    // The client's rule is that employees ask and HR approves. That path exists — a
+    // profile change request against the same field — so this closes a back door rather
+    // than taking the ability away.
+    //
+    // 403 rather than the 404 the other refusals give: there is nothing to conceal from
+    // somebody about their own record, and the useful answer is which door to use.
+    [SkippableFact]
+    public async Task AManagerCannotEditTheirOwnRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient()
+            .PutAsJsonAsync($"/api/v1/employees/{_caraId:D}", Form("Head of Everything", "Cara"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("Engineer", await JobTitleAsync(_caraId));
+    }
+
+    [SkippableFact]
+    public async Task AManagerCannotChangeTheirOwnStatus()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient().PostAsJsonAsync(
+            $"/api/v1/employees/{_caraId:D}/status",
+            new { status = nameof(EmployeeStatus.Inactive) });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(EmployeeStatus.Active, await StatusAsync(_caraId));
+    }
+
+    [SkippableFact]
+    public async Task AManagerCannotDeleteTheirOwnRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient()
+            .DeleteAsync($"/api/v1/employees/{_caraId:D}");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(EmployeeStatus.Active, await StatusAsync(_caraId));
+    }
+
+    // The photo has no self-service route on purpose: an employee changing their own
+    // raises a change request that somebody approves. Without this, Self scope walked
+    // straight past that and set it directly.
+    [SkippableFact]
+    public async Task AManagerCannotSetTheirOwnPhoto()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient().PutAsJsonAsync(
+            $"/api/v1/employees/{_caraId:D}/avatar", new { fileId = Guid.NewGuid() });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [SkippableFact]
+    public async Task AManagerCannotRemoveTheirOwnPhoto()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient()
+            .DeleteAsync($"/api/v1/employees/{_caraId:D}/avatar");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    // The exception, and the reason the rule is written against company-wide reach rather
+    // than against being a manager. HR edits everybody, themselves included, and a company
+    // whose only owner could not fix their own start date would be worse off than before.
+    [SkippableFact]
+    public async Task SomebodyWhoReachesTheWholeCompanyCanEditTheirOwnRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync(DataScopeKind.All);
+
+        HttpResponseMessage response = await api.CreateClient()
+            .PutAsJsonAsync($"/api/v1/employees/{_caraId:D}", Form("Head of People", "Cara"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Head of People", await JobTitleAsync(_caraId));
+    }
+
+    // Reading is untouched. A manager needs their own row in the list they work from, and
+    // the fault was never about what they can see.
+    [SkippableFact]
+    public async Task AManagerCanStillReadTheirOwnRecord()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        using ApiFactory api = await ArrangeAsync();
+
+        HttpResponseMessage response = await api.CreateClient()
+            .GetAsync($"/api/v1/employees/{_caraId:D}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     [SkippableFact]
     public async Task AManagerCannotChangeSomebodyElsesStatus()
     {
@@ -212,7 +332,11 @@ public class EmployeeWriteReachTests(PostgresFixture fixture)
 
     // ── helpers ─────────────────────────────────────────────────────────────
 
-    private async Task<ApiFactory> ArrangeAsync()
+    // The scope is a parameter so one test can give Cara the whole company: somebody who
+    // may edit everybody may edit themselves, and the own-record rule must not lock an
+    // owner out of their own record.
+    private async Task<ApiFactory> ArrangeAsync(
+        DataScopeKind scope = DataScopeKind.DirectReports)
     {
         await fixture.ResetAsync();
 
@@ -290,7 +414,7 @@ public class EmployeeWriteReachTests(PostgresFixture fixture)
                 Name = "Line Manager",
                 Kind = AccessLevelKind.Custom,
                 Status = AccessLevelStatus.Active,
-                Scope = new DataScope { Kind = DataScopeKind.DirectReports },
+                Scope = new DataScope { Kind = scope },
                 Permissions =
                 [
                     .. new[] { "organization.employees", "employee.medical" }
