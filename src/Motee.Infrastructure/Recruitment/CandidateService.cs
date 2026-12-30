@@ -955,6 +955,7 @@ internal sealed class CandidateService(
                     CvFileId = candidate.CvFileId,
                     CoverLetterFileId = candidate.CoverLetterFileId,
                     Answers = [.. candidate.Answers],
+                    GateProgress = candidate.GateProgress,
                     ApplicationCount = applied.Count == 0 ? 1 : applied.Count,
                     LatestApplicationAt = applied.Count == 0
                         ? candidate.AppliedAt

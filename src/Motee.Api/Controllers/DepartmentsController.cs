@@ -6,6 +6,7 @@ using Motee.Api.Authorization;
 using Motee.Api.Contracts;
 using Motee.Application.Organisation;
 using Motee.Domain.Authorization;
+using Motee.Domain.Organisation;
 
 namespace Motee.Api.Controllers;
 
@@ -14,6 +15,7 @@ namespace Motee.Api.Controllers;
 [Route("api/v{version:apiVersion}/departments")]
 public class DepartmentsController(
     IDepartmentService departments,
+    IDepartmentBudgetService budgets,
     IValidator<DepartmentRequest> validator) : ApiControllerBase
 {
     [HttpGet]
@@ -92,6 +94,62 @@ public class DepartmentsController(
             ? Ok<object?>(null, "Department deleted.")
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
+
+    // ── the budget split ────────────────────────────────────────────────────
+    //
+    // The categories belong to the company; the amounts belong to a
+    // department. Percentages are stored and amounts are worked out from that
+    // department's own monthly budget on every read, so revising a budget
+    // moves every figure with it.
+
+    [HttpGet("budget-categories")]
+    [ProducesResponseType<IReadOnlyList<BudgetCategoryDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission("organization.departments", PermissionAction.View)]
+    public async Task<IActionResult> BudgetCategories(CancellationToken cancellationToken) =>
+        Ok(await budgets.CategoriesAsync(cancellationToken));
+
+    // The whole list at once. The total is a property of the set rather than of
+    // any one row, so it could only be checked on a whole-list write anyway.
+    [HttpPut("budget-categories")]
+    [ProducesResponseType<IReadOnlyList<BudgetCategoryDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission("organization.departments", PermissionAction.Edit)]
+    public async Task<IActionResult> SaveBudgetCategories(
+        BudgetCategoriesRequest request,
+        CancellationToken cancellationToken)
+    {
+        BudgetCategoriesResult result = await budgets.SaveCategoriesAsync(
+            request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Categories, "Budget categories saved.")
+            : Failure<IReadOnlyList<BudgetCategoryDto>>(
+                MoteeStatusCodes.InvalidRequest, MessageFor(result.Refusal));
+    }
+
+    [HttpGet("{id:guid}/budget-split")]
+    [ProducesResponseType<DepartmentBudgetDto>(StatusCodes.Status200OK)]
+    [RequiresPermission("organization.departments", PermissionAction.View)]
+    public async Task<IActionResult> BudgetSplit(Guid id, CancellationToken cancellationToken)
+    {
+        DepartmentBudgetDto? split = await budgets.SplitAsync(id, cancellationToken);
+
+        return split is null
+            ? Failure<DepartmentBudgetDto>(MoteeStatusCodes.NotFound, "Department not found.")
+            : Ok(split);
+    }
+
+    private static string MessageFor(BudgetCategoryRefusal refusal) => refusal switch
+    {
+        BudgetCategoryRefusal.NameRequired => "Every category needs a name.",
+        BudgetCategoryRefusal.DuplicateName => "Two categories cannot share a name.",
+        BudgetCategoryRefusal.PercentageOutOfRange =>
+            "A share is a percentage between 0 and 100.",
+        BudgetCategoryRefusal.OverAllocated =>
+            "The categories add up to more than 100% of the budget.",
+        BudgetCategoryRefusal.TooMany =>
+            $"A budget split holds at most {Domain.Organisation.BudgetCategories.Most} categories.",
+        _ => "Could not save the budget categories.",
+    };
 
     private static string StatusFor(DepartmentOutcome outcome) => outcome switch
     {

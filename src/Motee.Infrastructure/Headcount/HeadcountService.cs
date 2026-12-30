@@ -29,6 +29,7 @@ internal sealed class HeadcountService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
     IRequestContext requestContext,
+    Sickness.AbsenceRules policies,
     TimeProvider timeProvider) : IHeadcountService
 {
     // Shared with benefits, which has to report the same workforce off the
@@ -644,7 +645,7 @@ internal sealed class HeadcountService(
         DateOnly today,
         CancellationToken cancellationToken)
     {
-        BradfordSettings settings = BradfordSettings.Default;
+        BradfordSettings settings = await policies.BradfordAsync(cancellationToken);
         DateOnly earliest = today.AddDays(-((settings.WindowWeeks * 7) + 400));
 
         List<SicknessRecord> records = await dbContext.SicknessRecords

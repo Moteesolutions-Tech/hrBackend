@@ -1,0 +1,218 @@
+using Asp.Versioning;
+using Microsoft.AspNetCore.Mvc;
+using Motee.Api.Authorization;
+using Motee.Api.Contracts;
+using Motee.Application.Branches;
+using Motee.Domain.Authorization;
+using Motee.Domain.Branches;
+
+namespace Motee.Api.Controllers;
+
+// A company's branch performance targets, and the reports it has scheduled on them.
+//
+// Behind the branches module rather than reports: this configures how sites are judged,
+// and the people who own it are the people who own the sites. Sharing the reports
+// module would have meant anybody who can build a report could also move the targets
+// every branch is scored against.
+//
+// Nothing here computes an indicator. The ten KPIs come from records the product already
+// holds and are composed by one engine, which today lives on the frontend — so a
+// scheduled run has nothing to put in the attachment until that is settled. The settings,
+// the schedules and the log are all independent of it, and are what this controller is.
+[ApiController]
+[ApiVersion("1.0")]
+[Route("api/v{version:apiVersion}/branches/performance")]
+public class BranchPerformanceController(IBranchPerformanceService performance)
+    : ApiControllerBase
+{
+    private const string Module = "organization.branches";
+
+    // Every indicator with the target in force, product defaults filled in. The screen
+    // never has to know which targets were saved and which were never touched.
+    [HttpGet("settings")]
+    [ProducesResponseType<BranchPerformanceSettingsDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Settings(CancellationToken cancellationToken) =>
+        Ok(await performance.SettingsAsync(cancellationToken));
+
+    // Company-wide reach. These targets are what every branch in the company is scored
+    // against, so moving one is not a thing a regional manager does for their own patch.
+    [HttpPut("settings")]
+    [ProducesResponseType<BranchPerformanceSettingsDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> SaveSettings(
+        BranchPerformanceSettingsRequest request,
+        CancellationToken cancellationToken)
+    {
+        BranchPerformanceResult result = await performance.SaveSettingsAsync(
+            request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Settings!, "Performance targets saved.")
+            : Failure<BranchPerformanceSettingsDto>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal, result.Offending));
+    }
+
+    [HttpGet("schedules")]
+    [ProducesResponseType<IReadOnlyList<BranchReportScheduleDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Schedules(CancellationToken cancellationToken) =>
+        Ok(await performance.SchedulesAsync(cancellationToken));
+
+    [HttpGet("schedules/{id:guid}")]
+    [ProducesResponseType<BranchReportScheduleDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Schedule(Guid id, CancellationToken cancellationToken)
+    {
+        BranchReportScheduleDto? schedule = await performance.ScheduleAsync(
+            id, cancellationToken);
+
+        return schedule is null
+            ? Failure<BranchReportScheduleDto>(
+                MoteeStatusCodes.NotFound, "That scheduled report does not exist.")
+            : Ok(schedule);
+    }
+
+    // Company-wide, like the settings above and for a sharper reason: a schedule can
+    // name an outside address, and the file that reaches it is not narrowed by anybody's
+    // permissions once it has left.
+    [HttpPost("schedules")]
+    [ProducesResponseType<BranchReportScheduleDto>(StatusCodes.Status201Created)]
+    [RequiresPermission(Module, PermissionAction.Create, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> Create(
+        BranchReportScheduleRequest request,
+        CancellationToken cancellationToken)
+    {
+        BranchReportResult result = await performance.SaveScheduleAsync(
+            null, request, cancellationToken);
+
+        return result.Succeeded
+            ? CreatedEnvelope(result.Schedule!, "Scheduled report created.")
+            : Failure<BranchReportScheduleDto>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal, result.Offending));
+    }
+
+    [HttpPut("schedules/{id:guid}")]
+    [ProducesResponseType<BranchReportScheduleDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> Update(
+        Guid id,
+        BranchReportScheduleRequest request,
+        CancellationToken cancellationToken)
+    {
+        BranchReportResult result = await performance.SaveScheduleAsync(
+            id, request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Schedule!, "Scheduled report saved.")
+            : Failure<BranchReportScheduleDto>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal, result.Offending));
+    }
+
+    // The panel's pause switch. One click, rather than reposting the whole schedule to
+    // flip a boolean — and resuming moves the next run forward so a report switched back
+    // on in March does not send January's period.
+    [HttpPost("schedules/{id:guid}/active")]
+    [ProducesResponseType<BranchReportScheduleDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> SetActive(
+        Guid id,
+        BranchReportActiveRequest request,
+        CancellationToken cancellationToken)
+    {
+        BranchReportResult result = await performance.SetScheduleActiveAsync(
+            id, request.IsActive, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(
+                result.Schedule!,
+                request.IsActive ? "Scheduled report resumed." : "Scheduled report paused.")
+            : Failure<BranchReportScheduleDto>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal, result.Offending));
+    }
+
+    [HttpDelete("schedules/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken) =>
+        await performance.DeleteScheduleAsync(id, cancellationToken)
+            ? Ok<object?>(null, "Scheduled report deleted. Past sends are kept in the log.")
+            : Failure<object?>(
+                MoteeStatusCodes.NotFound, "That scheduled report does not exist.");
+
+    // What has actually gone out, newest first. Optionally one schedule's own history,
+    // which is the panel's "show sends" on a row.
+    [HttpGet("deliveries")]
+    [ProducesResponseType<IReadOnlyList<BranchReportDeliveryDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Deliveries(
+        [FromQuery] Guid? scheduleId,
+        CancellationToken cancellationToken) =>
+        Ok(await performance.DeliveriesAsync(scheduleId, cancellationToken));
+
+    private static string StatusFor(BranchReportRefusal refusal) => refusal switch
+    {
+        BranchReportRefusal.ScheduleNotFound => MoteeStatusCodes.NotFound,
+        _ => MoteeStatusCodes.InvalidRequest,
+    };
+
+    private static string MessageFor(BranchReportRefusal refusal, string? offending) =>
+        refusal switch
+        {
+            BranchReportRefusal.ScheduleNotFound => "That scheduled report does not exist.",
+            BranchReportRefusal.NameRequired => "Give the scheduled report a name.",
+            BranchReportRefusal.NameTooLong =>
+                $"That name is too long. Keep it under {BranchReports.LongestName} characters.",
+            BranchReportRefusal.NoKpis =>
+                "Pick at least one indicator. A report with none would be an empty file.",
+            BranchReportRefusal.UnknownKpi => "That is not an indicator this product measures.",
+            BranchReportRefusal.NoRecipients => "Add at least one person to send it to.",
+            BranchReportRefusal.TooManyRecipients =>
+                $"A scheduled report goes to at most {BranchReports.MostRecipients} people. "
+                + "Beyond that, point them at the dashboard instead.",
+            BranchReportRefusal.RecipientNeedsAnAddress =>
+                "One recipient is neither a colleague nor an email address, "
+                + "so there is nowhere to send their copy.",
+            BranchReportRefusal.RecipientAddressInvalid =>
+                "One of those email addresses is not a valid address.",
+            BranchReportRefusal.UnknownRecipient =>
+                "One of those people is not on the employee list.",
+            BranchReportRefusal.UnknownBranch => "One of those branches does not exist.",
+            _ => "That scheduled report could not be saved.",
+        };
+
+    // Refusals a settings save can return, where naming the indicator is the whole
+    // usefulness of the message: "a target is out of range" leaves ten to check.
+    private static string MessageFor(BranchReportRefusal refusal, BranchKpi? offending) =>
+        refusal switch
+        {
+            BranchReportRefusal.TargetOutOfRange => offending is BranchKpi kpi
+                ? $"The target for {Describe(kpi)} is not a figure that indicator can take."
+                : "One of those targets is not a figure its indicator can take.",
+
+            BranchReportRefusal.NoScoreKpis =>
+                "The headline score needs at least one indicator. "
+                + "With none, every branch scores nothing.",
+
+            _ => "Those performance targets could not be saved.",
+        };
+
+    private static string Describe(BranchKpi kpi) => kpi switch
+    {
+        BranchKpi.TaskCompletion => "task completion",
+        BranchKpi.OverdueTasks => "overdue tasks",
+        BranchKpi.Attendance => "attendance",
+        BranchKpi.Punctuality => "punctuality",
+        BranchKpi.Training => "training",
+        BranchKpi.Compliance => "compliance",
+        BranchKpi.SicknessRate => "sickness rate",
+        BranchKpi.Issues => "open issues",
+        BranchKpi.Staffing => "staffing",
+        _ => "branch rating",
+    };
+}
+
+public sealed record BranchReportActiveRequest
+{
+    public bool IsActive { get; init; }
+}

@@ -116,6 +116,165 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
                 _adaId, Writing() with { Kind = NoteKind.Reminder }, Viewer.Everything)).Refusal);
     }
 
+    // ── one-to-ones ─────────────────────────────────────────────────────────
+    //
+    // C9. A third kind on the same table rather than a table of its own, which is what
+    // was asked for and is also right: a one-to-one note is a note about a person with a
+    // date attached, and the pinning, the audience rule and the reading order all apply
+    // to it unchanged.
+    //
+    // The date is what makes it a one-to-one rather than a note somebody wrote today. It
+    // is required for the same reason a reminder's date is — without it the kind claims
+    // something the row cannot support.
+
+    [SkippableFact]
+    public async Task AOneToOneIsRecordedWithTheDateItHappened()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        NoteResult saved = await Notes(provider).AddAsync(
+            _adaId,
+            OneToOne(new DateOnly(2026, 5, 12)),
+            Viewer.Everything);
+
+        Assert.True(saved.Succeeded, saved.Refusal.ToString());
+        Assert.Equal(NoteKind.OneToOne, saved.Note!.Kind);
+        Assert.Equal(new DateOnly(2026, 5, 12), saved.Note.MetOn);
+
+        EmployeeNoteDto read = Assert.Single(
+            await Notes(provider).ForAsync(_adaId, includePrivate: true, Viewer.Everything));
+
+        Assert.Equal(new DateOnly(2026, 5, 12), read.MetOn);
+    }
+
+    [SkippableFact]
+    public async Task RefusesAOneToOneWithNoMeetingDate()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            NoteRefusal.OneToOneNeedsADate,
+            (await Notes(provider).AddAsync(
+                _adaId,
+                Writing() with { Kind = NoteKind.OneToOne },
+                Viewer.Everything)).Refusal);
+    }
+
+    // Unlike a reminder, whose date must not be in the past. A one-to-one is written
+    // after the meeting, so a past date is the ordinary case — and a manager writing up
+    // last Tuesday's conversation is the whole feature.
+    [SkippableFact]
+    public async Task AOneToOneIsDatedWhenItHappenedEvenIfThatIsLastMonth()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        NoteResult saved = await Notes(provider).AddAsync(
+            _adaId, OneToOne(Today.AddDays(-45)), Viewer.Everything);
+
+        Assert.True(saved.Succeeded, saved.Refusal.ToString());
+        Assert.Equal(Today.AddDays(-45), saved.Note!.MetOn);
+    }
+
+    // And ahead of it, because a one-to-one is scheduled before it is held and notes get
+    // prepared. Nothing fires off this date, so a future one costs nothing.
+    [SkippableFact]
+    public async Task AOneToOneCanBeDatedForAMeetingStillToCome()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        NoteResult saved = await Notes(provider).AddAsync(
+            _adaId, OneToOne(Today.AddDays(7)), Viewer.Everything);
+
+        Assert.True(saved.Succeeded, saved.Refusal.ToString());
+    }
+
+    // The audience rule is the existing one, which is why no new value was needed. Worth
+    // pinning both ways round: a one-to-one is between the manager and HR, so it is the
+    // kind most likely to be written by a manager who then cannot read it back.
+    [SkippableFact]
+    public async Task AOneToOneMarkedForTheManagerIsReadableByThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(
+            _adaId,
+            OneToOne(Today) with { Audience = NoteAudience.ManagerAndHr },
+            Viewer.Everything);
+
+        Assert.Single(
+            await Notes(provider).ForAsync(_adaId, includePrivate: false, Viewer.Everything));
+    }
+
+    [SkippableFact]
+    public async Task AOneToOneKeptToHrIsNotReadableByAManager()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(_adaId, OneToOne(Today), Viewer.Everything);
+
+        Assert.Empty(
+            await Notes(provider).ForAsync(_adaId, includePrivate: false, Viewer.Everything));
+    }
+
+    // A meeting date is not a reminder date. Without this the nightly sweep would treat
+    // every one-to-one as due and tell somebody about a conversation they had already had.
+    [SkippableFact]
+    public async Task AOneToOneNeverComesDueAsAReminder()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        NoteResult saved = await Notes(provider).AddAsync(
+            _adaId, OneToOne(Today.AddDays(-1)), Viewer.Everything);
+
+        Assert.True(saved.Succeeded, saved.Refusal.ToString());
+        Assert.False(saved.Note!.ReminderIsDue);
+        Assert.Null(saved.Note.RemindAt);
+
+        Assert.Empty(await Notes(provider).MyRemindersAsync());
+    }
+
+    [SkippableFact]
+    public async Task TheMeetingDateSurvivesAnEdit()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await Notes(provider).AddAsync(
+            _adaId, OneToOne(new DateOnly(2026, 5, 12)), Viewer.Everything)).Note!.Id;
+
+        NoteResult edited = await Notes(provider).UpdateAsync(
+            _adaId,
+            id,
+            OneToOne(new DateOnly(2026, 5, 19)) with { Body = "Moved to the Tuesday." },
+            Viewer.Everything);
+
+        Assert.True(edited.Succeeded, edited.Refusal.ToString());
+        Assert.Equal(new DateOnly(2026, 5, 19), edited.Note!.MetOn);
+        Assert.Equal("Moved to the Tuesday.", edited.Note.Body);
+    }
+
+    private static EmployeeNoteRequest OneToOne(DateOnly metOn) =>
+        Writing("Talked about the move to the platform team.") with
+        {
+            Kind = NoteKind.OneToOne,
+            MetOn = metOn,
+        };
+
     // The screen renders the pin icon without sorting by it, so a pinned note
     // sinks down the list as others are added.
     [SkippableFact]

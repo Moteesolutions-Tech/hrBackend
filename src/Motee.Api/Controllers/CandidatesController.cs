@@ -17,7 +17,11 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/candidates")]
-public class CandidatesController(ICandidateService candidates) : ApiControllerBase
+public class CandidatesController(
+    ICandidateService candidates,
+    IOfferSignatureService signatures,
+    ICandidateCommunicationService communications,
+    IRecruitmentFlowService flows) : ApiControllerBase
 {
     private const string Module = "talent.recruitment";
 
@@ -121,6 +125,62 @@ public class CandidatesController(ICandidateService candidates) : ApiControllerB
             await candidates.AssignOwnerAsync(id, request.OwnerEmployeeId, cancellationToken),
             "Owner assigned.");
 
+    // ── stage gates ─────────────────────────────────────────────────────────
+    //
+    // A gate decides who advances *without* a recruiter. It is deliberately not a
+    // blocker: /can-move and /move check the evidence gates — a score, an accepted offer,
+    // an unfilled opening — and never look at the flow, which matches the client's own
+    // board. Somebody who has read the application and disagrees with a gate must be able
+    // to move the applicant anyway.
+    //
+    // What these three record is the verdict, and `callsForRejection` on the answer says
+    // whether the role asked for a failure to be a rejection. Acting on that is a
+    // separate call to /reject, because a rejection carries a reason and a timestamp and
+    // there is one place that writes those.
+
+    // Marks the stage's quiz as sent. The quiz goes out over email; what this records is
+    // that it went, which is what the panel reads as "awaiting their answers" rather than
+    // "not started".
+    [HttpPost("{id:guid}/gates/{stage}/quiz")]
+    [ProducesResponseType<GateProgressDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SendQuiz(
+        Guid id,
+        CandidateStage stage,
+        CancellationToken cancellationToken) =>
+        Gate(await flows.SendQuizAsync(id, stage, cancellationToken), "Quiz sent.");
+
+    // What they sent back. The score and the pass are computed from the gate here and
+    // never read off the request — a mark the client supplies is a mark anybody supplies.
+    [HttpPut("{id:guid}/gates/{stage}/quiz")]
+    [ProducesResponseType<GateProgressDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> RecordQuiz(
+        Guid id,
+        CandidateStage stage,
+        QuizSubmissionRequest request,
+        CancellationToken cancellationToken) =>
+        Gate(
+            await flows.RecordQuizAsync(id, stage, request, cancellationToken),
+            "Quiz marked.");
+
+    // Runs the stage's criteria against the answers already on file.
+    [HttpPost("{id:guid}/gates/{stage}/check")]
+    [ProducesResponseType<GateProgressDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> CheckCriteria(
+        Guid id,
+        CandidateStage stage,
+        CancellationToken cancellationToken) =>
+        Gate(await flows.CheckCriteriaAsync(id, stage, cancellationToken), "Criteria checked.");
+
+    private IActionResult Gate(GateProgressResult result, string message) =>
+        result.Succeeded
+            ? Ok(result.Progress!, message)
+            : Failure<GateProgressDto>(
+                RecruitmentFlowMessages.StatusFor(result.Refusal),
+                RecruitmentFlowMessages.MessageFor(result.Refusal));
+
     [HttpPost("{id:guid}/scorecards")]
     [ProducesResponseType<CandidateDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
@@ -169,6 +229,160 @@ public class CandidatesController(ICandidateService candidates) : ApiControllerB
             await candidates.SendToOnboardingAsync(
                 id, request?.WorkEmail, cancellationToken),
             "Invited to onboarding.");
+
+    // ── what was said to them ───────────────────────────────────────────────
+    //
+    // A log, not a sender. Nothing here emails anybody: recruiters write and ring from
+    // their own accounts, and what the product keeps is the record of having done it.
+    // There is no update and no delete, deliberately — a log that can be rewritten
+    // answers a different question from the one it is kept for.
+
+    [HttpGet("{id:guid}/communications")]
+    [ProducesResponseType<IReadOnlyList<CandidateCommunicationDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Communications(
+        Guid id,
+        CancellationToken cancellationToken) =>
+        Ok(await communications.ForCandidateAsync(id, cancellationToken));
+
+    // Takes a list of candidates rather than reading one off the route, because "sent the
+    // rejection to everybody still at screening" is one action — and logging it one
+    // applicant at a time is how it ends up not logged at all. So this is not nested
+    // under a candidate.
+    [HttpPost("communications")]
+    [ProducesResponseType<IReadOnlyList<CandidateCommunicationDto>>(
+        StatusCodes.Status201Created)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> LogCommunication(
+        LogCommunicationRequest request,
+        CancellationToken cancellationToken)
+    {
+        CommunicationResult result = await communications.LogAsync(request, cancellationToken);
+
+        return result.Succeeded
+            ? CreatedEnvelope(result.Logged, "Logged.")
+            : Failure<IReadOnlyList<CandidateCommunicationDto>>(
+                StatusFor(result.Refusal), MessageFor(result.Refusal));
+    }
+
+    private static string StatusFor(CommunicationRefusal refusal) => refusal switch
+    {
+        CommunicationRefusal.CandidateNotFound => MoteeStatusCodes.NotFound,
+        _ => MoteeStatusCodes.InvalidRequest,
+    };
+
+    private static string MessageFor(CommunicationRefusal refusal) => refusal switch
+    {
+        CommunicationRefusal.CandidateNotFound => "Applicant not found.",
+        CommunicationRefusal.BodyRequired => "Write the message before logging it.",
+        CommunicationRefusal.BodyTooLong =>
+            $"A logged message can be at most {CandidateCommunications.LongestBody:N0} "
+            + "characters.",
+        CommunicationRefusal.SubjectTooLong =>
+            $"The subject can be at most {CandidateCommunications.LongestSubject} "
+            + "characters.",
+        CommunicationRefusal.SaidOnInTheFuture =>
+            "That date is in the future. Log what was said, not what is planned.",
+        CommunicationRefusal.TooManyCandidates =>
+            $"Choose between one and {CandidateCommunications.MostCandidates} applicants.",
+        _ => "Could not log the message.",
+    };
+
+    // ── offer letter signing ────────────────────────────────────────────────
+    //
+    // The candidate's half of this is PublicOfferLettersController, which takes the token
+    // and no account at all. These three are HR's half.
+
+    // Issues a signing link and invalidates any outstanding one.
+    //
+    // The raw token comes back exactly once, here, because only its hash is stored. Put
+    // it in the email; it cannot be read again, and a second call issues a different link
+    // rather than recovering this one.
+    //
+    // Behind Edit rather than Create: issuing a link is handing somebody the power to bind
+    // the company to an offer, and whoever may change an offer may do that.
+    [HttpPost("{id:guid}/offers/{offerId:guid}/signature-link")]
+    [ProducesResponseType<OfferSignatureLinkResult>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> IssueSignatureLink(
+        Guid id,
+        Guid offerId,
+        CancellationToken cancellationToken)
+    {
+        OfferSignatureLinkResult result = await signatures.IssueAsync(
+            id, offerId, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result, "Signing link issued.")
+            : Failure<OfferSignatureLinkResult>(
+                StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    // Every link ever issued for this offer, newest first, with the signature on the one
+    // that was used — the typed name, the time, the address it came from, the browser and
+    // the hash of the letter as it stood. The history rather than the latest, because "we
+    // sent three and they signed the second" is the question asked once a letter has been
+    // corrected.
+    [HttpGet("{id:guid}/offers/{offerId:guid}/signatures")]
+    [ProducesResponseType<IReadOnlyList<OfferSignatureDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> OfferSignatures(
+        Guid id,
+        Guid offerId,
+        CancellationToken cancellationToken) =>
+        Ok(await signatures.ForOfferAsync(id, offerId, cancellationToken));
+
+    // Kills the outstanding link without issuing a replacement. For a letter that went out
+    // with the wrong figure in it where the corrected one is not ready.
+    [HttpDelete("{id:guid}/offers/{offerId:guid}/signature-link")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> RevokeSignatureLink(
+        Guid id,
+        Guid offerId,
+        CancellationToken cancellationToken)
+    {
+        OfferSignatureResultCode outcome = await signatures.RevokeAsync(
+            id, offerId, cancellationToken);
+
+        return outcome switch
+        {
+            OfferSignatureResultCode.Succeeded =>
+                Ok<object?>(null, "Signing link withdrawn. It will no longer open."),
+
+            // Not a refusal. The caller asked for there to be no live link and there is
+            // none, so say what actually happened rather than claiming an email was
+            // invalidated.
+            OfferSignatureResultCode.NoLiveLink =>
+                Ok<object?>(null, "There was no signing link outstanding."),
+            _ => Failure<object?>(StatusFor(outcome), MessageFor(outcome)),
+        };
+    }
+
+    private static string StatusFor(OfferSignatureResultCode outcome) => outcome switch
+    {
+        OfferSignatureResultCode.CandidateNotFound
+            or OfferSignatureResultCode.OfferNotFound => MoteeStatusCodes.NotFound,
+        OfferSignatureResultCode.NoLetterAttached => MoteeStatusCodes.InvalidRequest,
+        OfferSignatureResultCode.OfferClosed => MoteeStatusCodes.Conflict,
+        _ => MoteeStatusCodes.InternalServerError,
+    };
+
+    private static string MessageFor(OfferSignatureResultCode outcome) => outcome switch
+    {
+        OfferSignatureResultCode.CandidateNotFound => "Candidate not found.",
+        OfferSignatureResultCode.OfferNotFound => "Offer not found.",
+
+        // Says what to do, because there is something to do. A signing page with no
+        // letter on it leaves the candidate unable to tell a missing attachment from a
+        // broken browser.
+        OfferSignatureResultCode.NoLetterAttached =>
+            "Attach the offer letter to this offer before sending it for signature.",
+        OfferSignatureResultCode.OfferClosed =>
+            "This offer is no longer open, so there is nothing to sign. Send a new offer "
+            + "if the role is still on the table.",
+        _ => "Could not issue the signing link.",
+    };
 
     private IActionResult Respond(CandidateResult result, string message) =>
         result.Succeeded

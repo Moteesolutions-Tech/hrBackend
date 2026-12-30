@@ -22,9 +22,15 @@ public interface IFileUploadService
         Viewer viewer,
         CancellationToken cancellationToken = default);
 
+    // Narrowed the same way GetAsync is. A list that answers differently from
+    // the read behind it is two rules, and the looser one is the one that
+    // leaks: this one used to take no viewer at all, so asking for
+    // purpose=employeeDocument with no owner returned every such file in the
+    // company — name, owner and id — to anybody signed in.
     Task<IReadOnlyList<StoredFileDto>> ListAsync(
         FilePurpose purpose,
         Guid? ownerId,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<FileContent?> OpenAsync(
@@ -32,7 +38,19 @@ public interface IFileUploadService
         Viewer viewer,
         CancellationToken cancellationToken = default);
 
-    Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+    // Stricter than the reads, because it is not recoverable. Whoever uploaded
+    // the file may take it back — that is the two-step upload, where one call
+    // stores the bytes and the next files them against a record — and a caller
+    // who reaches everybody may remove one. Nobody else, the employee the file
+    // is about included: taking a letter off somebody's record is HR's
+    // decision, and a record its subject can prune is not a record.
+    //
+    // False rather than a refusal when it is not allowed, so a file somebody
+    // may not touch reads the same as one that is not there.
+    Task<bool> DeleteAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record FileUpload

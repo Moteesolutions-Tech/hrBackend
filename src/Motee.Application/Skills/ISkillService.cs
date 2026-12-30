@@ -112,6 +112,16 @@ public sealed record EmployeeSkillRequest
 
 public sealed record EmployeeSkillDto
 {
+    // This row's own id, which is not the skill's.
+    //
+    // Needed because a record change request names the row it is about by RecordId, and
+    // for a skill that is EmployeeSkill.Id. Without it an employee could ask to add a
+    // skill and never to change or remove one — the approval path for both was already
+    // there, with nothing a client could address it by. Qualifications, languages and
+    // aspirations have always returned theirs; this list differed only because its DTO
+    // lives here rather than beside them on IEmployeeProfileRecordService.
+    public required Guid Id { get; init; }
+
     public required Guid SkillId { get; init; }
 
     public required string Skill { get; init; }

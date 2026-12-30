@@ -53,6 +53,7 @@ public interface IReportService
     // leaves them out: a saved report that always comes back forbidden is a menu item
     // the kitchen will not cook.
     Task<IReadOnlyList<SavedReportDto>> SavedAsync(
+        bool includeArchived = false,
         CancellationToken cancellationToken = default);
 
     Task<SavedReportResult> SaveAsync(
@@ -63,6 +64,111 @@ public interface IReportService
     Task<SavedReportResult> RemoveSavedAsync(
         Guid id,
         CancellationToken cancellationToken = default);
+
+    // Out of the way, not gone. An archived report is left out of the list, cannot be
+    // scheduled, and still runs if somebody opens it — a report that refuses to run is a
+    // deleted report with extra steps, and the figures behind an old report are often the
+    // only record of how a number was arrived at.
+    Task<SavedReportResult> SetArchivedAsync(
+        Guid id,
+        bool archived,
+        CancellationToken cancellationToken = default);
+
+    // Marks a saved report as a starting point. Templates are copied into a new report
+    // when somebody picks one, never run or scheduled in place.
+    Task<SavedReportResult> SetTemplateAsync(
+        Guid id,
+        bool template,
+        CancellationToken cancellationToken = default);
+
+    // ── scheduled delivery ──────────────────────────────────────────────────
+
+    // Sets or replaces the schedule on a saved report. One per report, so this is an
+    // upsert rather than an add: the Studio models the schedule as a single nullable
+    // object, and a second row would be a second answer to "when does this go out".
+    Task<ReportDeliveryResult> ScheduleAsync(
+        Guid savedReportId,
+        ReportDeliveryRequest request,
+        CancellationToken cancellationToken = default);
+
+    // Removes the schedule. The report stays.
+    Task<ReportDeliveryResult> UnscheduleAsync(
+        Guid savedReportId,
+        CancellationToken cancellationToken = default);
+}
+
+public sealed record ReportDeliveryRequest
+{
+    public required DeliveryFrequency Frequency { get; init; }
+
+    public ReportFileFormat Format { get; init; } = ReportFileFormat.Xlsx;
+
+    // Employees, not email addresses. Each recipient receives the report under their own
+    // permissions, and an address on its own has none — it is a stranger holding somebody
+    // else's salary report.
+    public required IReadOnlyList<Guid> RecipientEmployeeIds { get; init; }
+
+    // Stopped without being deleted, so a report paused for August does not have to be
+    // rebuilt in September.
+    public bool IsPaused { get; init; }
+}
+
+public sealed record ReportDeliveryDto
+{
+    public required Guid Id { get; init; }
+
+    public required DeliveryFrequency Frequency { get; init; }
+
+    public required ReportFileFormat Format { get; init; }
+
+    // The company's own day, not UTC: a monthly report due on the first has to go out on
+    // the first where the company is.
+    public required DateOnly NextRunOn { get; init; }
+
+    public required bool IsPaused { get; init; }
+
+    public DateTimeOffset? LastRunAt { get; init; }
+
+    public required IReadOnlyList<ReportRecipientDto> Recipients { get; init; }
+}
+
+public sealed record ReportRecipientDto
+{
+    public required Guid EmployeeId { get; init; }
+
+    public required string Name { get; init; }
+
+    // Whether they can still receive it. False once somebody has left or lost their
+    // account, and shown rather than silently dropped: a schedule that has quietly
+    // stopped reaching half its list is the failure nobody sees.
+    public required bool CanReceive { get; init; }
+}
+
+public sealed record ReportDeliveryResult
+{
+    public required ReportDeliveryRefusal Refusal { get; init; }
+
+    public ReportDeliveryDto? Delivery { get; init; }
+
+    // The recipient that was refused, where naming one helps. Null otherwise.
+    public Guid? RecipientEmployeeId { get; init; }
+
+    // The column a refusal is about, where the problem is a column rather than a person:
+    // the filter the delivered file could not have honoured. Null otherwise.
+    public string? Offending { get; init; }
+
+    public bool Succeeded => Refusal == ReportDeliveryRefusal.None;
+
+    public static ReportDeliveryResult Failed(
+        ReportDeliveryRefusal refusal, Guid? recipient = null) =>
+        new() { Refusal = refusal, RecipientEmployeeId = recipient };
+
+    public static ReportDeliveryResult Refused(
+        ReportDeliveryRefusal refusal, string? offending) =>
+        new() { Refusal = refusal, Offending = offending };
+
+    public static ReportDeliveryResult Ok(ReportDeliveryDto? delivery = null) =>
+        new() { Refusal = ReportDeliveryRefusal.None, Delivery = delivery };
 }
 
 public sealed record SavedReportRequest
@@ -109,6 +215,17 @@ public sealed record SavedReportDto
     public JsonElement? Definition { get; init; }
 
     public required bool IsShared { get; init; }
+
+    // Out of the way, not gone. Archived reports are left out of the list unless asked
+    // for, and cannot be scheduled.
+    public required bool IsArchived { get; init; }
+
+    // A starting point rather than a report: copied into a new one when picked, never run
+    // or scheduled in place.
+    public required bool IsTemplate { get; init; }
+
+    // The schedule, if it has one. Null for the great majority, which are run by hand.
+    public ReportDeliveryDto? Schedule { get; init; }
 
     // Whether the caller wrote it, which is what the screen needs to decide between
     // "your draft" and "shared by somebody".

@@ -24,6 +24,21 @@ public class ExportJob : ITenantScoped
 
     public required string RequestedByEmail { get; set; }
 
+    // Set when nobody asked for this one — a scheduled report delivery produced it.
+    //
+    // Two things turn on it. The finished-export email sends a link into the app that
+    // needs signing in, rather than the signed storage link an export somebody asked for
+    // gets: a report that arrives in an inbox unasked should not be forwardable out of
+    // the company by accident. And it is how a delivery knows what it sent and to whom,
+    // which is the log C13 will read.
+    public Guid? ReportDeliveryId { get; set; }
+
+    // Which report, for the email's subject line and the delivery log. Copied rather than
+    // read through the delivery, because an export is kept for a week and a report can be
+    // renamed or deleted in that time — and "your scheduled report is ready" with no name
+    // is a mail nobody can act on.
+    public string? ReportName { get; set; }
+
     // The filters the user had applied, rebuilt into a query when the job runs. The
     // job never carries SQL: a serialised query would outlive the permission check
     // that produced it.

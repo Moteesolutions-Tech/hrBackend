@@ -111,6 +111,17 @@ public class Candidate : ITenantScoped
     // render a card would join for every row.
     public List<ApplicationAnswer> Answers { get; set; } = [];
 
+    // How far they have got through each stage's gate: quiz sent, scored, passed.
+    //
+    // Keyed by stage because a role may test at two of them, and "they passed" is not a
+    // fact about the candidate on its own. A stage missing from here is a gate that has
+    // not been run, which is a queue to work through — distinct from one that ran and
+    // failed, which is a decision somebody made.
+    //
+    // Stored with the candidate for the same reason the answers are: read with the
+    // applicant, never queried across.
+    public Dictionary<CandidateStage, CandidateGateProgress> GateProgress { get; set; } = [];
+
     public DateTimeOffset AppliedAt { get; set; }
 
     // When they last moved. Read as "how long have they sat here", which is the

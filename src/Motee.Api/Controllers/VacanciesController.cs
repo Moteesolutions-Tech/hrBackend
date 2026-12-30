@@ -5,6 +5,7 @@ using Motee.Api.Contracts;
 using Motee.Application.Common;
 using Motee.Application.Recruitment;
 using Motee.Domain.Authorization;
+using Motee.Domain.Recruitment;
 
 namespace Motee.Api.Controllers;
 
@@ -17,7 +18,9 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/vacancies")]
-public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
+public class VacanciesController(
+    IVacancyService vacancies,
+    IRecruitmentFlowService flows) : ApiControllerBase
 {
     // Its own grant, not recruitment's. A line manager raises the vacancy and
     // Finance signs it off; the recruiter owns what happens after. Gating this
@@ -103,6 +106,45 @@ public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
     public async Task<IActionResult> Resume(Guid id, CancellationToken cancellationToken) =>
         Respond(await vacancies.ResumeAsync(id, cancellationToken), "Vacancy reopened.");
 
+    // This role's pipeline configuration: what each stage checks before somebody enters
+    // it, and the two automatic behaviours.
+    //
+    // All five stages come back whether or not they have been configured, so the builder
+    // never has to invent a default — and a role saved before a stage existed gains that
+    // stage rather than quietly losing it. The application form comes back with it,
+    // because a gate's conditions can only name questions the form asks and the builder
+    // would otherwise need a second request to know which those are.
+    [HttpGet("{id:guid}/flow")]
+    [ProducesResponseType<RecruitmentFlowDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Flow(Guid id, CancellationToken cancellationToken)
+    {
+        RecruitmentFlowDto? flow = await flows.FlowAsync(id, cancellationToken);
+
+        return flow is null
+            ? Failure<RecruitmentFlowDto>(MoteeStatusCodes.NotFound, "Vacancy not found.")
+            : Ok(flow);
+    }
+
+    // The whole flow, as the builder holds it. A stage left out is a stage switched off,
+    // which is why the builder posts all five rather than the ones it changed.
+    [HttpPut("{id:guid}/flow")]
+    [ProducesResponseType<RecruitmentFlowDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SaveFlow(
+        Guid id,
+        RecruitmentFlowRequest request,
+        CancellationToken cancellationToken)
+    {
+        RecruitmentFlowResult result = await flows.SaveFlowAsync(id, request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Flow!, "Pipeline saved.")
+            : Failure<RecruitmentFlowDto>(
+                RecruitmentFlowMessages.StatusFor(result.Refusal),
+                RecruitmentFlowMessages.MessageFor(result.Refusal, result.Offending));
+    }
+
     // Issues the careers link, or replaces it.
     //
     // One endpoint for both: the first call mints a token, a later one mints another and
@@ -155,10 +197,55 @@ public class VacanciesController(IVacancyService vacancies) : ApiControllerBase
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
 
-    private IActionResult Respond(VacancyResult result, string message) =>
-        result.Succeeded
-            ? Ok(result.Vacancy!, message)
+    private IActionResult Respond(VacancyResult result, string message)
+    {
+        if (result.Succeeded)
+        {
+            return Ok(result.Vacancy!, message);
+        }
+
+        // The posting refusals carry their own reason and, where it helps, the name of
+        // the filter at fault — "one of your filters is wrong" on a screen holding eight
+        // of them is not an error message.
+        return result.Outcome == VacancyOutcome.PostingRefused
+            ? Failure<VacancyDto>(
+                MoteeStatusCodes.InvalidRequest,
+                MessageFor(result.PostingRefusal, result.Offending))
             : Failure<VacancyDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    private static string MessageFor(
+        VacancyPostingRefusal refusal,
+        string? offending) => refusal switch
+    {
+        VacancyPostingRefusal.FilterNameRequired =>
+            "Give each saved filter a name.",
+
+        VacancyPostingRefusal.FilterHasNoConditions =>
+            $"The filter \"{offending}\" has no conditions, so it would match everybody.",
+
+        // The one worth wording carefully, because the fix is on a different part of the
+        // same screen from where the error appears.
+        VacancyPostingRefusal.UnknownField =>
+            $"The filter \"{offending}\" asks about a question that is not on this "
+            + "role's application form. Add the question back, or point the filter at "
+            + "one that is there.",
+
+        VacancyPostingRefusal.TooManyFilters =>
+            $"A role can hold at most {VacancyPostings.MostFilters} saved filters.",
+
+        VacancyPostingRefusal.TooManyPostingSites =>
+            $"A role can be posted to at most {VacancyPostings.MostPostingSites} boards.",
+
+        VacancyPostingRefusal.PublishDateInThePast =>
+            "The publish date has already passed. Pick today or a day after it.",
+
+        VacancyPostingRefusal.PublishDateAfterExpiry =>
+            "This would publish after the closing date, so the role would go live "
+            + "already closed.",
+
+        _ => "Could not save the vacancy.",
+    };
 
     private static string StatusFor(VacancyOutcome outcome) => outcome switch
     {

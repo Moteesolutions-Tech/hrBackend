@@ -194,6 +194,22 @@ public sealed record VacancyDto
     // The questions an applicant is asked, in the order HR put them.
     public required IReadOnlyList<ApplicationFormField> ApplicationForm { get; init; }
 
+    public required IReadOnlyList<string> PostingPlatforms { get; init; }
+
+    public required IReadOnlyList<VacancyFilterConstraint> FilterConstraints { get; init; }
+
+    // The day this is set to go live, kept after publishing rather than cleared — so the
+    // record says a role went out on the date somebody chose rather than looking as
+    // though a human pressed the button.
+    public DateOnly? ScheduledPublishAt { get; init; }
+
+    // Why the last scheduled publish did not happen. Null when it has not failed, which
+    // is almost always. Worth showing: a draft with a date on it and no explanation is
+    // indistinguishable from one that was never scheduled.
+    public string? ScheduledPublishFailure { get; init; }
+
+    public required bool AutoCloseOnExpiry { get; init; }
+
     // The careers link's token, or null until it has been asked for. The client builds
     // the URL; the backend does not know which host the careers page is served from.
     public string? PublicToken { get; init; }
@@ -341,6 +357,27 @@ public sealed record VacancyRequest
     // The application form. Nullable for the same reason; an empty list clears it, which
     // is how HR removes every question they added.
     public IReadOnlyList<ApplicationFormField>? ApplicationForm { get; init; }
+
+    // Which boards this role is advertised on. Nullable for the same reason as the form:
+    // the advert editor and the chain builder are different screens, and a save from one
+    // must not clear the other's work. An empty list clears it.
+    public IReadOnlyList<string>? PostingPlatforms { get; init; }
+
+    // Named filters over this role's own application form. Validated against the form in
+    // the same request, so a question added and filtered on in one save works, and a
+    // filter left pointing at a deleted question is refused rather than stored.
+    public IReadOnlyList<VacancyFilterConstraint>? FilterConstraints { get; init; }
+
+    // The day this should go live. Null in an update leaves whatever is set alone; use
+    // ClearScheduledPublish to remove it, because "no date" and "do not touch the date"
+    // are different instructions and one nullable field cannot say both.
+    public DateOnly? ScheduledPublishAt { get; init; }
+
+    public bool ClearScheduledPublish { get; init; }
+
+    // Whether the closing date should close the vacancy rather than only stop
+    // applications. Nullable so an update that does not mention it leaves it alone.
+    public bool? AutoCloseOnExpiry { get; init; }
 }
 
 public sealed record VacancyQuery : PagedQuery
@@ -409,6 +446,12 @@ public enum VacancyOutcome
     // Deleting a vacancy people have applied to. Closing it keeps the funnel;
     // deleting it would take the applicants with it.
     HasCandidates,
+
+    // Something wrong with the posting sites, the saved filters, or the two scheduling
+    // dates. Which one is in VacancyResult.PostingRefusal, with the offending filter
+    // named in Offending where naming one helps — "one of your filters is wrong" on a
+    // screen holding eight of them is not an error message.
+    PostingRefused,
 }
 
 public sealed record VacancyResult
@@ -417,10 +460,23 @@ public sealed record VacancyResult
 
     public VacancyDto? Vacancy { get; init; }
 
+    public VacancyPostingRefusal PostingRefusal { get; init; }
+
+    public string? Offending { get; init; }
+
     public bool Succeeded => Outcome == VacancyOutcome.Succeeded;
 
     public static VacancyResult Failed(VacancyOutcome outcome) =>
         new() { Outcome = outcome };
+
+    public static VacancyResult Refused(
+        VacancyPostingRefusal refusal, string? offending = null) =>
+        new()
+        {
+            Outcome = VacancyOutcome.PostingRefused,
+            PostingRefusal = refusal,
+            Offending = offending,
+        };
 
     public static VacancyResult Ok(VacancyDto vacancy) =>
         new() { Outcome = VacancyOutcome.Succeeded, Vacancy = vacancy };

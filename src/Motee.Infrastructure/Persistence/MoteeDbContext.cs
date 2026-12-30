@@ -7,6 +7,7 @@ using Motee.Application.Tenancy;
 using Motee.Domain.Announcements;
 using Motee.Domain.Auth;
 using Motee.Domain.Benefits;
+using Motee.Domain.Branches;
 using Motee.Domain.Common;
 using Motee.Domain.Community;
 using Motee.Domain.Company;
@@ -121,7 +122,12 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<Scorecard> Scorecards => Set<Scorecard>();
 
+    public DbSet<CandidateCommunication> CandidateCommunications =>
+        Set<CandidateCommunication>();
+
     public DbSet<CandidateOffer> CandidateOffers => Set<CandidateOffer>();
+
+    public DbSet<OfferSignature> OfferSignatures => Set<OfferSignature>();
 
     public DbSet<Interview> Interviews => Set<Interview>();
 
@@ -138,7 +144,17 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<SicknessRecord> SicknessRecords => Set<SicknessRecord>();
 
+    public DbSet<SicknessSettings> SicknessSettings => Set<SicknessSettings>();
+
+    public DbSet<AbsenceReviewCase> AbsenceReviewCases => Set<AbsenceReviewCase>();
+
     public DbSet<Domain.Reports.SavedReport> SavedReports => Set<Domain.Reports.SavedReport>();
+
+    public DbSet<Domain.Reports.ReportDelivery> ReportDeliveries =>
+        Set<Domain.Reports.ReportDelivery>();
+
+    public DbSet<Domain.Reports.ReportDeliveryRecipient> ReportDeliveryRecipients =>
+        Set<Domain.Reports.ReportDeliveryRecipient>();
 
     public DbSet<SubscriptionInvoice> SubscriptionInvoices => Set<SubscriptionInvoice>();
 
@@ -178,6 +194,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
         Set<Domain.Compensation.SalaryChange>();
 
     public DbSet<HeadcountPlan> HeadcountPlans => Set<HeadcountPlan>();
+
+    public DbSet<HeadcountScenario> HeadcountScenarios => Set<HeadcountScenario>();
 
     public DbSet<DiversityDeclaration> DiversityDeclarations => Set<DiversityDeclaration>();
 
@@ -322,6 +340,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     // Recruiter, and the two sets combine.
     public DbSet<UserAccessLevel> UserAccessLevels => Set<UserAccessLevel>();
 
+    // One person's adjustments on top of what they hold. Read beside the levels on
+    // every authorized request.
+    public DbSet<PermissionOverride> PermissionOverrides => Set<PermissionOverride>();
+
     public DbSet<BusinessUnit> BusinessUnits => Set<BusinessUnit>();
 
     public DbSet<EmployeeBankDetails> EmployeeBankDetails => Set<EmployeeBankDetails>();
@@ -334,9 +356,20 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<Department> Departments => Set<Department>();
 
+    public DbSet<BudgetCategory> BudgetCategories => Set<BudgetCategory>();
+
     public DbSet<Branch> Branches => Set<Branch>();
 
     public DbSet<BranchMove> BranchMoves => Set<BranchMove>();
+
+    public DbSet<BranchPerformanceSettings> BranchPerformanceSettings =>
+        Set<BranchPerformanceSettings>();
+
+    public DbSet<BranchReportSchedule> BranchReportSchedules => Set<BranchReportSchedule>();
+
+    public DbSet<BranchReportRecipient> BranchReportRecipients => Set<BranchReportRecipient>();
+
+    public DbSet<BranchReportDelivery> BranchReportDeliveries => Set<BranchReportDelivery>();
 
     public DbSet<ExportJob> ExportJobs => Set<ExportJob>();
 
@@ -387,6 +420,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<OffboardingRecord> OffboardingRecords => Set<OffboardingRecord>();
 
     public DbSet<OffboardingClearanceItem> OffboardingClearance => Set<OffboardingClearanceItem>();
+
+    public DbSet<OffboardingHandover> OffboardingHandovers => Set<OffboardingHandover>();
+
+    public DbSet<OffboardingHandoverStep> OffboardingHandoverSteps => Set<OffboardingHandoverStep>();
 
     // Read by the query filter through a closure, so the filter reflects the tenant
     // of the request currently using this context.

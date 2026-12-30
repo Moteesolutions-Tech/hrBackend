@@ -27,3 +27,26 @@ internal sealed class HeadcountPlanConfiguration : IEntityTypeConfiguration<Head
         builder.HasIndex(plan => new { plan.TenantId, plan.Period });
     }
 }
+
+internal sealed class HeadcountScenarioConfiguration : IEntityTypeConfiguration<HeadcountScenario>
+{
+    public void Configure(EntityTypeBuilder<HeadcountScenario> builder)
+    {
+        builder.ToTable("headcount_scenarios");
+
+        builder.HasKey(scenario => scenario.Id);
+
+        builder.Property(scenario => scenario.Name).HasMaxLength(200).IsRequired();
+
+        builder.Property(scenario => scenario.Description).HasMaxLength(2000);
+
+        builder.Property(scenario => scenario.BasePeriod).HasMaxLength(10).IsRequired();
+
+        // Read with the scenario, replaced with it, never filtered on in SQL.
+        RecruitmentJson.AsJsonb<HeadcountScenario, ScenarioAdjustment>(
+            builder.Property(scenario => scenario.Adjustments));
+
+        // The screen lists a company's scenarios newest first.
+        builder.HasIndex(scenario => new { scenario.TenantId, scenario.CreatedAt });
+    }
+}

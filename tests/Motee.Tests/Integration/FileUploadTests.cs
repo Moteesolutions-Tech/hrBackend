@@ -160,8 +160,15 @@ public class FileUploadTests(PostgresFixture fixture)
         await Files(owned).UploadAsync(
             Upload(Pdf, FilePurpose.EmployeeDocument, "c.pdf", "application/pdf", Guid.NewGuid()));
 
-        Assert.Equal(2, (await Files(owned).ListAsync(FilePurpose.EmployeeDocument, employeeId)).Count);
-        Assert.Equal(3, (await Files(owned).ListAsync(FilePurpose.EmployeeDocument, null)).Count);
+        Assert.Equal(
+            2,
+            (await Files(owned).ListAsync(
+                FilePurpose.EmployeeDocument, employeeId, Viewer.Everything)).Count);
+
+        Assert.Equal(
+            3,
+            (await Files(owned).ListAsync(
+                FilePurpose.EmployeeDocument, null, Viewer.Everything)).Count);
     }
 
     [SkippableFact]
@@ -173,7 +180,7 @@ public class FileUploadTests(PostgresFixture fixture)
 
         Guid id = (await Files(owned).UploadAsync(Upload(Png))).File!.Id;
 
-        Assert.True(await Files(owned).DeleteAsync(id));
+        Assert.True(await Files(owned).DeleteAsync(id, Viewer.Everything));
         Assert.Null(await Files(owned).GetAsync(id, Viewer.Everything));
         Assert.Empty(owned.GetRequiredService<PostgresFixture.InMemoryFileStorage>().Keys);
     }
@@ -206,7 +213,7 @@ public class FileUploadTests(PostgresFixture fixture)
 
         Assert.Null(await Files(owned).GetAsync(id, Viewer.Everything));
         Assert.Null(await Files(owned).OpenAsync(id, Viewer.Everything));
-        Assert.False(await Files(owned).DeleteAsync(id));
+        Assert.False(await Files(owned).DeleteAsync(id, Viewer.Everything));
     }
 
     [SkippableFact]

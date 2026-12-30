@@ -4,6 +4,7 @@ using Motee.Api.Authorization;
 using Motee.Api.Contracts;
 using Motee.Application.Headcount;
 using Motee.Domain.Authorization;
+using Motee.Domain.Headcount;
 
 namespace Motee.Api.Controllers;
 
@@ -21,7 +22,9 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/headcount")]
-public class HeadcountController(IHeadcountService headcount) : ApiControllerBase
+public class HeadcountController(
+    IHeadcountService headcount,
+    IHeadcountScenarioService scenarios) : ApiControllerBase
 {
     private const string Module = "organization.headcount";
 
@@ -94,6 +97,80 @@ public class HeadcountController(IHeadcountService headcount) : ApiControllerBas
         await headcount.DeleteAsync(id, cancellationToken) == HeadcountPlanOutcome.Succeeded
             ? Ok<object?>(null, "Target removed.")
             : Failure<object?>(MoteeStatusCodes.NotFound, "Target not found.");
+
+    // ── scenarios ───────────────────────────────────────────────────────────
+    //
+    // What-ifs against the plan. Stored only: the projection a scenario
+    // implies is worked out by the screen from this and the board, and
+    // nothing here can write back into a target.
+    //
+    // There is no duplicate route. A copy is a POST of the same body under a
+    // new name, which the screen already has everything it needs to send.
+
+    [HttpGet("scenarios")]
+    [ProducesResponseType<IReadOnlyList<ScenarioDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Scenarios(CancellationToken cancellationToken) =>
+        Ok(await scenarios.ListAsync(cancellationToken));
+
+    [HttpPost("scenarios")]
+    [ProducesResponseType<ScenarioDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SaveScenario(
+        ScenarioRequest request,
+        CancellationToken cancellationToken)
+    {
+        ScenarioResult result = await scenarios.SaveAsync(request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Scenario!, "Scenario saved.")
+            : Failure<ScenarioDto>(MoteeStatusCodes.InvalidRequest, MessageFor(result.Refusal));
+    }
+
+    [HttpPut("scenarios/{id:guid}")]
+    [ProducesResponseType<ScenarioDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> UpdateScenario(
+        Guid id,
+        ScenarioRequest request,
+        CancellationToken cancellationToken)
+    {
+        ScenarioResult result = await scenarios.UpdateAsync(id, request, cancellationToken);
+
+        if (result.Succeeded)
+        {
+            return Ok(result.Scenario!, "Scenario saved.");
+        }
+
+        return result.Outcome == ScenarioOutcome.NotFound
+            ? Failure<ScenarioDto>(MoteeStatusCodes.NotFound, "Scenario not found.")
+            : Failure<ScenarioDto>(MoteeStatusCodes.InvalidRequest, MessageFor(result.Refusal));
+    }
+
+    [HttpDelete("scenarios/{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Delete)]
+    public async Task<IActionResult> DeleteScenario(
+        Guid id,
+        CancellationToken cancellationToken) =>
+        await scenarios.DeleteAsync(id, cancellationToken) == ScenarioOutcome.Succeeded
+            ? Ok<object?>(null, "Scenario removed.")
+            : Failure<object?>(MoteeStatusCodes.NotFound, "Scenario not found.");
+
+    private static string MessageFor(ScenarioRefusal refusal) => refusal switch
+    {
+        ScenarioRefusal.NameRequired => "Give the scenario a name.",
+        ScenarioRefusal.PeriodNotUnderstood =>
+            "A period reads like \"Q3 2026\" or \"FY 2026\".",
+        ScenarioRefusal.UnknownDepartment =>
+            "One of those departments does not exist. Send departmentId, not the name.",
+        ScenarioRefusal.DepartmentAdjustedTwice =>
+            "A department can only be adjusted once in a scenario.",
+        ScenarioRefusal.AttritionRateOutOfRange =>
+            "An attrition rate is a percentage between 0 and 100.",
+        ScenarioRefusal.CostOutOfRange => "A cost per hire cannot be below zero.",
+        _ => "Could not save the scenario.",
+    };
 
     private static string StatusFor(HeadcountPlanOutcome outcome) => outcome switch
     {

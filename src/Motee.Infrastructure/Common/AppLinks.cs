@@ -18,5 +18,12 @@ internal sealed class AppLinks(IConfiguration configuration)
 
     public string SignIn => $"{BaseUrl}/login";
 
+    // Where a scheduled report lands. Into the app rather than at the file, because a
+    // report that arrives unasked must not be forwardable out of the company — the
+    // recipient signs in and mints their own download. The export id is carried so the
+    // screen can open straight at the right one instead of showing a list.
+    public string ScheduledReport(Guid exportId) =>
+        $"{BaseUrl}/operations/reports?export={exportId}";
+
     public string ForgotPassword => $"{BaseUrl}/forgot-password";
 }

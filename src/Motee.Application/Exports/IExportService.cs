@@ -22,6 +22,17 @@ public interface IExportService
         Reports.ReportExportFilters filters,
         CancellationToken cancellationToken = default);
 
+    // The same thing for a scheduled delivery, where there is no caller to read a user
+    // and an email address from — the job runs on a worker hours after anybody asked.
+    //
+    // The recipient is passed rather than resolved, and it is the recipient, not whoever
+    // built the schedule: the export is theirs, it lands in their /exports/mine, and the
+    // link that reaches them opens only for them.
+    Task<ExportJobDto> RequestScheduledReportExportAsync(
+        Reports.ReportExportFilters filters,
+        ScheduledExportFor recipient,
+        CancellationToken cancellationToken = default);
+
     Task<ExportJobDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
     // The caller's own exports, newest first.
@@ -45,6 +56,25 @@ public interface IExportService
 public interface IExportRunner
 {
     Task RunAsync(Guid exportId, CancellationToken cancellationToken = default);
+}
+
+// Who a scheduled export belongs to.
+//
+// Everything a request would normally supply and a worker cannot: which account the export
+// is filed under, where the mail goes, and which delivery produced it. The user id is what
+// makes the download theirs alone — /exports reads scope to RequestedByUserId — so a
+// delivery to four people is four jobs, not one file four links point at.
+public sealed record ScheduledExportFor
+{
+    public required Guid DeliveryId { get; init; }
+
+    // Copied onto the job rather than read back through the delivery, because an export
+    // is kept for a week and a report can be renamed or deleted in that time.
+    public required string ReportName { get; init; }
+
+    public required Guid UserId { get; init; }
+
+    public required string Email { get; init; }
 }
 
 // The filters, not a query. Scope and viewer are captured at request time and

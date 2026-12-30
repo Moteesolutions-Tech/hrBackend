@@ -28,6 +28,10 @@ internal sealed class FileUploadService(
     // The module governing the records these files hang off.
     private const string EmployeesModule = "organization.employees";
 
+    // And the one governing candidates, who are not employees and never will be until
+    // somebody is hired.
+    private const string RecruitmentModule = "talent.recruitment";
+
     public async Task<FileUploadResult> UploadAsync(
         FileUpload upload,
         CancellationToken cancellationToken = default)
@@ -132,6 +136,16 @@ internal sealed class FileUploadService(
             return true;
         }
 
+        // A file from the hiring process, which has no employee behind it at all: a
+        // candidate is not staff. Every read here resolved through EmployeeBehindAsync,
+        // so a CV came back as "not found" to the whole hiring team, and an applicant
+        // uploads theirs from the careers link with no account for the uploader rule to
+        // fall back on. Nobody could open it.
+        if (await PartOfHiringAsync(file, cancellationToken))
+        {
+            return await HoldsAsync(RecruitmentModule, cancellationToken);
+        }
+
         // Anything else has to belong to an employee this caller can already see.
         // Nothing at the other end — an approval attachment, a project document, a file
         // uploaded by somebody else and never filed — is refused here and reached
@@ -152,6 +166,59 @@ internal sealed class FileUploadService(
             Viewer.Of(await EmployeesReachAsync(viewer, cancellationToken), viewer.EmployeeId),
             employee,
             cancellationToken);
+    }
+
+    // Whether this file belongs to the hiring process.
+    //
+    // Two purposes answer for themselves. Both are declared by the anonymous routes that
+    // store them and exist for nothing else: CandidateDocument is what the careers form
+    // accepts — a CV, a cover letter, a file answering a form question — and
+    // OfferSignature is what the token-only signing link stores. Reading the purpose is
+    // no weaker than reading a reference, because the purpose decides what FilePolicy
+    // allowed through the door in the first place.
+    //
+    // The rest have to be asked for by reference. An offer letter a colleague attaches
+    // carries an ordinary document purpose, and the countersigned copy is generated
+    // rather than uploaded, so only the column pointing at them says what they are.
+    private async Task<bool> PartOfHiringAsync(
+        StoredFile file,
+        CancellationToken cancellationToken) =>
+        file.Purpose is FilePurpose.CandidateDocument or FilePurpose.OfferSignature
+        || await dbContext.CandidateOffers
+            .AsNoTracking()
+            .AnyAsync(offer => offer.AttachmentFileId == file.Id, cancellationToken)
+        || await dbContext.OfferSignatures
+            .AsNoTracking()
+            .AnyAsync(
+                signature => signature.SignatureFileId == file.Id
+                    || signature.SignedFileId == file.Id,
+                cancellationToken);
+
+    // Whether this caller holds a module at all, with no scope to narrow by.
+    //
+    // Candidates are why this is separate from EmployeesReachAsync. A scope cuts a list
+    // of employees, and a candidate is not one — no department, no manager, no branch —
+    // so Team and Department have nothing to mean here. The record's own routes say the
+    // same: GET /candidates carries the module and no scope floor, so a file follows the
+    // record rather than inventing a second rule for the attachment, which is how the
+    // list and the read came to disagree once already.
+    //
+    // Gated on the module rather than allowed outright because a CV is somebody's
+    // personal data, and their not working here is no reason to show it to everybody who
+    // does. talent.recruitment is not in SelfServicePolicy, so holding it is always a
+    // deliberate access level.
+    private async Task<bool> HoldsAsync(string module, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(requestContext.UserId, out Guid userId))
+        {
+            return false;
+        }
+
+        ResolvedPermissions held = await userPermissions.ForAsync(userId, cancellationToken);
+
+        return held.IsOwner
+            || AccessDecision.Resolve(held.Permissions, module, PermissionAction.View).Kind
+                != DataScopeKind.None;
     }
 
     // What the employees module grants this caller.
@@ -253,10 +320,18 @@ internal sealed class FileUploadService(
     public async Task<IReadOnlyList<StoredFileDto>> ListAsync(
         FilePurpose purpose,
         Guid? ownerId,
-        CancellationToken cancellationToken = default) =>
-        await dbContext.StoredFiles
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<StoredFile> candidates = dbContext.StoredFiles
             .AsNoTracking()
-            .Where(file => file.Purpose == purpose && (ownerId == null || file.OwnerId == ownerId))
+            .Where(file => file.Purpose == purpose
+                && (ownerId == null || file.OwnerId == ownerId));
+
+        IQueryable<StoredFile> allowed = await Narrow(
+            candidates, purpose, viewer, cancellationToken);
+
+        return await allowed
             .OrderByDescending(file => file.UploadedAt)
             .Select(file => new StoredFileDto
             {
@@ -270,6 +345,71 @@ internal sealed class FileUploadService(
                 UploadedByUserId = file.UploadedByUserId,
             })
             .ToListAsync(cancellationToken);
+    }
+
+    // The same rule ReadableAsync applies to one file, written as a query so a
+    // list does not cost one round trip per row.
+    //
+    // Deliberately a mirror of that method and nothing cleverer. Where the two
+    // could disagree they are two rules, and whichever is looser is the one
+    // that decides what leaks — so each branch here names the branch of
+    // ReadableAsync it answers to.
+    private async Task<IQueryable<StoredFile>> Narrow(
+        IQueryable<StoredFile> files,
+        FilePurpose purpose,
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        // A caller that has already narrowed by its own module's rules.
+        if (viewer.ReachesEveryone)
+        {
+            return files;
+        }
+
+        Guid? caller = Guid.TryParse(requestContext.UserId, out Guid userId)
+            ? userId
+            : null;
+
+        // A face in a staff list. Refusing these would break every directory
+        // row while protecting nothing.
+        if (purpose == FilePurpose.EmployeeAvatar)
+        {
+            return files;
+        }
+
+        // The hiring branch of ReadableAsync. Asked by purpose alone, which is all a
+        // list has: the two reference columns name one file each, and a list cannot ask
+        // about files it has not selected yet. That makes this narrower than the read
+        // rather than looser — an attached offer letter is listed by its own purpose and
+        // opened by id — which is the direction the two are allowed to differ in.
+        if (purpose is FilePurpose.CandidateDocument or FilePurpose.OfferSignature
+            && await HoldsAsync(RecruitmentModule, cancellationToken))
+        {
+            return files;
+        }
+
+        // Only the purposes where the owner column names a person can be
+        // narrowed by it. Everything else — a logo, an approval attachment, a
+        // file uploaded and never filed — has nobody behind it, so
+        // ReadableAsync allows it to the uploader alone and sends the rest
+        // through the module that owns the record.
+        if (purpose != FilePurpose.EmployeeDocument)
+        {
+            return files.Where(file =>
+                caller != null && file.UploadedByUserId == caller);
+        }
+
+        IQueryable<Guid> reachable = reach.IdsOf(
+            Viewer.Of(await EmployeesReachAsync(viewer, cancellationToken), viewer.EmployeeId));
+
+        Guid? self = viewer.EmployeeId;
+
+        return files.Where(file =>
+            (caller != null && file.UploadedByUserId == caller)
+            || (file.OwnerId != null
+                && (file.OwnerId == self || reachable.Contains(file.OwnerId.Value))));
+    }
+
 
     public async Task<FileContent?> OpenAsync(
         Guid id,
@@ -299,12 +439,32 @@ internal sealed class FileUploadService(
             };
     }
 
-    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
     {
         StoredFile? file = await dbContext.StoredFiles
             .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
 
         if (file is null)
+        {
+            return false;
+        }
+
+        // Stricter than the reads, because this one does not come back.
+        //
+        // Not ReadableAsync: that lets an employee read what is filed against
+        // them, and the same rule here would let somebody delete their own
+        // disciplinary letter. Whoever uploaded it may take it back — the
+        // two-step upload leaves a file referenced by nothing in between — and
+        // a caller who reaches everybody may remove one. Anybody else goes
+        // through the module that owns the record.
+        bool uploader = file.UploadedByUserId is Guid author
+            && Guid.TryParse(requestContext.UserId, out Guid caller)
+            && author == caller;
+
+        if (!viewer.ReachesEveryone && !uploader)
         {
             return false;
         }

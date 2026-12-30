@@ -63,6 +63,12 @@ public static class DependencyInjection
         services.AddScoped<IUserPermissions, Authorization.UserPermissions>();
         services.AddScoped<Application.Authorization.IDataScopeResolver, Authorization.DataScopeResolver>();
         services.AddScoped<Application.Authorization.IAccessLevelService, Authorization.AccessLevelService>();
+
+        // C3 — one person's permissions, adjusted on top of the levels they hold. The
+        // merge itself lives in UserPermissions, so this service only writes the rows.
+        services.AddScoped<
+            Application.Authorization.IPermissionOverrideService,
+            Authorization.PermissionOverrideService>();
         services.AddScoped<Application.Authorization.ITenantUserService, Authorization.TenantUserService>();
         services.AddScoped<ITenantRegistrationService, TenantRegistrationService>();
         services.AddScoped<IOtpService, OtpService>();
@@ -73,7 +79,14 @@ public static class DependencyInjection
         services.AddScoped<IPasswordResetService, PasswordResetService>();
         services.AddScoped<ISessionIssuer, SessionIssuer>();
         services.AddScoped<IDepartmentService, DepartmentService>();
+        services.AddScoped<IDepartmentBudgetService, Organisation.DepartmentBudgetService>();
         services.AddScoped<IBranchService, BranchService>();
+        services.AddScoped<
+            Motee.Application.Branches.IBranchPerformanceService,
+            Motee.Infrastructure.Branches.BranchPerformanceService>();
+        services.AddScoped<
+            Motee.Application.Recruitment.IRecruitmentFlowService,
+            Motee.Infrastructure.Recruitment.RecruitmentFlowService>();
         services.AddScoped<IBusinessUnitService, BusinessUnitService>();
         services.AddScoped<Application.Onboarding.IOnboardingService, Onboarding.OnboardingService>();
         services.AddScoped<Application.Onboarding.IOnboardingDay, Onboarding.OnboardingDay>();
@@ -167,6 +180,15 @@ public static class DependencyInjection
         // list resolves them a page at a time.
         services.AddScoped<Sickness.SicknessRuleResolver>();
 
+        // The company's own absence rules, and the modules that score against them. The
+        // rules reader is what stops a 26-week window being saved and then ignored by
+        // every calculation.
+        services.AddScoped<
+            Application.Sickness.ISicknessSettingsService, Sickness.SicknessSettingsService>();
+        services.AddScoped<Sickness.AbsenceRules>();
+        services.AddScoped<
+            Application.Sickness.IAbsenceReviewService, Sickness.AbsenceReviewService>();
+
         // Tells whoever a leave or sickness scheme's notify list names. Shared by both
         // scheme types: four lists, one shape.
         services.AddScoped<Notifications.SchemeNotifier>();
@@ -174,6 +196,9 @@ public static class DependencyInjection
             Application.Sickness.ISicknessSchemeService, Sickness.SicknessSchemeService>();
         services.AddScoped<
             Application.Headcount.IHeadcountService, Headcount.HeadcountService>();
+        services.AddScoped<
+            Application.Headcount.IHeadcountScenarioService,
+            Headcount.HeadcountScenarioService>();
         services.AddScoped<
             Application.Diversity.IDiversityService, Diversity.DiversityService>();
         services.AddScoped<
@@ -189,6 +214,7 @@ public static class DependencyInjection
             Organisation.EmploymentTypeService>();
         services.AddScoped<Organisation.EmploymentTypeSeeder>();
         services.AddScoped<Organisation.OrganisationSeeder>();
+        services.AddScoped<Organisation.BudgetCategorySeeder>();
         services.AddScoped<Documents.DocumentFolderSeeder>();
         services.AddScoped<Sickness.SicknessSchemeSeeder>();
         services.AddScoped<
@@ -285,6 +311,17 @@ public static class DependencyInjection
             Application.Recruitment.ICandidateService, Recruitment.CandidateService>();
         services.AddScoped<
             Application.Recruitment.IPublicVacancyService, Recruitment.PublicVacancyService>();
+        services.AddScoped<
+            Application.Recruitment.IOfferSignatureService, Recruitment.OfferSignatureService>();
+        services.AddScoped<
+            Application.Recruitment.IPublicOfferSignatureService,
+            Recruitment.PublicOfferSignatureService>();
+        services.AddScoped<
+            Application.Recruitment.ICandidateCommunicationService,
+            Recruitment.CandidateCommunicationService>();
+        services.AddScoped<
+            Application.Recruitment.IVacancyScheduleRunner,
+            Recruitment.VacancyScheduleRunner>();
 
         AddCaptcha(services, configuration);
         services.AddScoped<
@@ -334,6 +371,8 @@ public static class DependencyInjection
 
         services.AddScoped<Reports.ReportRowProviders>();
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();
+        services.AddScoped<
+            Application.Reports.IReportDeliveryRunner, Reports.ReportDeliveryRunner>();
         services.AddScoped<Application.Search.ISearchService, Search.SearchService>();
         services.AddScoped<IEmployeeImportService, EmployeeImportService>();
         services.AddScoped<IEmployeeInvitationService, EmployeeInvitationService>();
@@ -548,6 +587,8 @@ public static class DependencyInjection
         services.AddScoped<
             IEmailTemplate<AccountAlreadyExistsEmail>, AccountAlreadyExistsEmailTemplate>();
         services.AddScoped<IEmailTemplate<ExportReadyEmail>, ExportReadyEmailTemplate>();
+        services.AddScoped<
+            IEmailTemplate<ScheduledReportReadyEmail>, ScheduledReportReadyEmailTemplate>();
         services.AddScoped<IEmailTemplate<EmployeeInviteEmail>, EmployeeInviteEmailTemplate>();
     }
 

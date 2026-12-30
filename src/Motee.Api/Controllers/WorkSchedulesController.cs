@@ -80,7 +80,7 @@ public class WorkSchedulesController(
 
     [HttpPost]
     [ProducesResponseType<WorkScheduleDto>(StatusCodes.Status201Created)]
-    [RequiresPermission(Module, PermissionAction.Create)]
+    [RequiresPermission(Module, PermissionAction.Create, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> Create(
         WorkScheduleRequest request,
         CancellationToken cancellationToken)
@@ -92,9 +92,15 @@ public class WorkSchedulesController(
             : Failure<WorkScheduleDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
     }
 
+    // Company-wide reach, like the other three writes to a schedule itself.
+    //
+    // Reported as B19. A work schedule is one of the company's own patterns, not one
+    // person's: editing "Night Shift" changes the hours of everybody on it, whichever
+    // team they are in. The seeded Line Manager level holds Edit on this module over
+    // their direct reports, and Edit was all these asked for.
     [HttpPut("{id:guid}")]
     [ProducesResponseType<WorkScheduleDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> Update(
         Guid id,
         WorkScheduleRequest request,
@@ -109,7 +115,7 @@ public class WorkSchedulesController(
 
     [HttpPost("{id:guid}/default")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> MakeDefault(Guid id, CancellationToken cancellationToken)
     {
         WorkScheduleOutcome outcome = await schedules.MakeDefaultAsync(id, cancellationToken);
@@ -119,16 +125,22 @@ public class WorkSchedulesController(
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
 
+    // Not a company-wide write — a manager may move their own team between existing
+    // patterns — so this keeps Edit and gains the narrowing the service now applies.
+    //
+    // The floor matches the read at /for/{employeeId}: more than just your own records,
+    // because which hours somebody is held to is not theirs to set.
     [HttpPut("employees/{employeeId:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(
+        Module, PermissionAction.Edit, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Assign(
         Guid employeeId,
         AssignWorkScheduleRequest request,
         CancellationToken cancellationToken)
     {
-        WorkScheduleOutcome outcome =
-            await schedules.AssignAsync(employeeId, request.ScheduleId, cancellationToken);
+        WorkScheduleOutcome outcome = await schedules.AssignAsync(
+            employeeId, request.ScheduleId, Caller(), cancellationToken);
 
         return outcome == WorkScheduleOutcome.Succeeded
             ? Ok<object?>(null, "Working hours assigned.")
@@ -137,7 +149,7 @@ public class WorkSchedulesController(
 
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Delete)]
+    [RequiresPermission(Module, PermissionAction.Delete, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
         WorkScheduleOutcome outcome = await schedules.DeleteAsync(id, cancellationToken);

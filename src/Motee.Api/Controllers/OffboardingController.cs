@@ -141,6 +141,53 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
 
+    // ── handover ────────────────────────────────────────────────────────────
+
+    // The read materialises the handover and its five steps on first touch, so a GET
+    // here writes. Deliberate: the screen needs step ids before it can tick anything,
+    // and the alternative is either seeding every exit that will never have one or
+    // inventing ids the next request would not recognise.
+    [HttpGet("{id:guid}/handover")]
+    [ProducesResponseType<HandoverDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Handover(Guid id, CancellationToken cancellationToken)
+    {
+        HandoverDto? handover = await offboarding.HandoverAsync(id, cancellationToken);
+
+        return handover is null
+            ? Failure<HandoverDto>(
+                MoteeStatusCodes.NotFound, MessageFor(OffboardingOutcome.NotFound))
+            : Ok(handover);
+    }
+
+    [HttpPut("{id:guid}/handover")]
+    [ProducesResponseType<HandoverDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> UpdateHandover(
+        Guid id,
+        [FromBody] HandoverRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await offboarding.UpdateHandoverAsync(id, request, cancellationToken),
+            "Handover updated.");
+
+    [HttpPut("{id:guid}/handover/steps/{stepId:guid}")]
+    [ProducesResponseType<HandoverDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SetHandoverStep(
+        Guid id,
+        Guid stepId,
+        [FromBody] HandoverStepRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await offboarding.SetHandoverStepAsync(id, stepId, request.Completed, cancellationToken),
+            "Handover updated.");
+
+    private IActionResult Respond(HandoverResult result, string message) =>
+        result.Succeeded
+            ? Ok(result.Handover!, message)
+            : Failure<HandoverDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+
     private IActionResult Respond(OffboardingResult result, bool created = false)
     {
         if (!result.Succeeded)
@@ -157,11 +204,15 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
     {
         OffboardingOutcome.NotFound
             or OffboardingOutcome.EmployeeNotFound
-            or OffboardingOutcome.ClearanceItemNotFound => MoteeStatusCodes.NotFound,
+            or OffboardingOutcome.ClearanceItemNotFound
+            or OffboardingOutcome.HandoverStepNotFound
+            or OffboardingOutcome.SuccessorNotFound => MoteeStatusCodes.NotFound,
         OffboardingOutcome.AlreadyOffboarding => MoteeStatusCodes.Conflict,
         OffboardingOutcome.NotAllowed
-            or OffboardingOutcome.AwaitingApproval => MoteeStatusCodes.Conflict,
-        OffboardingOutcome.ReasonRequired => MoteeStatusCodes.InvalidRequest,
+            or OffboardingOutcome.AwaitingApproval
+            or OffboardingOutcome.HandoverIncomplete => MoteeStatusCodes.Conflict,
+        OffboardingOutcome.ReasonRequired
+            or OffboardingOutcome.SuccessorIsTheLeaver => MoteeStatusCodes.InvalidRequest,
         OffboardingOutcome.StaleVersion => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
@@ -188,8 +239,25 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
             "An approval chain is deciding this exit, so it cannot be approved or turned "
             + "down here. The decision is made in the approval.",
         OffboardingOutcome.StaleVersion => StaleRecord,
+
+        // Says what is outstanding in kind, not which steps: the handover is on the same
+        // screen and the response to a handover read carries the steps themselves.
+        OffboardingOutcome.HandoverIncomplete =>
+            "The handover is marked required and still has steps outstanding, so this exit "
+            + "cannot be completed yet.",
+        OffboardingOutcome.HandoverStepNotFound => "Handover step not found.",
+        OffboardingOutcome.SuccessorNotFound => "That successor is not an employee here.",
+        OffboardingOutcome.SuccessorIsTheLeaver =>
+            "The leaver cannot be their own successor.",
         _ => "Could not update the offboarding record.",
     };
+}
+
+public sealed record HandoverStepRequest
+{
+    // Sent, not toggled: a toggle is a function of what the caller last saw, and two
+    // clicks on a slow connection would land as one.
+    public required bool Completed { get; init; }
 }
 
 public sealed record OffboardingActionRequest

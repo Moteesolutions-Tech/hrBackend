@@ -48,9 +48,12 @@ public class SettingsController(ISettingsService settings) : ApiControllerBase
     public async Task<IActionResult> PasswordPolicy(CancellationToken cancellationToken) =>
         Ok(await settings.PasswordPolicyAsync(cancellationToken));
 
+    // Company-wide reach, like the other company-wide rules. Found by the B19 sweep: a
+    // password policy is the one setting here that decides how everybody signs in, and a
+    // narrow grant on admin.settings could have loosened it for the whole company.
     [HttpPut("password-policy")]
     [ProducesResponseType<PasswordPolicyView>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> SavePasswordPolicy(
         PasswordPolicyRequest request,
         CancellationToken cancellationToken) =>

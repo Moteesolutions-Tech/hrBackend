@@ -116,8 +116,10 @@ public class ReportsController(IReportService reports) : ApiControllerBase
     // leaves the rest out, and it narrows every row when the report actually runs.
     [HttpGet("saved")]
     [ProducesResponseType<IReadOnlyList<SavedReportDto>>(StatusCodes.Status200OK)]
-    public async Task<IActionResult> Saved(CancellationToken cancellationToken) =>
-        Ok(await reports.SavedAsync(cancellationToken));
+    public async Task<IActionResult> Saved(
+        CancellationToken cancellationToken,
+        [FromQuery] bool includeArchived = false) =>
+        Ok(await reports.SavedAsync(includeArchived, cancellationToken));
 
     [HttpPost("saved")]
     [ProducesResponseType<SavedReportDto>(StatusCodes.Status201Created)]
@@ -148,6 +150,85 @@ public class ReportsController(IReportService reports) : ApiControllerBase
             ? Ok<object?>(null, "Report removed.")
             : Failure<object?>(SavedStatusFor(result), SavedMessageFor(result));
     }
+
+    // Out of the way, not gone. One endpoint for both directions rather than
+    // /archive and /unarchive, because the Studio holds a status it is setting, not a
+    // verb it is performing.
+    [HttpPut("saved/{id:guid}/archive")]
+    [ProducesResponseType<SavedReportDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> SetArchived(
+        Guid id,
+        ArchiveReportRequest request,
+        CancellationToken cancellationToken) =>
+        RespondSaved(
+            await reports.SetArchivedAsync(id, request.Archived, cancellationToken),
+            request.Archived ? "Report archived." : "Report restored.");
+
+    [HttpPut("saved/{id:guid}/template")]
+    [ProducesResponseType<SavedReportDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> SetTemplate(
+        Guid id,
+        TemplateReportRequest request,
+        CancellationToken cancellationToken) =>
+        RespondSaved(
+            await reports.SetTemplateAsync(id, request.Template, cancellationToken),
+            request.Template ? "Saved as a template." : "No longer a template.");
+
+    // ── scheduled delivery ──────────────────────────────────────────────────
+
+    // PUT rather than POST: one schedule per report, so sending it twice leaves one
+    // schedule rather than two.
+    [HttpPut("saved/{id:guid}/schedule")]
+    [ProducesResponseType<ReportDeliveryDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Schedule(
+        Guid id,
+        ReportDeliveryRequest request,
+        CancellationToken cancellationToken)
+    {
+        ReportDeliveryResult result = await reports.ScheduleAsync(id, request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Delivery!, "Delivery scheduled.")
+            : Failure<ReportDeliveryDto>(DeliveryStatusFor(result), DeliveryMessageFor(result));
+    }
+
+    [HttpDelete("saved/{id:guid}/schedule")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Unschedule(Guid id, CancellationToken cancellationToken)
+    {
+        ReportDeliveryResult result = await reports.UnscheduleAsync(id, cancellationToken);
+
+        return result.Succeeded
+            ? Ok<object?>(null, "Delivery stopped.")
+            : Failure<object?>(DeliveryStatusFor(result), DeliveryMessageFor(result));
+    }
+
+    private static string DeliveryStatusFor(ReportDeliveryResult result) => result.Refusal switch
+    {
+        ReportDeliveryRefusal.SavedReportNotFound => MoteeStatusCodes.NotFound,
+        ReportDeliveryRefusal.UnknownRecipient => MoteeStatusCodes.NotFound,
+        _ => MoteeStatusCodes.InvalidRequest,
+    };
+
+    private static string DeliveryMessageFor(ReportDeliveryResult result) => result.Refusal switch
+    {
+        ReportDeliveryRefusal.SavedReportNotFound => "Saved report not found.",
+        ReportDeliveryRefusal.NoRecipients => "Choose at least one person to send this to.",
+        ReportDeliveryRefusal.TooManyRecipients =>
+            $"A scheduled report can go to at most {ReportDeliveries.MostRecipients} people.",
+        ReportDeliveryRefusal.UnknownRecipient => "One of those people is not on your team.",
+        ReportDeliveryRefusal.RecipientHasNoAccount =>
+            "Everyone on the list needs an active account to receive a report.",
+        ReportDeliveryRefusal.RecipientNotInPost =>
+            "One of those people has not started yet, or has left.",
+        ReportDeliveryRefusal.ReportHasRicherFilters =>
+            "A sent report's filters must all apply together, each an exact match on a "
+            + $"different field. This one filters on {result.Offending ?? "a field"} in a "
+            + "way the sent file cannot, so the file would contain rows the report does "
+            + "not show.",
+        ReportDeliveryRefusal.ReportArchived => "An archived report cannot be scheduled.",
+        _ => "Could not schedule the report.",
+    };
 
     private IActionResult RespondSaved(
         SavedReportResult result,
@@ -192,4 +273,14 @@ public class ReportsController(IReportService reports) : ApiControllerBase
         },
         _ => "Could not save the report.",
     };
+}
+
+public sealed record ArchiveReportRequest
+{
+    public required bool Archived { get; init; }
+}
+
+public sealed record TemplateReportRequest
+{
+    public required bool Template { get; init; }
 }

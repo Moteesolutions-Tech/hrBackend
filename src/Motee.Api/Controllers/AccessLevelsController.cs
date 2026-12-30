@@ -14,7 +14,9 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/access-levels")]
-public class AccessLevelsController(IAccessLevelService accessLevels) : ApiControllerBase
+public class AccessLevelsController(
+    IAccessLevelService accessLevels,
+    IPermissionOverrideService overrides) : ApiControllerBase
 {
     private const string Module = "admin.access-levels";
 
@@ -149,6 +151,93 @@ public class AccessLevelsController(IAccessLevelService accessLevels) : ApiContr
             ? Ok<object?>(null, "Access level withdrawn.")
             : Failure<object?>(StatusFor(result.Outcome), MessageFor(result));
     }
+
+    // ── overrides ───────────────────────────────────────────────────────────
+    //
+    // C3 — one person's permissions, adjusted on top of the levels they hold.
+    //
+    // Behind the same module as the levels themselves, and Administer rather than Edit:
+    // granting somebody an exception to their standing access is configuring the
+    // authorisation system, not editing a record inside it. Whoever may hand out
+    // exceptions can hand one to themselves.
+
+    // Everything the grid needs for one person: what they can do now, the levels
+    // behind it, and which cells were overridden.
+    [HttpGet("overrides/{userId:guid}")]
+    [ProducesResponseType<EffectivePermissionsDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Overrides(Guid userId, CancellationToken cancellationToken)
+    {
+        EffectivePermissionsDto? effective =
+            await overrides.EffectiveAsync(userId, cancellationToken);
+
+        return effective is null
+            ? Failure<EffectivePermissionsDto>(
+                MoteeStatusCodes.NotFound, "That account is not a member of this company.")
+            : Ok(effective);
+    }
+
+    [HttpPut("overrides/{userId:guid}")]
+    [ProducesResponseType<IReadOnlyList<PermissionOverrideDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Administer)]
+    public async Task<IActionResult> SaveOverrides(
+        Guid userId,
+        PermissionOverrideRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await overrides.SaveAsync(userId, request, cancellationToken),
+            "Permission overrides saved.");
+
+    [HttpDelete("overrides/{userId:guid}/{module}")]
+    [ProducesResponseType<IReadOnlyList<PermissionOverrideDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Administer)]
+    public async Task<IActionResult> ClearOverrides(
+        Guid userId,
+        string module,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await overrides.ClearAsync(userId, module, cancellationToken),
+            "Back to inherited.");
+
+    private IActionResult Respond(PermissionOverrideResult result, string message) =>
+        result.Succeeded
+            ? Ok(result.Overrides, message)
+            : Failure<IReadOnlyList<PermissionOverrideDto>>(
+                result.Outcome == PermissionOverrideOutcome.UserNotFound
+                    ? MoteeStatusCodes.NotFound
+                    : StatusFor(result.Refusal),
+                MessageFor(result));
+
+    // A refusal about what was sent is a bad request; one about the state the person is
+    // in is a conflict.
+    private static string StatusFor(PermissionOverrideRefusal refusal) => refusal switch
+    {
+        PermissionOverrideRefusal.OwnerCannotBeOverridden
+            or PermissionOverrideRefusal.NoReachToBuildOn => MoteeStatusCodes.Conflict,
+
+        _ => MoteeStatusCodes.InvalidRequest,
+    };
+
+    private static string MessageFor(PermissionOverrideResult result) =>
+        result.Outcome == PermissionOverrideOutcome.UserNotFound
+            ? "That account is not a member of this company."
+            : result.Refusal switch
+            {
+                PermissionOverrideRefusal.UnknownModule => "No such module.",
+                PermissionOverrideRefusal.ReasonRequired =>
+                    "Say why this exception is being made.",
+                PermissionOverrideRefusal.ReasonTooLong =>
+                    $"Keep the reason under {PermissionOverrides.LongestReason} characters.",
+                PermissionOverrideRefusal.ExpiryInThePast =>
+                    "That expiry has already passed, so the override would never apply.",
+                PermissionOverrideRefusal.NoReachToBuildOn =>
+                    "This person's access levels reach no records, so granting an action "
+                    + "would do nothing. Give them a level first.",
+                PermissionOverrideRefusal.OwnerCannotBeOverridden =>
+                    "The account owner bypasses every permission check, so an override "
+                    + "would have no effect.",
+                _ => "Could not save the overrides.",
+            };
 
     private static string StatusFor(AccessLevelOutcome outcome) => outcome switch
     {

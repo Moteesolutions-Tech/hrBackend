@@ -169,6 +169,30 @@ public class Vacancy : ITenantScoped
     // somebody closes it.
     public DateOnly? ExpiryDate { get; set; }
 
+    // Close the vacancy on its own once the closing date passes.
+    //
+    // Off by default, because the two are genuinely different wishes. A closing date on
+    // its own means "stop taking applications" — the vacancy stays Open and
+    // IsAcceptingApplications goes false, which is what a recruiter still working a
+    // shortlist wants. This means "and mark it closed", which ends the recruitment.
+    public bool AutoCloseOnExpiry { get; set; }
+
+    // The day this should go live, or null to publish by hand.
+    //
+    // Kept after publishing rather than cleared, so the record says a role went out on
+    // the date somebody chose rather than looking as though a human pressed the button.
+    public DateOnly? ScheduledPublishAt { get; set; }
+
+    // Why the last scheduled publish did not happen, or null if it has not failed.
+    //
+    // A scheduled publish runs the same checks a manual one does, so it can be refused
+    // for a missing job description, a missing hiring manager, or an unapproved draft at
+    // a company with a sign-off chain. The date is left in place and retried — those are
+    // all fixable, and the date is still what HR asked for — but a retry that fails
+    // silently every hour is indistinguishable from nothing being scheduled at all. This
+    // is what lets the screen say which.
+    public string? ScheduledPublishFailure { get; set; }
+
     // Whether staff may apply for it from the internal jobs board.
     //
     // A flag here rather than a separate posting record, which would be a second
@@ -239,6 +263,31 @@ public class Vacancy : ITenantScoped
     // the standard details are always asked, and a company that adds nothing of its own
     // gets name, email, phone and a CV.
     public List<ApplicationFormField> ApplicationForm { get; set; } = [];
+
+    // Which job boards this role is advertised on. Ids from the client's own list, held
+    // opaquely — see VacancyPostings.CheckSites for why they are not validated against a
+    // vocabulary here.
+    //
+    // A record of where HR said they posted it, not an integration. Nothing in this
+    // product talks to LinkedIn; what this answers is "where did this applicant come
+    // from" and "which boards are worth paying for".
+    public List<string> PostingPlatforms { get; set; } = [];
+
+    // Named filters HR built off this role's own application form, applied on the stage
+    // tabs. Stored with the form because a filter is only meaningful against it — see
+    // VacancyPostings.CheckFilters.
+    public List<VacancyFilterConstraint> FilterConstraints { get; set; } = [];
+
+    // This role's own pipeline configuration: what each stage checks before somebody
+    // enters it, and the two automatic behaviours.
+    //
+    // Deliberately holds no enabled flag. Which of the five stages this role runs is
+    // Stages above, read through RecruitmentPipeline.StagesFor, and that stays the one
+    // answer to the question — see the note at the top of RecruitmentFlow.cs.
+    //
+    // Empty means every stage is manual with no gates, which is what a role that has
+    // never opened the flow builder should do.
+    public List<FlowStage> Flow { get; set; } = [];
 
     // The careers link. Random, URL-safe, and stored in clear rather than hashed,
     // unlike an invitation token — this one is printed on LinkedIn and handed around, so

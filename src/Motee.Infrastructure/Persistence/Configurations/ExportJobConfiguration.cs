@@ -14,6 +14,12 @@ internal sealed class ExportJobConfiguration : IEntityTypeConfiguration<ExportJo
 
         builder.Property(job => job.Kind).HasMaxLength(50).IsRequired();
         builder.Property(job => job.RequestedByEmail).HasMaxLength(320).IsRequired();
+
+        // The saved report's own name, copied onto the job so a scheduled delivery's email
+        // can say which report arrived. Bounded to the same length a report's name is, not
+        // left as unbounded text.
+        builder.Property(job => job.ReportName)
+            .HasMaxLength(Domain.Reports.SavedReports.LongestName);
         builder.Property(job => job.FileKey).HasMaxLength(500);
         builder.Property(job => job.FileName).HasMaxLength(255);
         builder.Property(job => job.Error).HasMaxLength(2000);

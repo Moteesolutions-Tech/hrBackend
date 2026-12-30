@@ -298,6 +298,15 @@ internal sealed class EmployeeService(
                 RowVersion = EF.Property<uint>(employee, "xmin").ToString(),
             });
 
+    // One copy of the rule, through EmployeeReach, which is the same subquery every
+    // narrowed register uses. Deleted rows are reached as well: a status of Deleted is
+    // not a query filter, so Restore and Delete both still find their record.
+    public Task<bool> ReachesAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default) =>
+        reach.ReachesAsync(viewer, id, cancellationToken);
+
     public async Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
         EmployeeDto? employee = await Project(

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -13,6 +14,60 @@ namespace Motee.Infrastructure.Persistence.Configurations;
 internal static class RecruitmentJson
 {
     public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+
+    // The same, but writing enums as their names.
+    //
+    // For anything whose stored shape contains a stage or a field type. Vacancy.Stages
+    // spells its own members out by hand for this reason: inserting a member into an enum
+    // later silently repoints every stored ordinal, and a flow configured for the
+    // interview stage would come back configured for whatever took its number.
+    //
+    // Only for new columns. Switching an existing one over would need the rows migrating,
+    // and every column already holding an ordinal is left alone.
+    public static readonly JsonSerializerOptions Named = Build();
+
+    private static JsonSerializerOptions Build()
+    {
+        JsonSerializerOptions options = new(JsonSerializerDefaults.Web);
+
+        options.Converters.Add(new JsonStringEnumConverter());
+
+        return options;
+    }
+
+    // A list whose items contain an enum. Same as AsJsonb, on the Named options.
+    public static void AsNamedJsonb<TEntity, TItem>(PropertyBuilder<List<TItem>> property)
+        where TEntity : class =>
+        property
+            .HasColumnType("jsonb")
+            .HasConversion(
+                value => JsonSerializer.Serialize(value, Named),
+                json => JsonSerializer.Deserialize<List<TItem>>(json, Named)!,
+                new ValueComparer<List<TItem>>(
+                    (left, right) => JsonSerializer.Serialize(left, Named)
+                        == JsonSerializer.Serialize(right, Named),
+                    value => JsonSerializer.Serialize(value, Named).GetHashCode(),
+                    value => JsonSerializer.Deserialize<List<TItem>>(
+                        JsonSerializer.Serialize(value, Named), Named)!))
+            .IsRequired();
+
+    // A map keyed by an enum. The key is written as its name too, so the stored object
+    // reads as {"interview": {...}} rather than {"1": {...}}.
+    public static void AsNamedJsonb<TKey, TValue>(
+        PropertyBuilder<Dictionary<TKey, TValue>> property)
+        where TKey : notnull =>
+        property
+            .HasColumnType("jsonb")
+            .HasConversion(
+                value => JsonSerializer.Serialize(value, Named),
+                json => JsonSerializer.Deserialize<Dictionary<TKey, TValue>>(json, Named)!,
+                new ValueComparer<Dictionary<TKey, TValue>>(
+                    (left, right) => JsonSerializer.Serialize(left, Named)
+                        == JsonSerializer.Serialize(right, Named),
+                    value => JsonSerializer.Serialize(value, Named).GetHashCode(),
+                    value => JsonSerializer.Deserialize<Dictionary<TKey, TValue>>(
+                        JsonSerializer.Serialize(value, Named), Named)!))
+            .IsRequired();
 
     public static void AsJsonb<TEntity, TItem>(
         PropertyBuilder<List<TItem>> property)
@@ -141,6 +196,27 @@ internal sealed class VacancyConfiguration : IEntityTypeConfiguration<Vacancy>
         RecruitmentJson.AsJsonb<Vacancy, ApplicationFormField>(
             builder.Property(vacancy => vacancy.ApplicationForm));
 
+        RecruitmentJson.AsJsonb<Vacancy, string>(
+            builder.Property(vacancy => vacancy.PostingPlatforms));
+
+        RecruitmentJson.AsJsonb<Vacancy, VacancyFilterConstraint>(
+            builder.Property(vacancy => vacancy.FilterConstraints));
+
+        // On the Named options: a FlowStage holds a stage type and the field types of any
+        // quiz questions, and both have to survive a member being inserted into their
+        // enum. Stages above spells its members out by hand for exactly this reason.
+        RecruitmentJson.AsNamedJsonb<Vacancy, FlowStage>(
+            builder.Property(vacancy => vacancy.Flow));
+
+        builder.Property(vacancy => vacancy.ScheduledPublishFailure).HasMaxLength(300);
+
+        // The scheduling sweep's own query: everything this company has a publish date
+        // for. Indexed because it runs hourly for every tenant and most hours finds
+        // nothing, and partial because almost no vacancy has a date.
+        builder.HasIndex(vacancy => new { vacancy.TenantId, vacancy.ScheduledPublishAt })
+            .HasFilter("scheduled_publish_at IS NOT NULL")
+            .HasDatabaseName("ix_vacancies_scheduled_publish");
+
         builder.Property(vacancy => vacancy.PublicToken).HasMaxLength(64);
 
         // The careers link is looked up by token on an anonymous request, so this is the
@@ -194,6 +270,11 @@ internal sealed class CandidateConfiguration : IEntityTypeConfiguration<Candidat
         RecruitmentJson.AsJsonb<Candidate, ApplicationAnswer>(
             builder.Property(candidate => candidate.Answers));
 
+        // Keyed by stage, and the key is stored as its name: {"interview": {...}}. A map
+        // keyed by ordinal would repoint everybody's progress the day a stage is inserted
+        // into the enum, and gate progress is the record of a decision about a person.
+        RecruitmentJson.AsNamedJsonb(builder.Property(candidate => candidate.GateProgress));
+
         builder.Ignore(candidate => candidate.FullName);
 
         builder.HasOne<Vacancy>()
@@ -209,6 +290,36 @@ internal sealed class CandidateConfiguration : IEntityTypeConfiguration<Candidat
 
         builder.HasIndex(candidate => new { candidate.VacancyId, candidate.Stage });
         builder.HasIndex(candidate => new { candidate.TenantId, candidate.OwnerEmployeeId });
+    }
+}
+
+internal sealed class CandidateCommunicationConfiguration
+    : IEntityTypeConfiguration<CandidateCommunication>
+{
+    public void Configure(EntityTypeBuilder<CandidateCommunication> builder)
+    {
+        builder.ToTable("candidate_communications");
+
+        builder.HasKey(entry => entry.Id);
+
+        builder.Property(entry => entry.Channel)
+            .HasConversion<string>().HasMaxLength(10).IsRequired();
+
+        builder.Property(entry => entry.Subject)
+            .HasMaxLength(CandidateCommunications.LongestSubject);
+
+        builder.Property(entry => entry.Body)
+            .HasMaxLength(CandidateCommunications.LongestBody).IsRequired();
+
+        // CASCADE. A log of what was said to somebody has no meaning without the
+        // applicant it was said to, and candidates themselves cascade from the vacancy.
+        builder.HasOne<Candidate>()
+            .WithMany()
+            .HasForeignKey(entry => entry.CandidateId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // The thread, newest first, which is the only way this is ever read.
+        builder.HasIndex(entry => new { entry.CandidateId, entry.SaidOn });
     }
 }
 
@@ -260,6 +371,46 @@ internal sealed class CandidateOfferConfiguration : IEntityTypeConfiguration<Can
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(offer => offer.CandidateId);
+    }
+}
+
+internal sealed class OfferSignatureConfiguration : IEntityTypeConfiguration<OfferSignature>
+{
+    public void Configure(EntityTypeBuilder<OfferSignature> builder)
+    {
+        builder.ToTable("offer_signatures");
+
+        builder.HasKey(signature => signature.Id);
+
+        builder.Property(signature => signature.TokenHash)
+            .HasMaxLength(OfferSignatures.HashLength).IsRequired();
+
+        builder.Property(signature => signature.SignedAs)
+            .HasMaxLength(OfferSignatures.LongestSignedAs);
+
+        builder.Property(signature => signature.SignedIpAddress)
+            .HasMaxLength(OfferSignatures.LongestIpAddress);
+
+        builder.Property(signature => signature.SignedUserAgent)
+            .HasMaxLength(OfferSignatures.LongestUserAgent);
+
+        builder.Property(signature => signature.SignedFileHash)
+            .HasMaxLength(OfferSignatures.HashLength);
+
+        builder.HasOne<CandidateOffer>()
+            .WithMany()
+            .HasForeignKey(signature => signature.CandidateOfferId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // Unique across every company, and not scoped to one. The lookup runs before any
+        // tenant is resolved — the token is what resolves it — so a hash that occurred
+        // twice would make which company a candidate reached depend on row order.
+        builder.HasIndex(signature => signature.TokenHash)
+            .HasDatabaseName("ix_offer_signatures_token")
+            .IsUnique();
+
+        builder.HasIndex(signature => signature.CandidateOfferId)
+            .HasDatabaseName("ix_offer_signatures_offer");
     }
 }
 

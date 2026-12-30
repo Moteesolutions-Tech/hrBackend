@@ -1,3 +1,5 @@
+using Motee.Domain.Authorization;
+
 namespace Motee.Application.Attendance;
 
 // The contracted hours a company runs, and who is on which.
@@ -28,9 +30,16 @@ public interface IWorkScheduleService
         Guid id,
         CancellationToken cancellationToken = default);
 
+    // Puts one person on a schedule, or back on the company default.
+    //
+    // Takes a viewer, and it is not optional. This checked the schedule and the employee
+    // existed and never asked whose employee it was, so a Line Manager with Edit over
+    // their direct reports could put anybody in the company on a night shift by putting
+    // their id in the URL — the same gap the employee writes had, reported as B19.
     Task<WorkScheduleOutcome> AssignAsync(
         Guid employeeId,
         Guid? scheduleId,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // The hours this person is actually held to: their own if they have one, the

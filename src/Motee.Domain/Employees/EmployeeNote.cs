@@ -10,6 +10,16 @@ public enum NoteKind
     // anybody is a note with a date on it, which is why RemindAt is required
     // and why the nightly sweep reads these.
     Reminder,
+
+    // A write-up of a one-to-one, carrying the day it was held.
+    //
+    // A kind here rather than a table of its own: it is a note about a person
+    // with a date attached, and the pinning, the audience rule and the reading
+    // order all apply to it unchanged. MetOn is required for the same reason
+    // RemindAt is — without it the kind claims something the row cannot
+    // support — but it is free to sit in the past, which is where a write-up
+    // of last Tuesday's conversation belongs.
+    OneToOne,
 }
 
 // Who may read a note.
@@ -62,6 +72,11 @@ public class EmployeeNote : ITenantScoped
 
     public DateOnly? RemindAt { get; set; }
 
+    // The day the one-to-one was held. Deliberately not RemindAt: nothing
+    // fires off this date, and folding the two together would have the nightly
+    // sweep announce every meeting that had already happened.
+    public DateOnly? MetOn { get; set; }
+
     // When the reminder was raised, so the nightly sweep does not raise it
     // again every night for ever.
     public DateTimeOffset? RemindedAt { get; set; }
@@ -78,6 +93,7 @@ public enum NoteRefusal
     BodyTooLong,
     ReminderNeedsADate,
     ReminderInThePast,
+    OneToOneNeedsADate,
     EmployeeNotFound,
     NotYours,
 }
@@ -106,6 +122,14 @@ public static class EmployeeNotes
         if (body.Length > MaximumBodyLength)
         {
             return NoteRefusal.BodyTooLong;
+        }
+
+        // A one-to-one needs the day it was held, and that is the whole of its
+        // extra rule. No bound on the direction: it is written up afterwards,
+        // and prepared beforehand, and nothing fires off the date either way.
+        if (note.Kind == NoteKind.OneToOne)
+        {
+            return note.MetOn is null ? NoteRefusal.OneToOneNeedsADate : NoteRefusal.None;
         }
 
         if (note.Kind != NoteKind.Reminder)

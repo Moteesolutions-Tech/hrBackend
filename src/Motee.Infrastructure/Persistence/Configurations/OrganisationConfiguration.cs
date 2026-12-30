@@ -101,3 +101,31 @@ internal sealed class BranchConfiguration : IEntityTypeConfiguration<Branch>
             .IsUnique();
     }
 }
+
+internal sealed class BudgetCategoryConfiguration : IEntityTypeConfiguration<BudgetCategory>
+{
+    public void Configure(EntityTypeBuilder<BudgetCategory> builder)
+    {
+        builder.ToTable("budget_categories");
+        builder.HasKey(category => category.Id);
+
+        builder.Property(category => category.Name)
+            .HasMaxLength(BudgetCategories.LongestName)
+            .IsRequired();
+
+        // A percentage, held exactly. Floating point would make a split that
+        // adds up to a hundred fail its own check.
+        builder.Property(category => category.Percentage).HasPrecision(6, 3);
+
+        builder.HasOne<Tenant>()
+            .WithMany()
+            .HasForeignKey(category => category.TenantId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // One name per company. Two bars with one label is unreadable, and the
+        // whole-list save matches surviving rows by name.
+        builder.HasIndex(category => new { category.TenantId, category.Name })
+            .HasDatabaseName("ix_budget_categories_tenant_name")
+            .IsUnique();
+    }
+}

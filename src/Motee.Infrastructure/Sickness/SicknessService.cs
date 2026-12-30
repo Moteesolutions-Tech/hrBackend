@@ -26,6 +26,7 @@ internal sealed class SicknessService(
     MoteeDbContext dbContext,
     IApprovalService approvals,
     SicknessRuleResolver rules,
+    AbsenceRules policies,
     Notifications.SchemeNotifier notifier,
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
@@ -54,10 +55,11 @@ internal sealed class SicknessService(
     // Four calendar weeks off in one stretch. The point at which an absence
     // stops being an illness to cover for and becomes a case to manage.
     //
-    // Not a scheme setting: the client's builder does not offer one, and this is
-    // the threshold the product uses to decide an absence needs managing rather
-    // than a term a company sets.
-    private const int LongTermDays = 28;
+    // Not a scheme setting — the client's builder does not offer one — but a company
+    // setting: it now comes off the company's absence rules, with 28 as the default
+    // every company had while it was compiled in here.
+    private async Task<int> LongTermDaysAsync(CancellationToken cancellationToken) =>
+        (await policies.ForAsync(cancellationToken)).LongTermDays;
 
     // A return-to-work conversation is supposed to happen on the day somebody
     // is back. Three days' grace before it is chased.
@@ -246,6 +248,7 @@ internal sealed class SicknessService(
             await PatternsAsync(cancellationToken);
 
         IReadOnlySet<DateOnly> holidays = await HolidaysAsync(cancellationToken);
+        int longTermDays = await LongTermDaysAsync(cancellationToken);
 
         decimal daysLost = 0m;
         decimal longDays = 0m;
@@ -260,7 +263,7 @@ internal sealed class SicknessService(
 
             daysLost += lost;
 
-            if (Absences.IsLongTerm(record, today, LongTermDays))
+            if (Absences.IsLongTerm(record, today, longTermDays))
             {
                 longCount++;
                 longDays += lost;
@@ -845,7 +848,7 @@ internal sealed class SicknessService(
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
-        BradfordSettings settings = BradfordSettings.Default;
+        BradfordSettings settings = await policies.BradfordAsync(cancellationToken);
 
         // Somebody out of reach scores as nothing recorded rather than as a refusal. The
         // score is quoted at people in meetings, so who may ask for it is exactly as
@@ -902,7 +905,7 @@ internal sealed class SicknessService(
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
-        BradfordSettings settings = BradfordSettings.Default;
+        BradfordSettings settings = await policies.BradfordAsync(cancellationToken);
         DateOnly earliest = today.AddDays(-((settings.WindowWeeks * 7) + 400));
 
         List<SicknessRecord> records = await Narrow(
@@ -1095,6 +1098,8 @@ internal sealed class SicknessService(
         SicknessRuleSet governing = await rules.ForAsync(
             [.. records.Select(record => record.EmployeeId).Distinct()], cancellationToken);
 
+        int longTermDays = await LongTermDaysAsync(cancellationToken);
+
         return [.. records.Select(record =>
         {
             Person? person = people.GetValueOrDefault(record.EmployeeId);
@@ -1149,7 +1154,7 @@ internal sealed class SicknessService(
                 SpellDays = spell,
                 WorkingDaysLost = Round(Absences.WorkingDaysLost(
                     record, today, Pattern(patterns, record.EmployeeId), holidays)),
-                LongTerm = Absences.IsLongTerm(record, today, LongTermDays),
+                LongTerm = Absences.IsLongTerm(record, today, longTermDays),
                 ExclusionCategory = record.ExclusionCategory,
                 ExclusionReason = record.ExclusionReason,
                 ReturnToWork = new ReturnToWorkDto

@@ -1,10 +1,12 @@
 using System.Text.Json;
 using Motee.Application.Auth;
+using Motee.Application.Authorization;
 using Motee.Application.Common;
 using Motee.Application.Exports;
 using Motee.Application.Reports;
 using Motee.Application.Tenancy;
 using Motee.Domain.Authorization;
+using Motee.Domain.Employees;
 using Motee.Domain.Reports;
 using Motee.Domain.Tenants;
 using Microsoft.EntityFrameworkCore;
@@ -30,6 +32,7 @@ internal sealed class ReportService(
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
     ICurrentTenant currentTenant,
+    IDataScopeResolver scopes,
     IExportService exports,
     TimeProvider timeProvider) : IReportService
 {
@@ -211,11 +214,25 @@ internal sealed class ReportService(
             };
         }
 
+        // Resolved here, not handed on raw.
+        //
+        // A level scoped to "their own department" arrives from the catalogue as
+        // OwnDepartment, which means nothing without knowing whose — and nothing
+        // downstream knows. EmployeeReach reaches nobody for an unresolved scope, so a
+        // department-scoped manager's report came back empty, on the screen and in the
+        // file, with no error to say why. On an endpoint the permission handler does this
+        // before the controller sees it; a report resolves its scope itself, against the
+        // dataset's own module, so it has to do this part too.
+        DataScope scope = await scopes.ResolveAsync(
+            ReportCatalogue.ScopeFor(held, isOwner, dataset),
+            await currentEmployee.IdAsync(cancellationToken),
+            cancellationToken);
+
         return new Resolution
         {
             Outcome = ReportOutcome.Succeeded,
             Dataset = dataset,
-            Scope = ReportCatalogue.ScopeFor(held, isOwner, dataset),
+            Scope = scope,
             Visible = visible,
         };
     }
@@ -289,16 +306,24 @@ internal sealed class ReportService(
     // ── saved definitions ───────────────────────────────────────────────────
 
     public async Task<IReadOnlyList<SavedReportDto>> SavedAsync(
+        bool includeArchived = false,
         CancellationToken cancellationToken = default)
     {
         Guid? me = CurrentUser();
 
         List<SavedReport> rows = await dbContext.SavedReports
             .AsNoTracking()
+            .Where(report => includeArchived || !report.IsArchived)
             .OrderBy(report => report.Name)
             .ToListAsync(cancellationToken);
 
         (AccessLevelPermissions? held, bool isOwner) = await HeldAsync(cancellationToken);
+
+        // Every schedule in one query rather than one per report. A company with sixty
+        // saved reports would otherwise make sixty round trips to tell the list that
+        // fifty-eight of them are not scheduled.
+        Dictionary<Guid, ReportDeliveryDto> schedules =
+            await SchedulesAsync([.. rows.Select(row => row.Id)], cancellationToken);
 
         List<SavedReportDto> visible = [];
 
@@ -321,10 +346,110 @@ internal sealed class ReportService(
                 continue;
             }
 
-            visible.Add(Describe(row, dataset, me));
+            visible.Add(Describe(row, dataset, me) with
+            {
+                Schedule = schedules.GetValueOrDefault(row.Id),
+            });
         }
 
         return visible;
+    }
+
+    // Every schedule for a set of reports, with recipients resolved, in a handful of
+    // queries rather than a handful per report.
+    private async Task<Dictionary<Guid, ReportDeliveryDto>> SchedulesAsync(
+        IReadOnlyCollection<Guid> savedReportIds,
+        CancellationToken cancellationToken)
+    {
+        if (savedReportIds.Count == 0)
+        {
+            return [];
+        }
+
+        List<ReportDelivery> deliveries = await dbContext.ReportDeliveries
+            .AsNoTracking()
+            .Where(delivery => savedReportIds.Contains(delivery.SavedReportId))
+            .ToListAsync(cancellationToken);
+
+        if (deliveries.Count == 0)
+        {
+            return [];
+        }
+
+        List<Guid> deliveryIds = [.. deliveries.Select(delivery => delivery.Id)];
+
+        List<ReportDeliveryRecipient> recipients = await dbContext.ReportDeliveryRecipients
+            .AsNoTracking()
+            .Where(row => deliveryIds.Contains(row.DeliveryId))
+            .OrderBy(row => row.AddedAt)
+            .ToListAsync(cancellationToken);
+
+        Dictionary<Guid, ReportRecipientDto> people = await PeopleAsync(
+            [.. recipients.Select(row => row.EmployeeId).Distinct()], cancellationToken);
+
+        return deliveries.ToDictionary(
+            delivery => delivery.SavedReportId,
+            delivery => new ReportDeliveryDto
+            {
+                Id = delivery.Id,
+                Frequency = delivery.Frequency,
+                Format = delivery.Format,
+                NextRunOn = delivery.NextRunOn,
+                IsPaused = delivery.IsPaused,
+                LastRunAt = delivery.LastRunAt,
+                Recipients =
+                [
+                    .. recipients
+                        .Where(row => row.DeliveryId == delivery.Id)
+                        .Select(row => people.GetValueOrDefault(
+                            row.EmployeeId,
+                            new ReportRecipientDto
+                            {
+                                EmployeeId = row.EmployeeId,
+                                Name = "Unknown",
+                                CanReceive = false,
+                            })),
+                ],
+            });
+    }
+
+    // Recipients as names, with whether they can still receive anything.
+    //
+    // Active employment and an active account are the same two things the delivery runner
+    // checks, so what the screen shows is what will actually happen on the first of the
+    // month. Shown rather than silently dropped: a schedule that has quietly stopped
+    // reaching half its list is the failure nobody sees.
+    private async Task<Dictionary<Guid, ReportRecipientDto>> PeopleAsync(
+        IReadOnlyCollection<Guid> employeeIds,
+        CancellationToken cancellationToken)
+    {
+        if (employeeIds.Count == 0)
+        {
+            return [];
+        }
+
+        var rows = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employeeIds.Contains(employee.Id))
+            .Select(employee => new
+            {
+                employee.Id,
+                Name = employee.FirstName + " " + employee.LastName,
+                Employed = EmployeeLifecycle.InPost.Contains(employee.Status),
+                HasAccount = dbContext.TenantMemberships.Any(
+                    membership => membership.EmployeeId == employee.Id
+                        && membership.Status == MembershipStatus.Active),
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows.ToDictionary(
+            row => row.Id,
+            row => new ReportRecipientDto
+            {
+                EmployeeId = row.Id,
+                Name = row.Name.Trim(),
+                CanReceive = row.Employed && row.HasAccount,
+            });
     }
 
     public async Task<SavedReportResult> SaveAsync(
@@ -475,6 +600,256 @@ internal sealed class ReportService(
         return SavedReportResult.Ok(Describe(row, ReportCatalogue.Find(row.Dataset), me));
     }
 
+    public Task<SavedReportResult> SetArchivedAsync(
+        Guid id,
+        bool archived,
+        CancellationToken cancellationToken = default) =>
+        FlagAsync(id, row => row.IsArchived = archived, cancellationToken);
+
+    public Task<SavedReportResult> SetTemplateAsync(
+        Guid id,
+        bool template,
+        CancellationToken cancellationToken = default) =>
+        FlagAsync(id, row => row.IsTemplate = template, cancellationToken);
+
+    // Archiving and marking as a template are the same operation twice: find it, check
+    // the caller may write it, flip one boolean. Written once so the two cannot drift
+    // apart on who is allowed to do it.
+    private async Task<SavedReportResult> FlagAsync(
+        Guid id,
+        Action<SavedReport> apply,
+        CancellationToken cancellationToken)
+    {
+        SavedReport? row = await dbContext.SavedReports
+            .FirstOrDefaultAsync(report => report.Id == id, cancellationToken);
+
+        if (row is null)
+        {
+            return SavedReportResult.NotFound();
+        }
+
+        Guid? me = CurrentUser();
+
+        if (!SavedReports.CanWrite(row, me))
+        {
+            return SavedReportResult.Refused(SavedReportRefusal.NotYours);
+        }
+
+        apply(row);
+        row.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return SavedReportResult.Ok(
+            await DescribeAsync(row, ReportCatalogue.Find(row.Dataset), me, cancellationToken));
+    }
+
+    // ── scheduled delivery ──────────────────────────────────────────────────
+
+    public async Task<ReportDeliveryResult> ScheduleAsync(
+        Guid savedReportId,
+        ReportDeliveryRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        SavedReport? report = await dbContext.SavedReports
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == savedReportId, cancellationToken);
+
+        // CanWrite, not CanRead: setting a schedule changes the report. The two are the
+        // same rule today, and naming the right one is what keeps this correct if they
+        // ever stop being.
+        if (report is null || !SavedReports.CanWrite(report, CurrentUser()))
+        {
+            return ReportDeliveryResult.Failed(ReportDeliveryRefusal.SavedReportNotFound);
+        }
+
+        // Out of the way on purpose. A schedule on an archived report would keep
+        // delivering something somebody deliberately put aside.
+        if (report.IsArchived)
+        {
+            return ReportDeliveryResult.Failed(ReportDeliveryRefusal.ReportArchived);
+        }
+
+        // Asked before the recipients, deliberately: this is a fact about the report
+        // rather than about who is on the list, and changing the list would not fix it.
+        if (UndeliverableFilter(report) is string undeliverable)
+        {
+            return ReportDeliveryResult.Refused(
+                ReportDeliveryRefusal.ReportHasRicherFilters, undeliverable);
+        }
+
+        List<Guid> wanted = [.. request.RecipientEmployeeIds.Distinct()];
+
+        if (ReportDeliveries.Check(wanted) is ReportDeliveryRefusal refusal
+            and not ReportDeliveryRefusal.None)
+        {
+            return ReportDeliveryResult.Failed(refusal);
+        }
+
+        // Each recipient has to be an employee here, and to have an account: the file is
+        // delivered as a link that needs signing in, so somebody without one would be sent
+        // a link they can never open. Refused at setup rather than discovered on the first
+        // of the month, when nobody is watching.
+        // Two queries for the whole list rather than two per person: fifty recipients would
+        // otherwise be a hundred round trips to answer a question about fifty rows.
+        Dictionary<Guid, EmployeeStatus> employed = await dbContext.Employees
+            .Where(employee => wanted.Contains(employee.Id))
+            .ToDictionaryAsync(
+                employee => employee.Id, employee => employee.Status, cancellationToken);
+
+        List<Guid> strangers = [.. wanted.Where(id => !employed.ContainsKey(id))];
+
+        if (strangers.Count > 0)
+        {
+            return ReportDeliveryResult.Failed(
+                ReportDeliveryRefusal.UnknownRecipient, strangers[0]);
+        }
+
+        // In post, not merely on file. Somebody who has not started or who has left has a
+        // row and may still have an account, so without this they were accepted here and
+        // skipped by the runner — a schedule that looked right and delivered to fewer
+        // people than it listed.
+        List<Guid> gone =
+        [
+            .. wanted.Where(id => !EmployeeLifecycle.InPost.Contains(employed[id])),
+        ];
+
+        if (gone.Count > 0)
+        {
+            return ReportDeliveryResult.Failed(
+                ReportDeliveryRefusal.RecipientNotInPost, gone[0]);
+        }
+
+        HashSet<Guid> withAccounts =
+        [
+            .. await dbContext.TenantMemberships
+                .Where(membership => membership.EmployeeId != null
+                    && wanted.Contains(membership.EmployeeId.Value)
+                    && membership.Status == MembershipStatus.Active)
+                .Select(membership => membership.EmployeeId!.Value)
+                .ToListAsync(cancellationToken),
+        ];
+
+        List<Guid> accountless = [.. wanted.Where(id => !withAccounts.Contains(id))];
+
+        if (accountless.Count > 0)
+        {
+            return ReportDeliveryResult.Failed(
+                ReportDeliveryRefusal.RecipientHasNoAccount, accountless[0]);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+        DateOnly today = await TodayAsync(cancellationToken);
+
+        ReportDelivery? delivery = await dbContext.ReportDeliveries
+            .FirstOrDefaultAsync(row => row.SavedReportId == savedReportId, cancellationToken);
+
+        if (delivery is null)
+        {
+            delivery = new ReportDelivery
+            {
+                Id = Guid.NewGuid(),
+                TenantId = report.TenantId,
+                SavedReportId = savedReportId,
+                CreatedByUserId = CurrentUser(),
+                CreatedAt = now,
+            };
+
+            dbContext.ReportDeliveries.Add(delivery);
+        }
+
+        // Recomputed whenever the frequency changes, and left alone when it does not —
+        // editing the recipient list of a monthly report should not push its next run
+        // into next month.
+        if (delivery.Frequency != request.Frequency || delivery.NextRunOn == default)
+        {
+            delivery.NextRunOn = ReportDeliveries.NextRun(request.Frequency, today);
+        }
+
+        delivery.Frequency = request.Frequency;
+        delivery.Format = request.Format;
+        delivery.IsPaused = request.IsPaused;
+        delivery.UpdatedAt = now;
+
+        // Replaced whole rather than diffed. The list is short, it arrives whole from the
+        // screen, and a diff is three ways to get a stale row wrong.
+        dbContext.ReportDeliveryRecipients.RemoveRange(
+            dbContext.ReportDeliveryRecipients.Where(row => row.DeliveryId == delivery.Id));
+
+        foreach (Guid employeeId in wanted)
+        {
+            dbContext.ReportDeliveryRecipients.Add(new ReportDeliveryRecipient
+            {
+                Id = Guid.NewGuid(),
+                TenantId = report.TenantId,
+                DeliveryId = delivery.Id,
+                EmployeeId = employeeId,
+                AddedAt = now,
+            });
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ReportDeliveryResult.Ok(await DeliveryAsync(savedReportId, cancellationToken));
+    }
+
+    public async Task<ReportDeliveryResult> UnscheduleAsync(
+        Guid savedReportId,
+        CancellationToken cancellationToken = default)
+    {
+        SavedReport? report = await dbContext.SavedReports
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == savedReportId, cancellationToken);
+
+        if (report is null || !SavedReports.CanWrite(report, CurrentUser()))
+        {
+            return ReportDeliveryResult.Failed(ReportDeliveryRefusal.SavedReportNotFound);
+        }
+
+        ReportDelivery? delivery = await dbContext.ReportDeliveries
+            .FirstOrDefaultAsync(row => row.SavedReportId == savedReportId, cancellationToken);
+
+        if (delivery is null)
+        {
+            // Already unscheduled. The caller asked for there to be no schedule and there
+            // is none, so this succeeded.
+            return ReportDeliveryResult.Ok();
+        }
+
+        dbContext.ReportDeliveryRecipients.RemoveRange(
+            dbContext.ReportDeliveryRecipients.Where(row => row.DeliveryId == delivery.Id));
+
+        dbContext.ReportDeliveries.Remove(delivery);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ReportDeliveryResult.Ok();
+    }
+
+    // The schedule on one report. Delegates to the batch helper so a single read and the
+    // list cannot drift apart on what a recipient's "can receive" means.
+    private async Task<ReportDeliveryDto?> DeliveryAsync(
+        Guid savedReportId,
+        CancellationToken cancellationToken) =>
+        (await SchedulesAsync([savedReportId], cancellationToken))
+            .GetValueOrDefault(savedReportId);
+
+    // The first filter a delivered file could not honour, or null when it can honour them
+    // all. Named rather than counted, so the panel can say which filter has to change.
+    //
+    // Shared by the schedule and the runner: the report can be edited after a schedule is
+    // set, so the check cannot live only at setup — see ReportDeliveryRunner, which skips
+    // rather than sending a file that answers a different question from the report.
+    internal static string? UndeliverableFilter(SavedReport report)
+    {
+        (IReadOnlyList<ReportFilterClause> clauses, ReportFilterMatch match) =
+            ReportDefinitionJson.Read(report.Definition);
+
+        return ReportFilters.CannotBeDelivered(clauses, match) is [string first, ..]
+            ? first
+            : null;
+    }
+
     private static readonly JsonSerializerOptions DefinitionJson = new(JsonSerializerDefaults.Web);
 
     // Back out as the object that went in, so the Studio does not parse a string. A row
@@ -512,9 +887,23 @@ internal sealed class ReportService(
             Filters = new Dictionary<string, string?>(row.Filters),
             Definition = ReadDefinition(row.Definition),
             IsShared = row.IsShared,
+            IsArchived = row.IsArchived,
+            IsTemplate = row.IsTemplate,
             IsMine = viewerUserId is Guid me && row.CreatedByUserId == me,
             CreatedAt = row.CreatedAt,
             UpdatedAt = row.UpdatedAt == row.CreatedAt ? null : row.UpdatedAt,
+        };
+
+    // The same, with the schedule attached. A second query per report, which is why the
+    // list below fetches every schedule in one go instead of calling this per row.
+    private async Task<SavedReportDto> DescribeAsync(
+        SavedReport row,
+        ReportDataset? dataset,
+        Guid? viewerUserId,
+        CancellationToken cancellationToken) =>
+        Describe(row, dataset, viewerUserId) with
+        {
+            Schedule = await DeliveryAsync(row.Id, cancellationToken),
         };
 
     private Guid? CurrentUser() =>

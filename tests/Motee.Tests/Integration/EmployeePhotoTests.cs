@@ -277,6 +277,73 @@ public class EmployeePhotoTests(PostgresFixture fixture)
         return provider;
     }
 
+    // ── the trail ───────────────────────────────────────────────────────────
+    //
+    // The entry is written by the save-changes interceptor, which sees the column move
+    // on its own. What it used to call it was "Update Employee" with a column name
+    // beside it, which is accurate and unreadable; the frontend asked for the act to be
+    // named, and this is the name.
+
+    [SkippableFact]
+    public async Task SettingAPhotoIsRecordedAsSettingAPhoto()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Employees(provider).SetAvatarAsync(_adaId, await PhotoAsync(_adaId));
+
+        Assert.Contains("Profile photo changed", await TrailAsync());
+    }
+
+    [SkippableFact]
+    public async Task RemovingAPhotoIsRecordedAsRemovingOne()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Employees(provider).SetAvatarAsync(_adaId, await PhotoAsync(_adaId));
+        await Employees(provider).RemoveAvatarAsync(_adaId);
+
+        Assert.Contains("Profile photo removed", await TrailAsync());
+    }
+
+    // A form save that moves the photo along with something else is an update to the
+    // record. Naming it after the photo would describe the smaller half of what happened.
+    [SkippableFact]
+    public async Task AFormSaveThatAlsoMovesThePhotoIsStillAnUpdate()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await PhotoAsync(_adaId);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee ada = seed.Employees.Single(employee => employee.Id == _adaId);
+
+            ada.AvatarFileId = fileId;
+            ada.JobTitle = "Principal Engineer";
+
+            await seed.SaveChangesAsync();
+        }
+
+        Assert.DoesNotContain("Profile photo changed", await TrailAsync());
+    }
+
+    private async Task<IReadOnlyList<string>> TrailAsync()
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.AuditEntries
+            .AsNoTracking()
+            .Where(entry => entry.EntityId == _adaId)
+            .Select(entry => entry.Description)
+            .ToListAsync();
+    }
+
     private static T Resolve<T>(ServiceProvider provider) where T : notnull =>
         provider.CreateScope().ServiceProvider.GetRequiredService<T>();
 

@@ -92,6 +92,9 @@ public sealed record EmployeeNoteDto
 
     public DateOnly? RemindAt { get; init; }
 
+    // The day a one-to-one was held. Null on every other kind.
+    public DateOnly? MetOn { get; init; }
+
     public required bool ReminderIsDue { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
@@ -110,4 +113,12 @@ public sealed record EmployeeNoteRequest
     public bool Pinned { get; init; }
 
     public DateOnly? RemindAt { get; init; }
+
+    // Required when Kind is OneToOne, ignored otherwise.
+    //
+    // Note that Audience still defaults to HrOnly here. A one-to-one is between the
+    // manager and HR, so a manager writing one up has to send ManagerAndHr or they will
+    // not be able to read it back — the audience rule is the existing one, which is why
+    // the kind needed no new value, and it is not relaxed for this kind.
+    public DateOnly? MetOn { get; init; }
 }

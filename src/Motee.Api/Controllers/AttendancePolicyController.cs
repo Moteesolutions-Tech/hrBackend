@@ -34,9 +34,12 @@ public class AttendancePolicyController(
     public async Task<IActionResult> DeductionPolicy(CancellationToken cancellationToken) =>
         Ok(await policies.DeductionPolicyAsync(cancellationToken));
 
+    // Company-wide reach to change a company-wide rule. Found while fixing B19 rather
+    // than reported with it: this is the same shape as the sickness settings and the
+    // work schedules, and what it sets is how everybody's lateness turns into money.
     [HttpPut("deduction-policy")]
     [ProducesResponseType<DeductionPolicyDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> SaveDeductionPolicy(
         DeductionPolicyRequest request,
         CancellationToken cancellationToken) =>
@@ -52,9 +55,11 @@ public class AttendancePolicyController(
     public async Task<IActionResult> PresenceSettings(CancellationToken cancellationToken) =>
         Ok(await policies.PresenceSettingsAsync(cancellationToken));
 
+    // The same, and for the same reason: this decides who gets asked to confirm they are
+    // at their desk, how often, and what happens when they do not answer.
     [HttpPut("presence-settings")]
     [ProducesResponseType<PresenceSettingsDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> SavePresenceSettings(
         PresenceSettingsRequest request,
         CancellationToken cancellationToken) =>

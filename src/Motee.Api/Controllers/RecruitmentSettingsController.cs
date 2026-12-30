@@ -29,9 +29,12 @@ public class RecruitmentSettingsController(
     public async Task<IActionResult> Get(CancellationToken cancellationToken) =>
         Ok(await settings.GetAsync(cancellationToken));
 
+    // Company-wide reach, by the same rule as the other settings. Found by the B19
+    // sweep: these are the company's hiring defaults — the stages, the scorecard, what a
+    // public application asks — and they are not one team's to change.
     [HttpPut]
     [ProducesResponseType<RecruitmentSettingsDto>(StatusCodes.Status200OK)]
-    [RequiresPermission(Module, PermissionAction.Edit)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
     public async Task<IActionResult> Save(
         RecruitmentSettingsRequest request,
         CancellationToken cancellationToken) =>

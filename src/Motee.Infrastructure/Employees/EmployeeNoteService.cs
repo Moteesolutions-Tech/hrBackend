@@ -111,6 +111,11 @@ internal sealed class EmployeeNoteService(
             Pinned = request.Pinned,
             RemindAt = request.Kind == NoteKind.Reminder ? request.RemindAt : null,
 
+            // Cleared on every other kind for the same reason RemindAt is: a
+            // meeting date on a plain note is a field nothing reads, and one
+            // left behind by a kind change would be read as a meeting.
+            MetOn = request.Kind == NoteKind.OneToOne ? request.MetOn : null,
+
             // From the request, not the payload: the author of a private note
             // is not something a client gets to claim.
             AuthorUserId = AuthorId(),
@@ -188,6 +193,8 @@ internal sealed class EmployeeNoteService(
             note.RemindAt = null;
             note.RemindedAt = null;
         }
+
+        note.MetOn = request.Kind == NoteKind.OneToOne ? request.MetOn : null;
 
         NoteRefusal refusal = EmployeeNotes.Check(note, today);
 
@@ -305,6 +312,7 @@ internal sealed class EmployeeNoteService(
         Audience = note.Audience,
         Pinned = note.Pinned,
         RemindAt = note.RemindAt,
+        MetOn = note.MetOn,
         ReminderIsDue = note.Kind == NoteKind.Reminder
             && note.RemindAt is DateOnly remind
             && remind <= today,

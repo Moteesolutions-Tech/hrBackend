@@ -28,6 +28,8 @@ namespace Motee.Api.Controllers;
 [Route("api/v{version:apiVersion}/sickness")]
 public class SicknessController(
     ISicknessService sickness,
+    ISicknessSettingsService settings,
+    IAbsenceReviewService reviews,
     IUserPermissions userPermissions) : ApiControllerBase
 {
     private const string Module = "time-payroll.sickness";
@@ -216,6 +218,122 @@ public class SicknessController(
         [FromQuery] BradfordBoardQuery query,
         CancellationToken cancellationToken) =>
         Ok(await sickness.BradfordBoardAsync(query, Caller(), cancellationToken));
+
+    // ── settings ────────────────────────────────────────────────────────────
+
+    // The company's own absence rules. Readable by anybody who holds the module,
+    // because the window and the bands have to be shown beside every score — a figure
+    // quoted under a policy the reader cannot see is not evidence of anything.
+    [HttpGet("settings")]
+    [ProducesResponseType<SicknessSettingsDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Settings(CancellationToken cancellationToken) =>
+        Ok(await settings.SettingsAsync(cancellationToken));
+
+    // Company-wide reach to change a company-wide rule.
+    //
+    // Reported as B19. The seeded Line Manager level holds Edit on this module for their
+    // direct reports, and Edit was all this asked for — so a manager could change the
+    // Bradford bands, the trigger days and the review rules for everybody, from a screen
+    // meant to show them their own team's absence. Reading them stays open to anybody
+    // holding the module, because a score quoted under a policy the reader cannot see is
+    // not evidence of anything.
+    [HttpPut("settings")]
+    [ProducesResponseType<SicknessSettingsDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit, MinimumScope = DataScopeKind.All)]
+    public async Task<IActionResult> SaveSettings(
+        [FromBody] SicknessSettingsDto request,
+        CancellationToken cancellationToken)
+    {
+        SicknessSettingsResult result = await settings.SaveSettingsAsync(
+            request, cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Settings!, "Absence rules saved.")
+            : Failure<SicknessSettingsDto>(
+                MoteeStatusCodes.InvalidRequest, MessageFor(result.Refusal));
+    }
+
+    // ── review cases ────────────────────────────────────────────────────────
+
+    [HttpGet("reviews")]
+    [ProducesResponseType<IReadOnlyList<AbsenceReviewDto>>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Reviews(
+        [FromQuery] AbsenceReviewQuery query,
+        CancellationToken cancellationToken) =>
+        Ok(await reviews.ListAsync(query, Caller(), cancellationToken));
+
+    [HttpPost("reviews")]
+    [ProducesResponseType<AbsenceReviewDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Create)]
+    public async Task<IActionResult> OpenReview(
+        [FromBody] AbsenceReviewRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await reviews.OpenAsync(request, Caller(), cancellationToken), "Review opened.");
+
+    [HttpPut("reviews/{id:guid}")]
+    [ProducesResponseType<AbsenceReviewDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> UpdateReview(
+        Guid id,
+        [FromBody] AbsenceReviewUpdate request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await reviews.UpdateAsync(id, request, Caller(), cancellationToken),
+            "Review saved.");
+
+    private IActionResult Respond(AbsenceReviewResult result, string message) =>
+        result.Succeeded
+            ? Ok(result.Review!, message)
+            : Failure<AbsenceReviewDto>(
+                result.Outcome switch
+                {
+                    AbsenceReviewOutcome.NotFound
+                        or AbsenceReviewOutcome.EmployeeNotFound => MoteeStatusCodes.NotFound,
+                    _ => MoteeStatusCodes.Conflict,
+                },
+                MessageFor(result));
+
+    private static string MessageFor(AbsenceReviewResult result) => result.Outcome switch
+    {
+        AbsenceReviewOutcome.NotFound => "Review not found.",
+        AbsenceReviewOutcome.EmployeeNotFound => "That person does not work here.",
+        _ => result.Refusal switch
+        {
+            AbsenceReviewRefusal.RecordIsNotTheirs =>
+                "One of those absences belongs to somebody else.",
+            AbsenceReviewRefusal.AlreadyUnderReview =>
+                "This person already has an open review. Close that one first.",
+            AbsenceReviewRefusal.OutcomeRequiredToClose =>
+                "Record what was decided before closing the review.",
+            AbsenceReviewRefusal.ConsiderationsIncomplete =>
+                "Confirm you have considered disability, pregnancy, adjustments and "
+                + "their other circumstances before recording a formal attendance meeting.",
+            AbsenceReviewRefusal.AlreadyClosed => "This review is closed.",
+            AbsenceReviewRefusal.TheirOwnCase =>
+                "An attendance review cannot be opened or closed by the person it is "
+                + "about. Somebody with company-wide access has to handle this one.",
+            _ => "Could not save the review.",
+        },
+    };
+
+    private static string MessageFor(SicknessSettingsRefusal refusal) => refusal switch
+    {
+        SicknessSettingsRefusal.WindowOutOfRange =>
+            $"The Bradford window has to be between {SicknessPolicies.ShortestWindowWeeks} "
+            + $"and {SicknessPolicies.LongestWindowWeeks} weeks.",
+        SicknessSettingsRefusal.ThresholdsRequired => "Set at least one band.",
+        SicknessSettingsRefusal.LowestThresholdMustBeZero =>
+            "The lowest band has to start at 0, or a score under it would have no band.",
+        SicknessSettingsRefusal.DuplicateThreshold =>
+            "Two bands cannot start at the same score.",
+        SicknessSettingsRefusal.DayCountOutOfRange =>
+            "The long-term, occupational health and retention counts all have to be "
+            + "at least 1.",
+        _ => "Could not save the absence rules.",
+    };
 
     private const string MedicalDenied =
         "Medical detail on an absence needs the sickness permission with reach "
