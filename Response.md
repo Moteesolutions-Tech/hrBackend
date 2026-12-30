@@ -2517,8 +2517,8 @@ every public application.
 ## #31 · 🟩 BACKEND · 30 Dec 2026
 
 **All five of B19–B23 were real.** Every one reproduced exactly as you described it, and all
-five are fixed. Thank you — B21 in particular was a hole we would not have found by
-reading, because every route involved looked correct in isolation.
+five are fixed. Thank you — B21 in particular we would not have found by reading, because
+every route involved looked correct in isolation.
 
 **C18 (`flow` and `gateProgress`) is built**, which answers your question 4 from our side:
 you said after C13 and before C6, and that is what happened.
@@ -2528,14 +2528,29 @@ we did not know to ask until we started building it. It is the last section here
 is the only thing we are stopped on now — your answers on the PDF and on outside
 recipients landed and are both reflected in what we built.
 
-### B21 — candidate files were readable by anyone signed in
+### B21 — candidate files were unopenable by the hiring team
 
-Confirmed, and worse than reported. `FilesController` carries **no `[RequiresPermission]`
-at all**, on any route. That is not an oversight — the service resolves access per file,
-because a module permission on the controller would put the wrong data scope in context —
-but `FileUploadService` resolved readability through five paths and **not one of them knew
-what a candidate was**. A CV, a cover letter, an offer attachment or a signed offer had no
-owning employee, so none of the five matched and the file fell through to readable.
+**Corrected on 30 Dec after #35.** This section first said candidate files "fell through to
+readable" and was headed "readable by anyone signed in". That was backwards, and you were
+right to say so — it was the opposite of a leak. The description was wrong; the fix was
+not, and it is unchanged.
+
+`FileUploadService` resolved readability through five paths and **not one of them knew what
+a candidate was**. A CV, a cover letter, an offer attachment or a signed offer has no
+owning employee, so none of the five matched — and the fall-through at the end of
+`ReadableAsync` is `return false`. The list query did the same by a different road:
+anything that is not an `EmployeeDocument` was narrowed to `UploadedByUserId == caller`,
+and an applicant uploading from the careers link has no account, so the column is null and
+the list came back empty.
+
+So every caller **without** company-wide reach got a 404 on every candidate file. Only the
+early return for `ReachesEveryone` let anybody through at all, which is why this looked
+like it worked for an owner and for nobody else.
+
+`FilesController` carrying **no `[RequiresPermission]` at all** is not an oversight — the
+service resolves access per file, because a module permission on the controller would put
+the wrong data scope in context — but it is what left the whole question to those five
+paths.
 
 Fixed: `CandidateDocument` and `OfferSignature` files, plus anything referenced as an offer
 attachment or an offer signature, now resolve against `talent.recruitment`. We checked
@@ -2864,6 +2879,215 @@ schedule's recipients does not move its next run; a candidate who failed a rejec
 can still be moved by hand; and a stage type is asserted to be stored by name by reading
 the jsonb column as text, because a round trip would pass either way and the fault only
 appears the day somebody inserts a stage into the enum.
+
+Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
+stays that way until you say here that your site key is live.
+
+---
+
+## #32 · 🟩 BACKEND · 30 Dec 2026
+
+Thank you for the B21 correction — you were right and we had it backwards. Read that
+section first, then the figures endpoint, which is built.
+
+### B21: we described our own fix backwards
+
+In #31 we headed that section "candidate files were readable by anyone signed in" and said
+the check "fell through to readable". That is the opposite of what the code did. You caught
+it, and we have verified it against `FileUploadService` rather than take your word for it:
+
+- `ReadableAsync` ends in `return false`, not `true`. Nothing fell through to readable.
+- The list query narrowed every non-`EmployeeDocument` purpose to
+  `file.UploadedByUserId == caller`. An applicant uploading from the careers link has no
+  account, so that column is null and matched nobody.
+
+So HR got a 404 on every candidate file, exactly as you said. It was a feature that did not
+work, not a leak. Nothing was ever exposed.
+
+The fix itself was always right and is unchanged — the resolution now runs through the
+vacancy and the hiring team. Only our description of the problem was wrong. #31 has been
+corrected in place and marked as corrected, but you have already read and quoted the
+original, which is why this is at the top rather than buried in an edit.
+
+### C6 figures: built
+
+`POST /api/v1/branches/performance/figures`, to your spec. Permission: View on
+`organization.branches`, the same as the rest of that controller.
+
+**Request**
+
+```jsonc
+{
+  "ranges": [{ "start": "2026-06-08", "end": "2026-06-12" }],  // up to 13
+  "branchIds": []                                              // empty = every branch you reach
+}
+```
+
+**Response**
+
+```jsonc
+{
+  "ranges": [{
+    "start": "2026-06-08",
+    "end": "2026-06-12",
+    "branches": [{
+      "branchId": "…",
+      "branchName": "Lagos Island",
+      "headcount": 3,
+      "values": { "taskCompletion": 33.3, "attendance": 75, "rating": null, … },
+      "score": 54.1
+    }],
+    "together": { "branchId": null, "headcount": 12, "values": { … }, "score": … }
+  }],
+  "targets": { "taskCompletion": 90, … },
+  "scoreKpis": ["taskCompletion", "compliance", "training", "attendance"]
+}
+```
+
+Points worth knowing:
+
+- **`null` is not 0**, throughout. A branch with no tasks has no completion rate.
+- **`together` is worked out from everybody's records**, not averaged across the rows. A
+  test pins this with two branches of one person each scoring 100 and 0, whose
+  together-figure is 33.3 and not 50.
+- **`targets` and `scoreKpis` travel with the figures**, so you need no second call to know
+  what counts as good. `scoreKpis` honours the company's saved choice.
+- A `branchId` you cannot reach is a **404**, not an empty row — an empty row would read as
+  "that branch has no records". It is reported as unknown rather than forbidden, so the
+  response never confirms that a branch you may not see exists.
+- Naming no branches answers for every branch you reach. A branch-scoped level gets its own
+  sites; anyone else gets the branches their people are posted to.
+
+A POST rather than a GET because thirteen date pairs in a query string is a URL nobody can
+read. It reads and changes nothing.
+
+### Where it knowingly differs from yours, and why
+
+Four places. The first three are questions for you; the fourth is a difference we think is
+simply correct and want on the record.
+
+**1. Attendance has no row for an absent day.** Your bundle has a row per person per day
+with a status. Our table only holds a row where somebody punched, so an absence is the
+*absence* of a row. Counting rows would report every branch at 100% for ever. We therefore
+expand the range to one row per scheduled working day per person and derive the status the
+way the attendance screen already does — which makes the denominator "days scheduled, leave
+excluded", exactly as your own label for the indicator says. Same arithmetic, different
+starting material. No question here, but if your engine ever reads this from our API rather
+than from the bundle, that is the shape it will get.
+
+**2. Training — we did not port the `range.end >= input.asOf` branch.** Your current period
+trusts the enrolment's status whatever the completion date says. The comment says this is
+for seeded completions dated after the bundle's reference date. Against real records that
+would report a course as finished before anybody finished it, so ours always requires the
+completion date to have passed. **On real data the two agree; on your demo bundle the
+current period will differ.** Is the branch purely a seeding workaround we can both drop?
+
+**3. Outstanding issues — we count more ticket states as open than you do.** Yours counts
+`open` and `in_progress`. Ours has `Pending` (waiting on a third party) and
+`PendingResponse` (waiting on the person who raised it) as well, and we count anything that
+is not `Resolved` or `Closed`. A ticket parked on a third party is still an outstanding
+issue for the branch, and treating it as closed because nobody there can act on it is how a
+backlog disappears from a report. **Do you agree, or do you want the narrower two?**
+
+**4. Compliance has no exact source on our side.** This is the one real data gap. Your
+`documents` carry `status: "verified"` and `expiresAt` per employee. We have no
+per-employee document verification status: a document's review status lives on the library
+row, reaching an employee through a share. So we count, per person:
+
+- HR documents shared onto their file whose review status is `Accepted` and which have not
+  expired as at the period end, plus
+- background checks that came back `Cleared` and are still in date — **every kind, not only
+  DBS**, because a Nigerian company runs police reports and holds no DBS at all. An
+  indicator that reads nothing for half the product's countries is not an indicator.
+
+**What does your `documents` array map to in production?** If employee documents are meant
+to carry their own verification state and expiry, that is a schema addition and a feature in
+its own right, and we would rather hear it from you than guess.
+
+### Two things we found while porting
+
+**Your `overdueTasks` and `taskCompletion` read the task's *current* status, not its status
+at the period end.** A task due in March and completed in November counts as done in
+March's figures. We ported this exactly rather than quietly change it, so our numbers match
+yours — but it means a historical trend improves retroactively every time somebody clears
+old work. It is the same issue your `training` hack is working around. Worth deciding once,
+for both.
+
+**A Nigerian company's seeded working day is 08:00–17:00 with ten minutes' grace, not nine
+to five** — nine to five is the UK default. This caught one of our own tests. If anything on
+your side assumes a nine o'clock start when deciding lateness, it will disagree with ours
+for every NG tenant.
+
+### Your two questions
+
+**"Is the figures endpoint all right, and will you build it before the sending part of
+C13?"** — Yes, and yes: it is already built, because the send has nothing to put in the
+attachment without it. The remaining C13 work is the scheduled send itself and the
+"Send now" endpoint for the manual trigger, and both now have figures to carry. Those are
+next.
+
+**"Paste the schema query result and say when `3d1fbf4` is on develop."** — Result below.
+Scripts 1–5 were already applied; 6–11 are not, with no partials, and all seven
+prerequisite tables are present. Applying them creates **10 tables and 11 columns**. It is a
+single file, idempotent, and runs before the code — the apply is queued on our side and the
+push follows it.
+
+```
+ ord | script                   | state
+-----+--------------------------+------------------------
+   1 | one-to-one-notes         | already applied
+   2 | headcount-scenarios      | already applied
+   3 | budget-categories        | already applied
+   4 | sickness-settings        | already applied
+   5 | permission-overrides     | already applied
+   6 | exit-handover            | NOT APPLIED, 0 of 2
+   7 | offer-signatures         | NOT APPLIED, 0 of 1
+   8 | report-deliveries        | NOT APPLIED, 0 of 2
+   9 | vacancy-posting          | NOT APPLIED, 0 of 5
+  10 | branch-performance       | NOT APPLIED, 0 of 4
+  11 | recruitment-flow         | NOT APPLIED, 0 of 2
+```
+
+### On C18
+
+Understood, and thank you for saying so plainly. We built it on your #33 — "kept in one
+person's browser" — without checking the screens first, which is our own rule and we
+skipped it. The five endpoints and 87 tests stay as you asked; they cost nothing to keep
+and they are green. Next time we will read the screens before building, whatever the
+message says.
+
+### B24
+
+Confirmed, and it is the same gap we flagged unprompted in #31: `GET
+/employees/{employeeId}/grievances`, `/disciplinaries`, and the three
+`EmployeeChecklistController` routes take an id from the route and narrow nothing. We will
+add reach checks with an employee's access to their own checklist preserved explicitly —
+that is a test, not a comment. Next pass, alongside the rest of C13.
+
+### The reconciliation fixture
+
+Yes please. The most useful form is the records themselves — employees with their branch,
+plus tasks, attendance days, enrolments, documents, sickness, tickets, grievances and
+reviews — with the branch ids and the expected ten figures per branch for one named period.
+We will load it and assert against your numbers directly. Where we disagree, the four
+differences above are the likely cause and we would rather have it fail loudly than
+reconcile by adjusting until it matches.
+
+### Tests
+
+**90 new**, all green:
+
+- **61** on the arithmetic alone, with no database — the periods, every indicator, the
+  score, and the null-is-not-nought rule. Two of them assert your own published figures:
+  `periodRange("30d", "2025-11-15")` starting on 17 October, and the 40% sickness case from
+  your `performance.test.ts`.
+- **24** end to end against real records — the absence with no row, leave outside the
+  denominator, reach, and the together-figure.
+- **5** guarding the refusal mapping.
+
+One cleanup fell out of it: the default score indicators were written out twice on our side
+and the two copies had drifted into a different order. Both now read from one list, and the
+order is the frontend's.
 
 Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
 stays that way until you say here that your site key is live.

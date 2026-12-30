@@ -217,12 +217,14 @@ public class BranchPerformanceTests(PostgresFixture fixture)
         Assert.Equal(3.5m, settings.Targets[BranchKpi.Rating]);
         Assert.Null(settings.UpdatedAt);
 
+        // The frontend's DEFAULT_SCORE_KPIS, in its order — the settings panel renders
+        // the list in the order it comes back, so the order is part of the contract.
         Assert.Equal<BranchKpi>(
             [
                 BranchKpi.TaskCompletion,
                 BranchKpi.Compliance,
-                BranchKpi.Attendance,
                 BranchKpi.Training,
+                BranchKpi.Attendance,
             ],
             settings.ScoreKpis);
     }
