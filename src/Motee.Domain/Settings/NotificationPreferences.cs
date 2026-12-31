@@ -149,6 +149,22 @@ public static class NotificationGroups
             Kinds = [NotificationKind.RiskActionAssigned],
             EmailByDefault = true,
         },
+
+        // Being congratulated by a colleague.
+        //
+        // Its own group rather than folded into anything above, because somebody who
+        // silences work notifications has not asked to stop being wished a happy
+        // birthday — and somebody who finds birthday cards noise should be able to say
+        // so without missing an approval.
+        //
+        // Not emailed. A birthday card is read where it was sent, and an inbox is not
+        // where anybody wants fourteen of them.
+        new()
+        {
+            Key = "celebrations",
+            Label = "Celebrations",
+            Kinds = [NotificationKind.Congratulated],
+        },
     ];
 
     private static readonly IReadOnlyDictionary<NotificationKind, string> GroupByKind =

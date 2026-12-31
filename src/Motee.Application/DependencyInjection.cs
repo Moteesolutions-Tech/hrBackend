@@ -28,6 +28,7 @@ public static class DependencyInjection
         services.AddScoped<IValidator<TenantSetupRequest>, TenantSetupValidator>();
         services.AddScoped<IValidator<DepartmentRequest>, DepartmentValidator>();
         services.AddScoped<IValidator<BusinessUnitRequest>, BusinessUnitValidator>();
+        services.AddScoped<IValidator<CostCentreRequest>, CostCentreValidator>();
         services.AddScoped<IValidator<AssetRequest>, AssetValidator>();
         services.AddScoped<IValidator<EmployeeRequest>, EmployeeValidator>();
         services.AddScoped<IValidator<InviteRequest>, InviteRequestValidator>();

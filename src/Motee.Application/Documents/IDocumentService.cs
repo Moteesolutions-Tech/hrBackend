@@ -217,6 +217,15 @@ public interface IDocumentService
         Guid id,
         Viewer viewer,
         CancellationToken cancellationToken = default);
+
+    // Chase everybody who has not agreed to the current version.
+    //
+    // Gated the same way as the report, for the same reason: deciding who to chase means
+    // knowing who has not agreed, which is the report.
+    Task<DocumentReminderResult> RemindAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record FolderDto
@@ -382,6 +391,30 @@ public sealed record AcknowledgementReportDto
     // Named, not counted. "Fourteen outstanding" is a number; a list is something
     // somebody can chase.
     public required IReadOnlyList<string> Outstanding { get; init; }
+}
+
+public sealed record DocumentReminderResult
+{
+    public required DocumentOutcome Outcome { get; init; }
+
+    // How many were rung. Lower than Outstanding when somebody has no login, or has
+    // turned this kind of notice off — both of which the screen should be able to say
+    // rather than claim fourteen people were reminded when nine were.
+    public int Reminded { get; init; }
+
+    public int Outstanding { get; init; }
+
+    public bool Succeeded => Outcome == DocumentOutcome.Succeeded;
+
+    public static DocumentReminderResult Failed(DocumentOutcome outcome) =>
+        new() { Outcome = outcome };
+
+    public static DocumentReminderResult Ok(int reminded, int outstanding) => new()
+    {
+        Outcome = DocumentOutcome.Succeeded,
+        Reminded = reminded,
+        Outstanding = outstanding,
+    };
 }
 
 public sealed record AcknowledgedByDto

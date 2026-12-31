@@ -128,6 +128,23 @@ public class ContractsController(IContractService contracts) : ApiControllerBase
         CancellationToken cancellationToken) =>
         Respond(await contracts.SignAsync(id, request, cancellationToken), "Signed.");
 
+    // A signature made with a pen on a printed copy, keyed in afterwards.
+    //
+    // A separate route rather than a flag on /sign, because it is a different claim:
+    // somebody here is testifying that another person signed, on a day that has already
+    // passed, and the record keeps the two apart. The employee's own paper signature is
+    // recorded through this route too — they are not at the keyboard either.
+    [HttpPost("{id:guid}/paper-signature")]
+    [ProducesResponseType<ContractDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> RecordPaperSignature(
+        Guid id,
+        PaperSignatureRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await contracts.RecordPaperSignatureAsync(id, request, cancellationToken),
+            "Paper signature recorded.");
+
     // Files the signed copy into documents and shares it with the person it is
     // about. The PDF goes through /files first, like every other document.
     [HttpPost("{id:guid}/file-to-documents")]
@@ -199,6 +216,10 @@ public class ContractsController(IContractService contracts) : ApiControllerBase
             "Send the contract out before filing it — there is no agreed copy yet.",
         ContractOutcome.FileNotFound =>
             "That upload could not be found. Upload the signed copy first.",
+        ContractOutcome.SignedInTheFuture =>
+            "That signature is dated in the future. Check the year.",
+        ContractOutcome.ContractHasNoEmployee =>
+            "This contract names no employee, so there is no employee signature to record.",
         _ => "Could not save the contract.",
     };
 }

@@ -122,12 +122,51 @@ public class ContractSignature : ITenantScoped
     // said when it was signed.
     public required string SignedAs { get; set; }
 
+    // The name as written on the page, for a paper signature by somebody the system
+    // cannot name itself — a director who has no login, or an employee signing before
+    // their account exists. Null for an electronic signature, where UserId names them.
+    public string? SignedByName { get; set; }
+
     // The drawn signature, in stored_files with every other upload. An id rather
     // than a data URL: a base64 image in a row is a column nobody can index, back
     // up cheaply, or serve with an expiring link.
+    //
+    // For a paper signature this is the scan of the signed page, which is the only
+    // evidence there is — so the two uses share a column deliberately.
     public Guid? SignatureFileId { get; set; }
 
+    // How it was signed. Recorded rather than inferred: an HR admin keying in a wet
+    // signature and an employee clicking Sign produce the same row otherwise, and the
+    // difference is exactly what somebody asks about when a contract is disputed.
+    public SignatureMethod Method { get; set; } = SignatureMethod.Electronic;
+
+    // Who keyed it in, when somebody keyed in somebody else's paper signature. Null for
+    // an electronic one, where UserId is already the person who signed.
+    //
+    // Two different people, and conflating them is the thing that would make this
+    // record worthless: "Bola signed" and "Ada says Bola signed" are not the same claim.
+    public Guid? RecordedByUserId { get; set; }
+
+    // When it was keyed in, as against when it was signed. A paper signature is dated
+    // the day the pen touched the page, which is routinely weeks before anybody types
+    // it in — so without this the record cannot show that gap.
+    public DateTimeOffset? RecordedAt { get; set; }
+
+    // "Original filed in the HR cabinet, ref 2024/18". Where the paper actually is,
+    // which the scan does not say.
+    public string? Note { get; set; }
+
     public DateTimeOffset SignedAt { get; set; }
+}
+
+public enum SignatureMethod
+{
+    // Signed in the product — drawn, typed or a recorded click with a timestamp.
+    Electronic,
+
+    // Signed with a pen on a printed copy, and keyed in afterwards by somebody who was
+    // not necessarily the signer.
+    OnPaper,
 }
 
 public class ContractNote : ITenantScoped

@@ -44,6 +44,7 @@ internal static class HangfireSetup
         services.AddScoped<BranchReportJob>();
         services.AddScoped<VacancyScheduleJob>();
         services.AddScoped<TrashSweepJob>();
+        services.AddScoped<AccountClosureJob>();
 
         // Registers the cron entries once the application is already serving. See
         // RecurringJobRegistrar for why this is not done during startup.

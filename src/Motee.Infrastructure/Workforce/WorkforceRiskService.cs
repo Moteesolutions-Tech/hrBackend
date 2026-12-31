@@ -24,6 +24,7 @@ internal sealed class WorkforceRiskService(
     IBranchFiguresService figures,
     ISicknessService sickness,
     ICurrentTenant currentTenant,
+    ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
     TimeProvider timeProvider,
     WorkforceRiskNotices notices) : IWorkforceRiskService
@@ -393,6 +394,80 @@ internal sealed class WorkforceRiskService(
         return again.Entry is null
             ? RiskEntryResult.Failed(again.Refusal)
             : RiskEntryResult.Ok(again.Entry);
+    }
+
+    public async Task<RiskStepResult> CompleteOwnStepAsync(
+        Guid taskId,
+        bool done,
+        string? note = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return RiskStepResult.Failed(RiskRefusal.TaskNotYours);
+        }
+
+        WorkforceRiskTask? step = await dbContext.WorkforceRiskTasks
+            .FirstOrDefaultAsync(task => task.Id == taskId, cancellationToken);
+
+        if (step is null)
+        {
+            return RiskStepResult.Failed(RiskRefusal.TaskNotFound);
+        }
+
+        if (step.AssigneeEmployeeId != me)
+        {
+            return RiskStepResult.Failed(RiskRefusal.TaskNotYours);
+        }
+
+        WorkforceRiskPlan? plan = await dbContext.WorkforceRiskPlans
+            .FirstOrDefaultAsync(candidate => candidate.Id == step.PlanId, cancellationToken);
+
+        WorkforceRiskRecord? record = plan is null
+            ? null
+            : await dbContext.WorkforceRiskRecords
+                .FirstOrDefaultAsync(
+                    candidate => candidate.Id == plan.RecordId, cancellationToken);
+
+        if (plan is null || record is null)
+        {
+            return RiskStepResult.Failed(RiskRefusal.TaskNotFound);
+        }
+
+        // A step on a cancelled plan, or on a risk somebody has since closed, is not work
+        // any more. Accepting it would record a completion against a plan that stopped.
+        if (plan.CancelledAt is not null
+            || record.ClosedAt is not null
+            || record.DismissedAt is not null)
+        {
+            return RiskStepResult.Failed(RiskRefusal.TaskNotRunning);
+        }
+
+        // Skipped is not a state a holder can set or clear. It says the work was not worth
+        // doing, which is the risk owner's judgement, and letting the holder undo it would
+        // put work back on their own list that HR had taken off it.
+        if (step.State == RunTaskState.Skipped)
+        {
+            return RiskStepResult.Failed(RiskRefusal.TaskNotRunning);
+        }
+
+        step.State = done ? RunTaskState.Completed : RunTaskState.InProgress;
+        step.CompletedAt = done ? timeProvider.GetUtcNow() : null;
+        step.CompletedByUserId = done ? CurrentUser() : null;
+
+        if (Trimmed(note) is string said)
+        {
+            step.Note = said;
+        }
+
+        step.UpdatedAt = timeProvider.GetUtcNow();
+        record.UpdatedAt = timeProvider.GetUtcNow();
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        await notices.OnTaskAsync(record.RiskId, record.Snapshot.Title, step, cancellationToken);
+
+        return RiskStepResult.Ok();
     }
 
     public async Task<RiskEntryResult> RemindAsync(

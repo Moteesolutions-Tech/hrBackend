@@ -87,3 +87,36 @@ public sealed record EmployeeInviteEmail
     // the one they have, and that is also how they agree to join.
     public bool AccountExists { get; init; }
 }
+
+// Somebody has asked to close the company account.
+//
+// Sent to the owner's own address, and nothing happens until the link in it is
+// followed. That is the whole point of this mail: it is the gate a hijacked session
+// cannot get through, so it has to read as a question rather than a receipt — and it
+// has to say plainly what happens if the owner did not ask for this.
+public sealed record AccountClosureRequestedEmail
+{
+    public required string CompanyName { get; init; }
+
+    public required string ConfirmUrl { get; init; }
+
+    public required DateTimeOffset ConfirmBy { get; init; }
+
+    // Who asked. Named, because the owner reading this needs to know whether it was
+    // them an hour ago or somebody else entirely.
+    public string? RequestedByName { get; init; }
+
+    public required int GraceDays { get; init; }
+}
+
+// Confirmed, and now counting down. A separate mail rather than silence, because the
+// window to change their mind is the one thing this process gives them and nobody
+// benefits from it going unmentioned.
+public sealed record AccountClosureScheduledEmail
+{
+    public required string CompanyName { get; init; }
+
+    public required DateOnly PurgeOn { get; init; }
+
+    public required string SettingsUrl { get; init; }
+}

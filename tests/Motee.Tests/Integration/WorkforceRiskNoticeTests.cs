@@ -245,7 +245,7 @@ public class WorkforceRiskNoticeTests(PostgresFixture fixture)
     }
 
     [SkippableFact]
-    public async Task AMirroredRowCannotBeTickedOffOnTheTaskScreen()
+    public async Task AMirroredRowCannotBeRetitledOrDeletedOnTheTaskScreen()
     {
         await using ServiceProvider provider = await ArrangeAsync();
 
@@ -253,16 +253,128 @@ public class WorkforceRiskNoticeTests(PostgresFixture fixture)
 
         Guid id = Assert.Single(await MirrorsAsync()).Id;
 
-        // The step carries the note, the verifier and the history, and the risk page is
-        // where it is signed off. Ticking the copy would report work finished with none of
-        // that recorded.
+        // The title, the due date and whether the step exists at all belong to whoever
+        // owns the risk. Editing the copy would leave it disagreeing with the step, and
+        // deleting it would take the work off the list without taking it off the plan.
         Assert.Equal(
             TaskRefusal.NotYoursToChange,
-            (await AsAdaAsync(provider, tasks => tasks.CompleteAsync(id))).Refusal);
+            (await AsAdaAsync(provider, tasks => tasks.UpdateAsync(
+                id, new TaskItemRequest { Title = "Something else" }))).Refusal);
 
         Assert.Equal(
             TaskRefusal.NotYoursToChange,
             (await AsAdaAsync(provider, tasks => tasks.DeleteAsync(id))).Refusal);
+    }
+
+    // ── the holder marking it done ──────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task TheHolderCanTickTheirOwnStepOffWithoutReachingTheRegister()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto entry = await PlanAsync(provider);
+        Guid stepId = entry.Plan!.Tasks[0].Id;
+        Guid rowId = Assert.Single(await MirrorsAsync()).Id;
+
+        // Ada holds no access level and cannot open the risk screen at all. The tick has
+        // to work from the one list she can see.
+        TaskResult ticked = await AsAdaAsync(provider, tasks => tasks.CompleteAsync(rowId));
+
+        Assert.True(ticked.Succeeded, ticked.Outcome.ToString());
+
+        // Written through to the step, not onto the copy.
+        Assert.Equal(RunTaskState.Completed, await StateAsync(stepId));
+
+        // And the step's own service has brought the row back into line behind it.
+        Assert.Equal(Pinned, Assert.Single(await MirrorsAsync()).CompletedOn);
+        Assert.Empty(await NoticesAsync(_adaUserId));
+    }
+
+    [SkippableFact]
+    public async Task ThatMovesTheWholePlanOnAsIfHrHadDoneIt()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await PlanAsync(provider);
+
+        Guid rowId = Assert.Single(await MirrorsAsync()).Id;
+
+        await AsAdaAsync(provider, tasks => tasks.CompleteAsync(rowId));
+
+        // Every step settled, so the plan is finished and the risk is waiting on somebody
+        // to record an outcome — the same place it would reach if HR had ticked it.
+        RiskEntryDto entry = Entry(await RegisterAsync(provider));
+
+        Assert.Equal(RiskStatus.AwaitingClosure, entry.Status);
+        Assert.Equal(RunState.Completed, entry.Plan!.State);
+    }
+
+    [SkippableFact]
+    public async Task TheHolderCanSayItIsNotFinishedAfterAll()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto entry = await PlanAsync(provider);
+        Guid stepId = entry.Plan!.Tasks[0].Id;
+        Guid rowId = Assert.Single(await MirrorsAsync()).Id;
+
+        await AsAdaAsync(provider, tasks => tasks.CompleteAsync(rowId));
+
+        TaskResult reopened = await AsAdaAsync(provider, tasks => tasks.ReopenAsync(rowId));
+
+        Assert.True(reopened.Succeeded, reopened.Outcome.ToString());
+
+        // In progress rather than not started: they did begin it, and a tick somebody
+        // cannot untick is a tick they are careful never to use.
+        Assert.Equal(RunTaskState.InProgress, await StateAsync(stepId));
+        Assert.Null(Assert.Single(await MirrorsAsync()).CompletedOn);
+    }
+
+    [SkippableFact]
+    public async Task SomebodyElsesStepIsNotTheirsToTick()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto entry = await PlanAsync(provider);
+
+        Assert.Equal(
+            RiskRefusal.TaskNotYours,
+            (await Service(provider).CompleteOwnStepAsync(
+                entry.Plan!.Tasks[0].Id, done: true)).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task AStepOnAClosedRiskIsNoLongerWork()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto entry = await PlanAsync(provider);
+        Guid stepId = entry.Plan!.Tasks[0].Id;
+
+        await CloseAsync(provider);
+
+        // Accepting it would record a completion against a plan that had already stopped.
+        Assert.Equal(
+            RiskRefusal.TaskNotRunning,
+            (await AsAdaStepAsync(provider, stepId)).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task SkippedIsNotAStateTheHolderCanUndo()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto entry = await PlanAsync(provider);
+        Guid stepId = entry.Plan!.Tasks[0].Id;
+
+        await SetStateAsync(provider, entry, RunTaskState.Skipped);
+
+        // Skipping says the work was not worth doing, which is the risk owner's judgement.
+        // Undoing it would put work back on the holder's list that HR had taken off it.
+        Assert.Equal(
+            RiskRefusal.TaskNotRunning,
+            (await AsAdaStepAsync(provider, stepId)).Refusal);
     }
 
     [SkippableFact]
@@ -759,6 +871,36 @@ public class WorkforceRiskNoticeTests(PostgresFixture fixture)
             Viewer.Everything);
 
         Assert.True(result.Succeeded, result.Refusal.ToString());
+    }
+
+    private async Task<RunTaskState> StateAsync(Guid stepId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.WorkforceRiskTasks
+            .IgnoreQueryFilters()
+            .Where(task => task.Id == stepId)
+            .Select(task => task.State)
+            .FirstAsync();
+    }
+
+    // The step marked by its holder rather than through her task list, for the cases the
+    // list cannot reach because the row has already gone.
+    private async Task<RiskStepResult> AsAdaStepAsync(ServiceProvider provider, Guid stepId)
+    {
+        PostgresFixture.StubRequestContext context =
+            provider.GetRequiredService<PostgresFixture.StubRequestContext>();
+
+        context.UserId = _adaUserId.ToString();
+
+        try
+        {
+            return await Service(provider).CompleteOwnStepAsync(stepId, done: true);
+        }
+        finally
+        {
+            context.UserId = _ownerUserId.ToString();
+        }
     }
 
     // Runs one call as Ada rather than as the owner, so MineAsync resolves to her list.

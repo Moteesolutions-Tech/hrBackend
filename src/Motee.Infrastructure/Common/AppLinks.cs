@@ -26,4 +26,15 @@ internal sealed class AppLinks(IConfiguration configuration)
         $"{BaseUrl}/operations/reports?export={exportId}";
 
     public string ForgotPassword => $"{BaseUrl}/forgot-password";
+
+    // Where the owner confirms that the company account really is to be closed. Its own
+    // path rather than a settings screen with a query string: the person following it
+    // may not have a session, and sending them through a sign-in first would make the
+    // one gate that stops a hijacked session depend on that session.
+    public string ConfirmAccountClosure(string token) =>
+        $"{BaseUrl}/close-account/{token}";
+
+    // Where they stop it. A screen they must already be signed in to, which is right
+    // this way round: cancelling is safe, so it can sit behind the ordinary gate.
+    public string AccountSettings => $"{BaseUrl}/admin/settings?tab=account";
 }

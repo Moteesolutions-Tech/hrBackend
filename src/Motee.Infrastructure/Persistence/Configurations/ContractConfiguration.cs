@@ -47,6 +47,15 @@ internal sealed class ContractSignatureConfiguration : IEntityTypeConfiguration<
 
         builder.Property(signature => signature.SignedAs).HasMaxLength(100).IsRequired();
 
+        builder.Property(signature => signature.Method)
+            .HasConversion<string>()
+            .HasMaxLength(20)
+            .IsRequired();
+
+        builder.Property(signature => signature.SignedByName).HasMaxLength(200);
+
+        builder.Property(signature => signature.Note).HasMaxLength(500);
+
         // Declared without a navigation property, so EF knows to write the contract
         // before anything that points at it.
         builder.HasOne<Contract>()

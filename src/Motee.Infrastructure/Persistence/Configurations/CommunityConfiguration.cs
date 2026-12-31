@@ -4,6 +4,54 @@ using Motee.Domain.Community;
 
 namespace Motee.Infrastructure.Persistence.Configurations;
 
+internal sealed class CongratulationConfiguration : IEntityTypeConfiguration<Congratulation>
+{
+    public void Configure(EntityTypeBuilder<Congratulation> builder)
+    {
+        builder.ToTable("congratulations");
+
+        builder.HasKey(note => note.Id);
+
+        builder.Property(note => note.Occasion)
+            .HasConversion<string>()
+            .HasMaxLength(20)
+            .IsRequired();
+
+        builder.Property(note => note.Message)
+            .HasMaxLength(Celebrations.LongestMessage);
+
+        // Cascade from both ends. A congratulation is about the occasion of one person
+        // and from another, and it means nothing once either of them is gone.
+        builder.HasOne<Domain.Employees.Employee>()
+            .WithMany()
+            .HasForeignKey(note => note.PersonEmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasOne<Domain.Employees.Employee>()
+            .WithMany()
+            .HasForeignKey(note => note.FromEmployeeId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // One per person, per occasion, per sender. The second click is the button not
+        // having updated, not a second greeting — and enforced here as well as in the
+        // service, because the check and the insert are two statements.
+        builder.HasIndex(note => new
+        {
+            note.TenantId,
+            note.PersonEmployeeId,
+            note.Occasion,
+            note.OccasionOn,
+            note.FromEmployeeId,
+        })
+            .HasDatabaseName("ux_congratulations_one_per_sender")
+            .IsUnique();
+
+        // What the celebration cards ask for: everything in the window being drawn.
+        builder.HasIndex(note => new { note.TenantId, note.OccasionOn })
+            .HasDatabaseName("ix_congratulations_tenant_occasion_on");
+    }
+}
+
 internal sealed class CommunityPostConfiguration : IEntityTypeConfiguration<CommunityPost>
 {
     public void Configure(EntityTypeBuilder<CommunityPost> builder)

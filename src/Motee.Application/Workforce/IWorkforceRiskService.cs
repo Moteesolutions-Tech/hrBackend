@@ -59,6 +59,24 @@ public interface IWorkforceRiskService
         Viewer viewer,
         CancellationToken cancellationToken = default);
 
+    // A step's own holder marking it done, or putting it back.
+    //
+    // Separate from UpdateTaskAsync, and authorised differently on purpose. That one asks
+    // "can you see this risk", which is the right question for HR working the register and
+    // the wrong one for the person who was handed a step: the risk screen sits behind
+    // organization.workforce-lens, and a collaborator on a branch's action plan has no
+    // reason to hold it. This one asks only "is this step yours", so it takes no viewer
+    // and resolves the caller itself.
+    //
+    // Deliberately narrow. A holder may say they have finished, or that they have not
+    // after all. They may not reassign it, re-date it, or skip it — skipping is a judgement
+    // that the work is not worth doing, which belongs to whoever owns the risk.
+    Task<RiskStepResult> CompleteOwnStepAsync(
+        Guid taskId,
+        bool done,
+        string? note = null,
+        CancellationToken cancellationToken = default);
+
     // Nudge whoever the step is waiting on.
     //
     // Two prompts behind one call, because they differ only in who hears: a reminder goes
@@ -146,6 +164,10 @@ public enum RiskRefusal
     // Nudging a step nobody holds. "Unassigned" is a state the plan allows, on purpose —
     // but there is nobody to tell.
     TaskUnassigned,
+
+    // Marking somebody else's step done. Not NotAllowed, which is about reach: this is
+    // about holding, and the two are answered from different places.
+    TaskNotYours,
 
     // A threshold outside what the rule can mean: a negative warning window, a staffing
     // floor above a hundred per cent.
@@ -541,6 +563,22 @@ public sealed record RiskEntryResult
 
     public static RiskEntryResult Ok(RiskEntryDto entry) =>
         new() { Refusal = RiskRefusal.None, Entry = entry };
+}
+
+// What came of a holder marking their own step.
+//
+// Carries no entry: the caller cannot necessarily read the risk, which is the whole reason
+// this call exists, so handing back the register row would leak exactly what the narrow
+// authorisation is there to withhold.
+public sealed record RiskStepResult
+{
+    public required RiskRefusal Refusal { get; init; }
+
+    public bool Succeeded => Refusal == RiskRefusal.None;
+
+    public static RiskStepResult Failed(RiskRefusal refusal) => new() { Refusal = refusal };
+
+    public static RiskStepResult Ok() => new() { Refusal = RiskRefusal.None };
 }
 
 public sealed record RiskSettingsResult

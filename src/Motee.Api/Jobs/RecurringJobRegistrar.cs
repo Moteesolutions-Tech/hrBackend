@@ -139,6 +139,18 @@ internal sealed class RecurringJobRegistrar(
                     job => job.RunAsync(CancellationToken.None),
                     "40 3 * * *");
 
+                // Companies whose closure date has passed, and requests nobody answered.
+                //
+                // Daily, and after the trash sweep rather than before: both delete, and
+                // a company being purged while its own bin is being emptied is two jobs
+                // deleting the same rows. Once a day is right for a date — a deletion
+                // that happens at four in the morning on the day it was set for is on
+                // time, and running it hourly would only find the same nothing.
+                recurringJobs.AddOrUpdate<AccountClosureJob>(
+                    AccountClosureJob.RecurringId,
+                    job => job.RunAsync(CancellationToken.None),
+                    "55 3 * * *");
+
                 logger.LogInformation(
                     "Recurring jobs registered on attempt {Attempt}.", attempt);
 

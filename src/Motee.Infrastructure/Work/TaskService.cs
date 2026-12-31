@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Common;
 using Motee.Application.Tenancy;
 using Motee.Application.Work;
+using Motee.Application.Workforce;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Tenants;
@@ -25,7 +26,11 @@ internal sealed class TaskService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     Authorization.EmployeeReach reach,
-    TimeProvider timeProvider) : ITaskService
+    TimeProvider timeProvider,
+
+    // For the one case where a row on this list stands for work recorded elsewhere. No
+    // cycle: nothing the risk register depends on comes back through here.
+    IWorkforceRiskService risks) : ITaskService
 {
     private string? _zone;
 
@@ -250,12 +255,17 @@ internal sealed class TaskService(
             return TaskResult.Failed(outcome);
         }
 
-        // Ticked off where it came from. The plan step carries a note, a verifier and a
-        // history; marking the copy done would report work finished with none of that
-        // recorded, and the next detection would find the problem still there.
+        // Written through to the step rather than onto the copy.
+        //
+        // The tick belongs here — this is the screen the person actually looks at, and the
+        // risk register sits behind a module most of the people on an action plan have no
+        // reason to hold. But the write has to land on the step, which is what carries the
+        // note, the verifier and the history; marking the copy done would report work
+        // finished with none of that recorded, and the next detection would find the
+        // problem still there. The step's own service re-syncs this row afterwards.
         if (TaskItems.IsMirrored(task))
         {
-            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
+            return await WriteThroughAsync(task, done: true, cancellationToken);
         }
 
         task.CompletedOn = completedOn ?? await TodayAsync(cancellationToken);
@@ -278,9 +288,12 @@ internal sealed class TaskService(
             return TaskResult.Failed(outcome);
         }
 
+        // Same write-through as completing. Saying "not finished after all" is the other
+        // half of the same decision, and a tick somebody cannot untick is a tick they are
+        // careful never to use.
         if (TaskItems.IsMirrored(task))
         {
-            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
+            return await WriteThroughAsync(task, done: false, cancellationToken);
         }
 
         task.CompletedOn = null;
@@ -349,6 +362,52 @@ internal sealed class TaskService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return TaskResult.Done();
+    }
+
+    // ── mirrored rows ───────────────────────────────────────────────────────
+
+    // Sends a tick on a mirrored row to whatever raised it.
+    //
+    // One source of truth, reached from two screens. The step's own service authorises it
+    // on holding rather than on reach, so somebody with no access to the risk register can
+    // still say they have done the thing they were asked to do.
+    private async Task<TaskResult> WriteThroughAsync(
+        TaskItem task,
+        bool done,
+        CancellationToken cancellationToken)
+    {
+        if (task.SourceKind != TaskSourceKind.WorkforceRisk || task.SourceId is not Guid stepId)
+        {
+            // A mirrored row whose source nothing can write to. Refused rather than
+            // written here, because a kind added later without a write-through would
+            // otherwise start silently editing copies.
+            return TaskResult.Refused(TaskRefusal.NotYoursToChange);
+        }
+
+        RiskStepResult written = await risks.CompleteOwnStepAsync(
+            stepId, done, null, cancellationToken);
+
+        if (!written.Succeeded)
+        {
+            return written.Refusal switch
+            {
+                RiskRefusal.TaskNotFound => TaskResult.Failed(TaskOutcome.NotFound),
+                RiskRefusal.TaskNotYours => TaskResult.Failed(TaskOutcome.Forbidden),
+                _ => TaskResult.Refused(TaskRefusal.NotYoursToChange),
+            };
+        }
+
+        // Read back rather than assumed: the step's service re-syncs this row, so what it
+        // now says is the answer — including the case where finishing the step took the
+        // row off the list entirely.
+        TaskItem? after = await dbContext.TaskItems
+            .AsNoTracking()
+            .FirstOrDefaultAsync(row => row.Id == task.Id, cancellationToken);
+
+        return after is null
+            ? TaskResult.Done()
+            : TaskResult.Ok((await DescribeAsync(
+                [after], task.AssigneeEmployeeId, cancellationToken))[0]);
     }
 
     // ── shared ──────────────────────────────────────────────────────────────

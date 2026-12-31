@@ -25,6 +25,7 @@ namespace Motee.Api.Controllers;
 public class EmployeesController(
     IEmployeeService employees,
     IJoinerPackService joinerPacks,
+    IWorkforceDataQualityService dataQuality,
     IUserPermissions userPermissions,
     IValidator<EmployeeRequest> validator) : ApiControllerBase
 {
@@ -135,6 +136,42 @@ public class EmployeesController(
         Ok(await employees.StatsAsync(
             Query(filters with { Status = null }),
             cancellationToken));
+
+    // How complete and audit-ready the company's employee records are.
+    //
+    // The dashboard tile scored this in the browser off whatever employees were loaded,
+    // so a company with four hundred people saw an average computed from a page's worth
+    // of them and "profiles below target" counted only the ones on screen.
+    //
+    // Gated beyond the floor like the other aggregates: it rolls up the whole register
+    // and names the least complete people in it. Somebody's own completion card is
+    // /employees/{id}/profile-completion.
+    [HttpGet("data-quality")]
+    [ProducesResponseType<DataQualityDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
+    public async Task<IActionResult> DataQuality(
+        [FromQuery] int lowest = 10,
+        CancellationToken cancellationToken = default) =>
+        Ok(await dataQuality.SummaryAsync(Caller(), lowest, cancellationToken));
+
+    // One profile's completion, for the card on somebody's own record. Narrowed by
+    // Viewer in the service, like the documents and tasks routes below: at Self scope it
+    // resolves to the caller's own, which is what lets one route serve both My Profile
+    // and HR's view of a colleague.
+    [HttpGet("{id:guid}/profile-completion")]
+    [ProducesResponseType<ProfileCompletionDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> ProfileCompletion(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        ProfileCompletionDto? completion =
+            await dataQuality.ForAsync(id, Caller(), cancellationToken);
+
+        return completion is null
+            ? Failure<ProfileCompletionDto>(MoteeStatusCodes.NotFound, "Employee not found.")
+            : Ok(completion);
+    }
 
     // Queued rather than streamed. A tenant with thousands of people would hold the
     // request open while the whole file is built, and the caller gets nothing until

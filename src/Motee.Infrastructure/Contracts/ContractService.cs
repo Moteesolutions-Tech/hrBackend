@@ -8,6 +8,7 @@ using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Contracts;
 using Motee.Domain.Documents;
+using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Contracts;
@@ -480,6 +481,143 @@ internal sealed class ContractService(
         CancellationToken cancellationToken = default) =>
         SignInternalAsync(id, request, asEmployee: true, cancellationToken);
 
+    public async Task<ContractResult> RecordPaperSignatureAsync(
+        Guid id,
+        PaperSignatureRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Contract? found = await dbContext.Contracts
+            .FirstOrDefaultAsync(contract => contract.Id == id, cancellationToken);
+
+        if (found is null)
+        {
+            return ContractResult.Failed(ContractOutcome.NotFound);
+        }
+
+        if (string.IsNullOrWhiteSpace(request.SignedAs))
+        {
+            return ContractResult.Failed(ContractOutcome.ContentRequired);
+        }
+
+        // Dated against the tenant's own day, not UTC. A signature taken in Lagos at
+        // nine in the morning is dated today there, and judging it by a UTC clock would
+        // reject a date the person is looking at on the page in front of them.
+        DateOnly today = await TodayAsync(cancellationToken);
+
+        if (request.SignedOn > today)
+        {
+            return ContractResult.Failed(ContractOutcome.SignedInTheFuture);
+        }
+
+        Guid? employeeId = request.ForEmployee ? found.EmployeeId : null;
+
+        if (request.ForEmployee && employeeId is null)
+        {
+            return ContractResult.Failed(ContractOutcome.ContractHasNoEmployee);
+        }
+
+        // One signature per party, exactly as for an electronic one. A paper record on
+        // top of a click would show a contract signed twice by the same side.
+        bool already = await dbContext.ContractSignatures.AnyAsync(
+            signature => signature.ContractId == id
+                && (request.ForEmployee
+                    ? signature.EmployeeId == employeeId
+                    : signature.EmployeeId == null),
+            cancellationToken);
+
+        if (already)
+        {
+            return ContractResult.Failed(ContractOutcome.AlreadySigned);
+        }
+
+        if (request.SignatureFileId is Guid fileId
+            && !await dbContext.StoredFiles.AnyAsync(
+                file => file.Id == fileId, cancellationToken))
+        {
+            return ContractResult.Failed(ContractOutcome.FileNotFound);
+        }
+
+        string? name = Trimmed(request.SignedByName)
+            ?? (employeeId is Guid who
+                ? await dbContext.Employees
+                    .Where(employee => employee.Id == who)
+                    .Select(employee => employee.FirstName + " " + employee.LastName)
+                    .FirstOrDefaultAsync(cancellationToken)
+                : null);
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        dbContext.ContractSignatures.Add(new ContractSignature
+        {
+            Id = Guid.NewGuid(),
+            ContractId = id,
+            EmployeeId = employeeId,
+
+            // Null deliberately. UserId means "this account performed the signature",
+            // and nobody did — somebody signed on paper, and the account at the keyboard
+            // is recorded as the recorder instead.
+            UserId = null,
+            SignedAs = request.SignedAs.Trim(),
+            SignedByName = name,
+            SignatureFileId = request.SignatureFileId,
+            Method = SignatureMethod.OnPaper,
+            RecordedByUserId = UserId(),
+            RecordedAt = now,
+            Note = Trimmed(request.Note),
+
+            // Midday in the tenant's own day rather than midnight, so a conversion to
+            // any neighbouring zone still lands on the date somebody typed. Midnight
+            // UTC is the previous day in Lagos, and the screen would show the signature
+            // dated a day early.
+            SignedAt = await InstantOfAsync(request.SignedOn, cancellationToken),
+        });
+
+        found.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return ContractResult.Ok((await DescribeAsync([found], cancellationToken))[0]);
+    }
+
+    // The tenant's own calendar day. A signature taken in Lagos at nine in the morning
+    // is dated today there, and judging the date by a UTC clock would reject what the
+    // person is reading off the page in front of them.
+    private async Task<DateOnly> TodayAsync(CancellationToken cancellationToken) =>
+        TenantClock.DayOf(timeProvider.GetUtcNow(), await ZoneAsync(cancellationToken));
+
+    // Midday in the tenant's zone, not midnight. Midnight in Lagos is the previous day
+    // in UTC, so a signature typed as the 3rd would read as the 2nd on any screen that
+    // formats the instant rather than the date.
+    private async Task<DateTimeOffset> InstantOfAsync(
+        DateOnly day,
+        CancellationToken cancellationToken)
+    {
+        TimeZoneInfo zone = TenantClock.Zone(await ZoneAsync(cancellationToken));
+
+        return new DateTimeOffset(
+            day.ToDateTime(new TimeOnly(12, 0)),
+            zone.GetUtcOffset(day.ToDateTime(new TimeOnly(12, 0)))).ToUniversalTime();
+    }
+
+    private async Task<string?> ZoneAsync(CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId)
+        {
+            return null;
+        }
+
+        TenantSettings? settings = await dbContext.Tenants
+            .AsNoTracking()
+            .Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Settings)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return settings?.TimeZoneId;
+    }
+
+    private static string? Trimmed(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     private async Task<ContractResult> SignInternalAsync(
         Guid id,
         SignContractRequest request,
@@ -638,6 +776,11 @@ internal sealed class ContractService(
         [
             .. signatures.Where(signature => signature.UserId is not null)
                 .Select(signature => signature.UserId!.Value)
+
+                // Whoever keyed in a paper signature, who is by definition not the
+                // signer and so would otherwise be a name the screen cannot print.
+                .Concat(signatures.Where(signature => signature.RecordedByUserId is not null)
+                    .Select(signature => signature.RecordedByUserId!.Value))
                 .Concat(notes.Where(note => note.CreatedByUserId is not null)
                     .Select(note => note.CreatedByUserId!.Value))
                 .Distinct(),
@@ -685,10 +828,22 @@ internal sealed class ContractService(
                         {
                             EmployeeId = signature.EmployeeId,
                             SignedAs = signature.SignedAs,
-                            SignedByName = signature.UserId is Guid signer
-                                ? userNames.GetValueOrDefault(signer) ?? "Unknown"
-                                : "Unknown",
+                            // The name on the page first. A paper signature is by
+                            // somebody the system often cannot name itself, and falling
+                            // back to the account that typed it in would print the
+                            // recorder as the signatory — the one thing this must not say.
+                            SignedByName = signature.SignedByName
+                                ?? (signature.UserId is Guid signer
+                                    ? userNames.GetValueOrDefault(signer)
+                                    : null)
+                                ?? "Unknown",
                             SignatureFileId = signature.SignatureFileId,
+                            Method = signature.Method,
+                            RecordedByName = signature.RecordedByUserId is Guid recorder
+                                ? userNames.GetValueOrDefault(recorder) ?? "Unknown"
+                                : null,
+                            RecordedAt = signature.RecordedAt,
+                            Note = signature.Note,
                             SignedAt = signature.SignedAt,
                         }),
                 ],

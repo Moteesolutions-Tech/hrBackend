@@ -8,6 +8,41 @@ using Motee.Domain.Tenants;
 
 namespace Motee.Infrastructure.Persistence.Configurations;
 
+internal sealed class TenantClosureConfiguration : IEntityTypeConfiguration<TenantClosure>
+{
+    public void Configure(EntityTypeBuilder<TenantClosure> builder)
+    {
+        builder.ToTable("tenant_closures");
+
+        builder.HasKey(closure => closure.Id);
+
+        builder.Property(closure => closure.Status)
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .IsRequired();
+
+        builder.Property(closure => closure.TokenHash).HasMaxLength(128).IsRequired();
+
+        builder.Property(closure => closure.Reason).HasMaxLength(TenantClosures.LongestReason);
+
+        // Cascade, which is the one FK here that has to be right: the closure is deleted
+        // by the purge it describes, in the same statement as everything else.
+        builder.HasOne<Tenant>()
+            .WithMany()
+            .HasForeignKey(closure => closure.TenantId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // The link is looked up by its hash alone, with no company current — so this
+        // index is what makes confirming one a single read rather than a table scan.
+        builder.HasIndex(closure => closure.TokenHash)
+            .HasDatabaseName("ux_tenant_closures_token")
+            .IsUnique();
+
+        builder.HasIndex(closure => new { closure.TenantId, closure.Status })
+            .HasDatabaseName("ix_tenant_closures_tenant_status");
+    }
+}
+
 internal sealed class TenantConfiguration : IEntityTypeConfiguration<Tenant>
 {
     // Matches the API's enum handling so settings persist as "hierarchical" rather

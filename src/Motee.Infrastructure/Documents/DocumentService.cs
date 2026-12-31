@@ -12,6 +12,7 @@ internal sealed class DocumentService(
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
     Authorization.EmployeeReach reach,
+    DocumentNotices notices,
     TimeProvider timeProvider) : IDocumentService
 {
     public async Task<IReadOnlyList<FolderDto>> FoldersAsync(
@@ -742,6 +743,11 @@ internal sealed class DocumentService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // The ask has been answered, so it stops being made. After the save, not before:
+        // taking the bell away and then failing to record the agreement would leave
+        // somebody with nothing telling them to do the thing they are still outstanding on.
+        await notices.ClearAsync(current.Id, employeeId, cancellationToken);
+
         return DocumentResult.Ok((await DescribeAsync([document], cancellationToken))[0]);
     }
 
@@ -813,6 +819,55 @@ internal sealed class DocumentService(
                     .Order(StringComparer.Ordinal),
             ],
         };
+    }
+
+    public async Task<DocumentReminderResult> RemindAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        HrDocument? document = await dbContext.HrDocuments
+            .AsNoTracking()
+            .FirstOrDefaultAsync(candidate => candidate.Id == id, cancellationToken);
+
+        if (document is null || !await ReachesAsync(viewer, document, cancellationToken))
+        {
+            return DocumentReminderResult.Failed(DocumentOutcome.NotFound);
+        }
+
+        if (!document.RequiresAcknowledgement)
+        {
+            return DocumentReminderResult.Failed(DocumentOutcome.AcknowledgementNotRequired);
+        }
+
+        DocumentVersion? current = await CurrentVersionAsync(id, cancellationToken);
+
+        if (current is null)
+        {
+            return DocumentReminderResult.Failed(DocumentOutcome.NotFound);
+        }
+
+        List<Guid> assigned = await AssignedToAsync(document, cancellationToken);
+
+        // Against the current version only, matching the report: somebody who agreed to
+        // version 1 has not agreed to version 2 and is outstanding again.
+        HashSet<Guid> done =
+        [
+            .. await dbContext.DocumentAcknowledgements
+                .AsNoTracking()
+                .Where(ack => ack.VersionId == current.Id && assigned.Contains(ack.EmployeeId))
+                .Select(ack => ack.EmployeeId)
+                .ToListAsync(cancellationToken),
+        ];
+
+        List<Guid> outstanding = [.. assigned.Where(employeeId => !done.Contains(employeeId))];
+
+        int reminded = await notices.RemindAsync(
+            document, current, outstanding, cancellationToken);
+
+        // Succeeded with nothing to do rather than a refusal. "Everybody has agreed" is
+        // the answer to the question HR asked, not a failure of it.
+        return DocumentReminderResult.Ok(reminded, outstanding.Count);
     }
 
     // Everybody the document reaches, worked out from its scope.

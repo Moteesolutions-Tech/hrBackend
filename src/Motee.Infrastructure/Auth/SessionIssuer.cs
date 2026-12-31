@@ -63,6 +63,26 @@ internal sealed class SessionIssuer(
             return null;
         }
 
+        // An account that is closing admits the owner and nobody else.
+        //
+        // Not a membership status, because this is about the company rather than the
+        // person: suspending every membership one by one would be indistinguishable from
+        // an administrator having done it, and un-suspending them on cancellation would
+        // restore people who really were suspended.
+        //
+        // The owner keeps signing in because they are the only one who can stop it, and
+        // a window to change their mind they cannot reach is not a window.
+        if (!membership.IsOwner
+            && await dbContext.Tenants
+                .AsNoTracking()
+                .AnyAsync(
+                    tenant => tenant.Id == tenantId
+                        && tenant.Status == Domain.Tenants.TenantClosures.ClosingStatus,
+                    cancellationToken))
+        {
+            return null;
+        }
+
         // User, role and the tenant's onboarding state in one round trip.
         SessionRow? row = await dbContext.Users
             .Where(user => user.Id == userId)

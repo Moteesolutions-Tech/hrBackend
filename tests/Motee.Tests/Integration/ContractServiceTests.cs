@@ -611,4 +611,259 @@ public class ContractServiceTests(PostgresFixture fixture)
 
         Assert.Equal(ContractOutcome.NotAllowed, await contracts.DeleteAsync(signed));
     }
+
+    // ── signatures made on paper ────────────────────────────────────────────
+    //
+    // A company that prints the contract, has it signed in the room and files the
+    // paper had nowhere to put that. Either the signature went unrecorded, or an
+    // administrator clicked Sign for the employee and the record said the employee
+    // signed electronically, today — wrong on all three counts.
+
+    private PaperSignatureRequest Paper(
+        bool forEmployee = true,
+        string signedAs = "Employee",
+        DateOnly? signedOn = null,
+        string? signedByName = null,
+        Guid? fileId = null,
+        string? note = null) => new()
+    {
+        ForEmployee = forEmployee,
+        SignedAs = signedAs,
+        SignedOn = signedOn ?? DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-3),
+        SignedByName = signedByName,
+        SignatureFileId = fileId,
+        Note = note,
+    };
+
+    [SkippableFact]
+    public async Task APaperSignatureIsRecordedAgainstTheDayItWasSigned()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        DateOnly signedOn = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-10);
+
+        ContractResult recorded = await contracts.RecordPaperSignatureAsync(
+            id,
+            Paper(signedOn: signedOn, note: "Original in the HR cabinet, ref 2024/18"));
+
+        Assert.True(recorded.Succeeded, $"{recorded.Outcome}: {recorded.Reason}");
+
+        ContractSignatureDto signature = Assert.Single(recorded.Contract!.Signatures);
+
+        Assert.Equal(SignatureMethod.OnPaper, signature.Method);
+
+        // The day the pen touched the page, not the day it was typed in.
+        Assert.Equal(signedOn, DateOnly.FromDateTime(signature.SignedAt.UtcDateTime));
+        Assert.Equal("Original in the HR cabinet, ref 2024/18", signature.Note);
+        Assert.Equal(_employeeId, signature.EmployeeId);
+    }
+
+    [SkippableFact]
+    public async Task ItSaysWhoRecordedItAsWellAsWhoSignedIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        ContractSignatureDto signature = Assert.Single(
+            (await contracts.RecordPaperSignatureAsync(id, Paper())).Contract!.Signatures);
+
+        // "Bola signed" and "Ada says Bola signed" are different claims. The signatory
+        // comes off the employee record; the recorder is the account at the keyboard.
+        Assert.Equal("Bola Okafor", signature.SignedByName);
+        Assert.NotNull(signature.RecordedByName);
+        Assert.NotNull(signature.RecordedAt);
+    }
+
+    [SkippableFact]
+    public async Task TheCompanysPaperSignatureTakesTheNameOffThePage()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        ContractSignatureDto signature = Assert.Single(
+            (await contracts.RecordPaperSignatureAsync(
+                id,
+                Paper(
+                    forEmployee: false,
+                    signedAs: "HR Director",
+                    signedByName: "Chidi Nwosu")))
+                .Contract!.Signatures);
+
+        // A director who countersigned a printed copy may have no account at all, so
+        // the name on the page is the only name there is.
+        Assert.Equal("Chidi Nwosu", signature.SignedByName);
+        Assert.Null(signature.EmployeeId);
+    }
+
+    [SkippableFact]
+    public async Task APaperSignatureAndAClickTogetherMakeTheContractFullySigned()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        // The employee signed in the room; the company signed in the product. Mixed, and
+        // ordinary — the signature status counts signatures, not how they were made.
+        await contracts.RecordPaperSignatureAsync(id, Paper());
+
+        ContractDto after = (await contracts.SignAsync(
+            id, new SignContractRequest { SignedAs = "HR Director" })).Contract!;
+
+        Assert.Equal(SignatureStatus.FullySigned, after.SignatureStatus);
+        Assert.Equal(2, after.Signatures.Count);
+    }
+
+    [SkippableFact]
+    public async Task OneSideCannotSignTwiceAcrossPaperAndScreen()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+        await contracts.SignMineAsync(id, new SignContractRequest { SignedAs = "Employee" });
+
+        // A paper record on top of a click would show the same side signing twice.
+        Assert.Equal(
+            ContractOutcome.AlreadySigned,
+            (await contracts.RecordPaperSignatureAsync(id, Paper())).Outcome);
+
+        Assert.True(
+            (await contracts.RecordPaperSignatureAsync(
+                id, Paper(forEmployee: false, signedAs: "HR Director", signedByName: "Chidi")))
+                .Succeeded);
+
+        Assert.Equal(
+            ContractOutcome.AlreadySigned,
+            (await contracts.RecordPaperSignatureAsync(
+                id, Paper(forEmployee: false, signedAs: "HR Director", signedByName: "Chidi")))
+                .Outcome);
+    }
+
+    [SkippableFact]
+    public async Task ASignatureDatedTomorrowIsAMistypedYear()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        Assert.Equal(
+            ContractOutcome.SignedInTheFuture,
+            (await contracts.RecordPaperSignatureAsync(
+                id, Paper(signedOn: DateOnly.FromDateTime(DateTime.UtcNow).AddDays(2))))
+                .Outcome);
+    }
+
+    [SkippableFact]
+    public async Task TodayIsNotTheFutureEvenAcrossAZoneBoundary()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        // Lagos runs an hour ahead of UTC, so a signature taken there this morning can
+        // be "tomorrow" by a UTC clock. Judging it that way would reject the date
+        // somebody is reading off the page in front of them.
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        DateOnly lagosToday = DateOnly.FromDateTime(
+            TimeZoneInfo.ConvertTime(
+                DateTimeOffset.UtcNow,
+                TimeZoneInfo.FindSystemTimeZoneById("Africa/Lagos")).DateTime);
+
+        Assert.True(
+            (await contracts.RecordPaperSignatureAsync(id, Paper(signedOn: lagosToday)))
+                .Succeeded);
+    }
+
+    [SkippableFact]
+    public async Task TheScanIsOptionalButHasToExistWhenGiven()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        Assert.Equal(
+            ContractOutcome.FileNotFound,
+            (await contracts.RecordPaperSignatureAsync(id, Paper(fileId: Guid.NewGuid())))
+                .Outcome);
+
+        ContractSignatureDto signature = Assert.Single(
+            (await contracts.RecordPaperSignatureAsync(id, Paper(fileId: await PdfAsync())))
+                .Contract!.Signatures);
+
+        Assert.NotNull(signature.SignatureFileId);
+    }
+
+    [SkippableFact]
+    public async Task AnElectronicSignatureStillSaysSoAndNamesNobodyAsRecorder()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        await contracts.SendForSignatureAsync(id);
+
+        ContractSignatureDto signature = Assert.Single(
+            (await contracts.SignMineAsync(
+                id, new SignContractRequest { SignedAs = "Employee" })).Contract!.Signatures);
+
+        // The default, and every row written before paper signatures existed keeps it.
+        Assert.Equal(SignatureMethod.Electronic, signature.Method);
+        Assert.Null(signature.RecordedByName);
+        Assert.Null(signature.RecordedAt);
+    }
+
+    [SkippableFact]
+    public async Task APaperSignatureNeedsAContractAndARoleItWasSignedUnder()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IContractService contracts = Resolve<IContractService>(provider);
+        Guid id = await IssueAsync(provider, Request());
+
+        Assert.Equal(
+            ContractOutcome.NotFound,
+            (await contracts.RecordPaperSignatureAsync(Guid.NewGuid(), Paper())).Outcome);
+
+        Assert.Equal(
+            ContractOutcome.ContentRequired,
+            (await contracts.RecordPaperSignatureAsync(id, Paper(signedAs: "  "))).Outcome);
+    }
 }

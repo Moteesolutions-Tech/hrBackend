@@ -71,6 +71,8 @@ public static class DependencyInjection
             Authorization.PermissionOverrideService>();
         services.AddScoped<Application.Authorization.ITenantUserService, Authorization.TenantUserService>();
         services.AddScoped<ITenantRegistrationService, TenantRegistrationService>();
+        services.AddScoped<
+            Application.Tenancy.ITenantClosureService, Tenancy.TenantClosureService>();
         services.AddScoped<IOtpService, OtpService>();
         services.AddScoped<IUserLookup, UserLookup>();
         services.AddScoped<IAccessTokenService, AccessTokenService>();
@@ -91,6 +93,7 @@ public static class DependencyInjection
             Motee.Application.Recruitment.IRecruitmentFlowService,
             Motee.Infrastructure.Recruitment.RecruitmentFlowService>();
         services.AddScoped<IBusinessUnitService, BusinessUnitService>();
+        services.AddScoped<ICostCentreService, CostCentreService>();
         services.AddScoped<Application.Onboarding.IOnboardingService, Onboarding.OnboardingService>();
         services.AddScoped<Application.Onboarding.IOnboardingDay, Onboarding.OnboardingDay>();
         services.AddScoped<
@@ -161,6 +164,7 @@ public static class DependencyInjection
             Organisation.BranchMoveService>();
         services.AddScoped<
             Application.Documents.IDocumentService, Documents.DocumentService>();
+        services.AddScoped<Documents.DocumentNotices>();
         services.AddScoped<
             Application.Contracts.IContractService, Contracts.ContractService>();
         services.AddScoped<
@@ -221,6 +225,7 @@ public static class DependencyInjection
         services.AddScoped<Organisation.EmploymentTypeSeeder>();
         services.AddScoped<Organisation.OrganisationSeeder>();
         services.AddScoped<Organisation.BudgetCategorySeeder>();
+        services.AddScoped<Organisation.CostCentreSeeder>();
         services.AddScoped<Documents.DocumentFolderSeeder>();
         services.AddScoped<Sickness.SicknessSchemeSeeder>();
         services.AddScoped<
@@ -244,6 +249,8 @@ public static class DependencyInjection
             Application.Helpdesk.IHelpdeskService, Helpdesk.HelpdeskService>();
         services.AddScoped<
             Application.Community.ICommunityService, Community.CommunityService>();
+        services.AddScoped<
+            Application.Community.ICongratulationService, Community.CongratulationService>();
         services.AddScoped<
             Application.Learning.ILearningService, Learning.LearningService>();
         services.AddScoped<
@@ -363,6 +370,9 @@ public static class DependencyInjection
         services.AddScoped<IAssetService, AssetService>();
         services.AddScoped<AvatarLinker>();
         services.AddScoped<IEmployeeService, EmployeeService>();
+        services.AddScoped<
+            Application.Employees.IWorkforceDataQualityService,
+            Employees.WorkforceDataQualityService>();
         services.AddScoped<IChangeRequestService, Employees.ChangeRequestService>();
         services.AddScoped<
             Application.Employees.IProbationService, Employees.ProbationService>();
@@ -597,6 +607,12 @@ public static class DependencyInjection
         services.AddScoped<
             IEmailTemplate<AccountAlreadyExistsEmail>, AccountAlreadyExistsEmailTemplate>();
         services.AddScoped<IEmailTemplate<ExportReadyEmail>, ExportReadyEmailTemplate>();
+        services.AddScoped<
+            IEmailTemplate<AccountClosureRequestedEmail>,
+            AccountClosureRequestedEmailTemplate>();
+        services.AddScoped<
+            IEmailTemplate<AccountClosureScheduledEmail>,
+            AccountClosureScheduledEmailTemplate>();
         services.AddScoped<
             IEmailTemplate<ScheduledReportReadyEmail>, ScheduledReportReadyEmailTemplate>();
         services.AddScoped<IEmailTemplate<EmployeeInviteEmail>, EmployeeInviteEmailTemplate>();

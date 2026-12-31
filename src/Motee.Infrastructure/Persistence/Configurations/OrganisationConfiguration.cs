@@ -102,6 +102,45 @@ internal sealed class BranchConfiguration : IEntityTypeConfiguration<Branch>
     }
 }
 
+internal sealed class CostCentreConfiguration : IEntityTypeConfiguration<CostCentre>
+{
+    public void Configure(EntityTypeBuilder<CostCentre> builder)
+    {
+        builder.ToTable("cost_centres");
+        builder.HasKey(centre => centre.Id);
+
+        builder.Property(centre => centre.Code)
+            .HasMaxLength(CostCentres.LongestCode)
+            .IsRequired();
+
+        builder.Property(centre => centre.Name)
+            .HasMaxLength(CostCentres.LongestName)
+            .IsRequired();
+
+        builder.Property(centre => centre.BusinessUnit)
+            .HasMaxLength(CostCentres.LongestBusinessUnit);
+
+        builder.HasOne<Tenant>()
+            .WithMany()
+            .HasForeignKey(centre => centre.TenantId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // SET NULL rather than RESTRICT: a cost centre outlives the department it was the
+        // default for. Deleting Marketing should not be blocked by a budget line, and the
+        // line should not quietly disappear with it either.
+        builder.HasOne<Department>()
+            .WithMany()
+            .HasForeignKey(centre => centre.DepartmentId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        // One code per company. Two rows reading HR001 is a dropdown nobody can choose
+        // from and a figure nobody can trust.
+        builder.HasIndex(centre => new { centre.TenantId, centre.Code })
+            .HasDatabaseName("ix_cost_centres_tenant_code")
+            .IsUnique();
+    }
+}
+
 internal sealed class BudgetCategoryConfiguration : IEntityTypeConfiguration<BudgetCategory>
 {
     public void Configure(EntityTypeBuilder<BudgetCategory> builder)

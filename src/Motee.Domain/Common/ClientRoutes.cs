@@ -74,6 +74,11 @@ public static class ClientRoutes
     // on a branch's action plan has no reason to hold.
     public const string MyTasks = "/employee/tasks";
 
+    // Where somebody reads a congratulation they were sent. The employee half: the
+    // console renders the same screen under /workspace/community, which an employee with
+    // no access level cannot open — and everybody has a birthday.
+    public const string MyCommunity = "/company/community";
+
     // The self-service half of Submission above. /employee/approvals/{id} also
     // answers, and redirects here — so this is the one to send people to.
     public static string MySubmission(Guid approvalId) =>
