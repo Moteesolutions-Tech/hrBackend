@@ -46,9 +46,24 @@ internal sealed class DocumentService(
 
         // Scoped to the parent, not the tenant. "Policies" under Engineering and
         // "Policies" under Sales are ordinary filing; two at the same level are not.
-        if (await dbContext.DocumentFolders.AnyAsync(
+        //
+        // At the top level the company's own roots are the only ones this is about:
+        // personal drawers also sit at the top, and counting them here would refuse a
+        // company folder for clashing with a name nobody filing company documents can
+        // see. Written as the two cases rather than one query because that is what the
+        // two unique indexes say, and a check looser than its index is a 500 instead of
+        // a refusal.
+        bool taken = request.ParentId is null
+            ? await dbContext.DocumentFolders.AnyAsync(
+                folder => folder.ParentId == null
+                    && folder.OwnerEmployeeId == null
+                    && folder.Name == name,
+                cancellationToken)
+            : await dbContext.DocumentFolders.AnyAsync(
                 folder => folder.ParentId == request.ParentId && folder.Name == name,
-                cancellationToken))
+                cancellationToken);
+
+        if (taken)
         {
             return FolderResult.Failed(DocumentOutcome.DuplicateFolderName);
         }
