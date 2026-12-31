@@ -64,10 +64,24 @@ internal sealed class DocumentFolderConfiguration : IEntityTypeConfiguration<Doc
             .IsUnique()
             .HasFilter("parent_id IS NOT NULL");
 
+        // At the top level the rule counts the owner as well, because there is more
+        // than one tree. The company has one root; each person's drawer is the root of
+        // theirs, and every drawer is called "My documents" — so a rule reading
+        // (tenant, name) over everything with no parent let the first person in a
+        // company have a drawer and refused the second one at the database.
+        //
+        // Two indexes again, and for the same reason: nulls are distinct, so one index
+        // over (tenant, owner, name) would stop policing the company's own roots, where
+        // the owner is null.
         builder.HasIndex(folder => new { folder.TenantId, folder.Name })
             .IsUnique()
-            .HasFilter("parent_id IS NULL")
+            .HasFilter("parent_id IS NULL AND owner_employee_id IS NULL")
             .HasDatabaseName("ix_document_folders_unique_root_name");
+
+        builder.HasIndex(folder => new { folder.TenantId, folder.OwnerEmployeeId, folder.Name })
+            .IsUnique()
+            .HasFilter("parent_id IS NULL AND owner_employee_id IS NOT NULL")
+            .HasDatabaseName("ix_document_folders_unique_drawer_name");
     }
 }
 

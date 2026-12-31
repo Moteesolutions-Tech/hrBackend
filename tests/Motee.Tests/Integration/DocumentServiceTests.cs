@@ -1354,6 +1354,65 @@ public class DocumentServiceTests(PostgresFixture fixture)
         Assert.Equal(1, drawer.DocumentCount);
     }
 
+    // Everybody's drawer is called "My documents" and every drawer is the root of its
+    // own tree. The unique index on root names counted the company alone, so the first
+    // person to upload anything got a drawer and the second was refused by the database
+    // with a duplicate key - a 500 on an ordinary upload, for everyone but one person
+    // per company. Not caught before because every drawer test had one person in it.
+    [SkippableFact]
+    public async Task EveryoneGetsTheirOwnDrawerNotJustTheFirstPerson()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await UploadMineAsync(provider);
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            (await GiveAccountAsync(_colleagueId, "cara")).ToString();
+
+        await UploadMineAsync(provider, name: "Driving licence");
+
+        FolderDto hers = Assert.Single(
+            await Resolve<IDocumentService>(provider).MyFoldersAsync());
+
+        Assert.Equal("My documents", hers.Name);
+        Assert.Equal(1, hers.DocumentCount);
+
+        // Hers, not a second look at his: two drawers of the same name, one each.
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        List<DocumentFolder> drawers = await read.DocumentFolders
+            .AsNoTracking()
+            .Where(folder => folder.ParentId == null && folder.OwnerEmployeeId != null)
+            .ToListAsync();
+
+        Assert.Equal(2, drawers.Count);
+        Assert.All(drawers, folder => Assert.Equal("My documents", folder.Name));
+        Assert.Contains(drawers, folder => folder.OwnerEmployeeId == _employeeId);
+        Assert.Contains(drawers, folder => folder.OwnerEmployeeId == _colleagueId);
+    }
+
+    // The company's side of the same rule, which the fix must not loosen: one root of a
+    // given name per company, however many drawers sit beside it.
+    [SkippableFact]
+    public async Task TheCompanyStillHasOneRootOfAGivenName()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            DocumentOutcome.DuplicateFolderName,
+            (await Resolve<IDocumentService>(provider).CreateFolderAsync(
+                new FolderRequest { Name = "Company Documents" })).Outcome);
+
+        // And a company folder may be called what somebody's drawer is called, because
+        // nobody ever sees both lists at once.
+        await UploadMineAsync(provider);
+
+        Assert.True((await Resolve<IDocumentService>(provider).CreateFolderAsync(
+            new FolderRequest { Name = "My documents" })).Succeeded);
+    }
+
     [SkippableFact]
     public async Task TwoDrawersCannotShareAName()
     {
