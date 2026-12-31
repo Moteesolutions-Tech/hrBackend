@@ -84,6 +84,13 @@ public enum NotificationKind
     // to the verifier — because all three say the same thing to the person reading them,
     // and splitting them would be three bell switches for one wish.
     RiskActionAssigned,
+
+    // A colleague congratulated you on a birthday, an anniversary or a first day.
+    //
+    // Never cleared, and deliberately the only kind here that is neither a standing
+    // condition nor an ask. It is the message itself: taking it back once it is read
+    // would delete the thing somebody sent.
+    Congratulated,
 }
 
 // How it reads, which is the icon and colour the client picks.

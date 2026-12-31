@@ -66,7 +66,7 @@ internal static class PortalUsers
     // The accounts an employee signs in with. An employee with no login cannot be told
     // anything, which is why every notifier here treats this as the question that decides
     // whether there is anybody to notify at all.
-    public static async Task<IReadOnlyList<Guid>> AccountsOfAsync(
+    public static async Task<List<Guid>> AccountsOfAsync(
         MoteeDbContext dbContext,
         Guid employeeId,
         CancellationToken cancellationToken) =>
@@ -75,4 +75,26 @@ internal static class PortalUsers
             .Where(membership => membership.EmployeeId == employeeId)
             .Select(membership => membership.UserId)
             .ToListAsync(cancellationToken);
+
+    // The same question for a group, in one query. Chasing everybody who has not agreed
+    // to a policy asks it of a few hundred people at once, and asking one at a time is
+    // a few hundred round trips to produce one list.
+    public static async Task<List<Guid>> AccountsOfManyAsync(
+        MoteeDbContext dbContext,
+        IReadOnlyCollection<Guid> employeeIds,
+        CancellationToken cancellationToken)
+    {
+        if (employeeIds.Count == 0)
+        {
+            return [];
+        }
+
+        return await dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.EmployeeId != null
+                && employeeIds.Contains(membership.EmployeeId.Value))
+            .Select(membership => membership.UserId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+    }
 }

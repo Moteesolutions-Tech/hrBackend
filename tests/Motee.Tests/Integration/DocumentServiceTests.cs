@@ -9,6 +9,7 @@ using Motee.Domain.Authorization;
 using Motee.Domain.Documents;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
+using Motee.Domain.Notifications;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Identity;
 using Motee.Infrastructure.Persistence;
@@ -635,6 +636,261 @@ public class DocumentServiceTests(PostgresFixture fixture)
         Assert.Equal(2, report.TotalAssigned);
         Assert.Equal("Bola Okafor", Assert.Single(report.Acknowledged).EmployeeName);
         Assert.Equal("Cara Okafor", Assert.Single(report.Outstanding));
+    }
+
+    // ── reminders ───────────────────────────────────────────────────────────
+    //
+    // NotificationKind.AcknowledgementOutstanding existed from the day the bell was
+    // built and nothing ever raised it: the report named who was outstanding and
+    // chasing them was left to whoever read the screen, while the web app's Send
+    // Reminder button showed a toast and sent nothing at all.
+
+    // Who holds an unread notice about a given version.
+    private async Task<List<Guid>> ChasedAsync(Guid versionId, bool unreadOnly = true)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.Notifications
+            .IgnoreQueryFilters()
+            .Where(notice => notice.Kind == NotificationKind.AcknowledgementOutstanding
+                && notice.SubjectId == versionId
+                && (!unreadOnly || notice.ReadAt == null))
+            .Select(notice => notice.UserId)
+            .ToListAsync();
+    }
+
+    private async Task<Guid> CurrentVersionAsync(Guid documentId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.DocumentVersions
+            .Where(version => version.DocumentId == documentId)
+            .OrderByDescending(version => version.Version)
+            .Select(version => version.Id)
+            .FirstAsync();
+    }
+
+    private static void ActAs(ServiceProvider provider, Guid userId) =>
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+
+    [SkippableFact]
+    public async Task AReminderRingsWhoeverHasNotAgreedYet()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid cara = await GiveAccountAsync(_colleagueId, "cara");
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Global)))
+            .Document!.Id;
+
+        // Bola agrees; Cara does not.
+        await documents.AcknowledgeAsync(id);
+
+        DocumentReminderResult reminded = await documents.RemindAsync(id, Viewer.Everything);
+
+        Assert.True(reminded.Succeeded, reminded.Outcome.ToString());
+        Assert.Equal(1, reminded.Outstanding);
+        Assert.Equal(1, reminded.Reminded);
+
+        // Cara, and only Cara. Ringing somebody who has already agreed is how a panel
+        // stops being read.
+        Assert.Equal(cara, Assert.Single(await ChasedAsync(await CurrentVersionAsync(id))));
+    }
+
+    [SkippableFact]
+    public async Task AgreeingTakesTheBellAway()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid cara = await GiveAccountAsync(_colleagueId, "cara");
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Global)))
+            .Document!.Id;
+
+        await documents.RemindAsync(id, Viewer.Everything);
+
+        Guid versionId = await CurrentVersionAsync(id);
+
+        Assert.Contains(cara, await ChasedAsync(versionId));
+
+        ActAs(provider, cara);
+
+        Assert.True((await Resolve<IDocumentService>(provider).AcknowledgeAsync(id)).Succeeded);
+
+        // Deleted, not merely read. "This needs your acknowledgement" is false the moment
+        // they acknowledge.
+        Assert.DoesNotContain(cara, await ChasedAsync(versionId, unreadOnly: false));
+    }
+
+    [SkippableFact]
+    public async Task ASecondReminderRingsAgainRatherThanBeingSwallowed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid cara = await GiveAccountAsync(_colleagueId, "cara");
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Global)))
+            .Document!.Id;
+
+        // Bola agrees, so Cara is the only one left to chase.
+        await documents.AcknowledgeAsync(id);
+
+        await documents.RemindAsync(id, Viewer.Everything);
+
+        Guid versionId = await CurrentVersionAsync(id);
+
+        // Cara reads it and does nothing about it, which is exactly the person a second
+        // reminder is for.
+        await using (MoteeDbContext read = fixture.CreateContext(_tenantId))
+        {
+            await read.Notifications
+                .IgnoreQueryFilters()
+                .Where(notice => notice.SubjectId == versionId && notice.UserId == cara)
+                .ExecuteUpdateAsync(notice => notice
+                    .SetProperty(row => row.ReadAt, DateTimeOffset.UtcNow));
+        }
+
+        Assert.Empty(await ChasedAsync(versionId));
+
+        DocumentReminderResult again = await documents.RemindAsync(id, Viewer.Everything);
+
+        // Raising alone would do nothing: RaiseAsync is idempotent on the subject, so the
+        // one person who most needs chasing would be the one person a reminder missed.
+        Assert.Equal(1, again.Reminded);
+        Assert.Equal(cara, Assert.Single(await ChasedAsync(versionId)));
+    }
+
+    [SkippableFact]
+    public async Task ANewVersionIsANewAskEvenOfSomebodyWhoAgreedToTheLastOne()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid bola = Guid.Parse(
+            provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId!);
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Global)))
+            .Document!.Id;
+
+        await documents.AcknowledgeAsync(id);
+
+        Guid first = await CurrentVersionAsync(id);
+
+        await documents.AddVersionAsync(
+            id, new AddVersionRequest { StoredFileId = await FileAsync("v2.pdf") });
+
+        Guid second = await CurrentVersionAsync(id);
+
+        Assert.NotEqual(first, second);
+
+        await documents.RemindAsync(id, Viewer.Everything);
+
+        // Keyed to the version, which is why this can ring at all: agreeing to version 1
+        // is not agreeing to version 2, and a notice keyed to the document would have been
+        // swallowed as a duplicate of the one nobody needed any more.
+        Assert.Contains(bola, await ChasedAsync(second));
+    }
+
+    [SkippableFact]
+    public async Task SomebodyWithNoLoginIsOutstandingButCannotBeRung()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Global)))
+            .Document!.Id;
+
+        await documents.AcknowledgeAsync(id);
+
+        // Cara has no account in this arrangement.
+        DocumentReminderResult reminded = await documents.RemindAsync(id, Viewer.Everything);
+
+        Assert.True(reminded.Succeeded);
+        Assert.Equal(1, reminded.Outstanding);
+
+        // Says what happened rather than claiming somebody was told who cannot be.
+        Assert.Equal(0, reminded.Reminded);
+    }
+
+    [SkippableFact]
+    public async Task EverybodyHavingAgreedIsNothingToDoRatherThanAFailure()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Specific)))
+            .Document!.Id;
+
+        // Shared with nobody, so nobody is assigned and nobody is outstanding.
+        DocumentReminderResult reminded = await documents.RemindAsync(id, Viewer.Everything);
+
+        Assert.True(reminded.Succeeded);
+        Assert.Equal(0, reminded.Outstanding);
+        Assert.Equal(0, reminded.Reminded);
+    }
+
+    [SkippableFact]
+    public async Task ADocumentThatAsksForNoAgreementHasNobodyToChase()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, assignment: AssignmentScope.Global))).Document!.Id;
+
+        Assert.Equal(
+            DocumentOutcome.AcknowledgementNotRequired,
+            (await documents.RemindAsync(id, Viewer.Everything)).Outcome);
+    }
+
+    [SkippableFact]
+    public async Task ADocumentSomebodyCannotReadIsNotOneTheyCanChaseAbout()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IDocumentService documents = Resolve<IDocumentService>(provider);
+
+        // Shared with named people rather than the whole company. A global document is
+        // readable by everybody by design — the staff handbook is not a secret — so the
+        // gate that bites is on a document somebody is not party to.
+        Guid id = (await documents.CreateAsync(await DocumentAsync(
+            provider, requiresAcknowledgement: true, assignment: AssignmentScope.Specific)))
+            .Document!.Id;
+
+        // Same rule as the report, for the same reason: deciding who to chase means
+        // knowing who has not agreed, which names people.
+        Assert.Equal(
+            DocumentOutcome.NotFound,
+            (await documents.RemindAsync(id, Viewer.Nobody)).Outcome);
+
+        Assert.Equal(
+            DocumentOutcome.NotFound,
+            (await documents.RemindAsync(Guid.NewGuid(), Viewer.Everything)).Outcome);
     }
 
     // ── self-service uploads ────────────────────────────────────────────────

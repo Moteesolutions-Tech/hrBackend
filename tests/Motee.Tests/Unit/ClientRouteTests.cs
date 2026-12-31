@@ -32,6 +32,7 @@ public class ClientRouteTests
         ClientRoutes.MyLeave,
         ClientRoutes.MyTraining,
         ClientRoutes.MyTasks,
+        ClientRoutes.MyCommunity,
     ];
 
     [Theory]
@@ -63,6 +64,7 @@ public class ClientRouteTests
         Assert.Equal("/time-off/request", ClientRoutes.MyLeave);
         Assert.Equal("/growth/training", ClientRoutes.MyTraining);
         Assert.Equal("/employee/tasks", ClientRoutes.MyTasks);
+        Assert.Equal("/company/community", ClientRoutes.MyCommunity);
     }
 
     // What an employee is sent to has to be a screen an employee can open. The
@@ -73,6 +75,7 @@ public class ClientRouteTests
     [InlineData(nameof(ClientRoutes.MyLeave))]
     [InlineData(nameof(ClientRoutes.MyTraining))]
     [InlineData(nameof(ClientRoutes.MyTasks))]
+    [InlineData(nameof(ClientRoutes.MyCommunity))]
     public void AnEmployeesOwnRoutesStayOutOfTheHrConsole(string name)
     {
         string route = name switch
@@ -80,6 +83,7 @@ public class ClientRouteTests
             nameof(ClientRoutes.MyDocuments) => ClientRoutes.MyDocuments,
             nameof(ClientRoutes.MyLeave) => ClientRoutes.MyLeave,
             nameof(ClientRoutes.MyTasks) => ClientRoutes.MyTasks,
+            nameof(ClientRoutes.MyCommunity) => ClientRoutes.MyCommunity,
             _ => ClientRoutes.MyTraining,
         };
 

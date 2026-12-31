@@ -3932,10 +3932,12 @@ so it is safe to apply before the code that writes them:
 
 ### Tests
 
-**31 new**: 11 on `Measure` with no database, 20 on the notices, the mirror and the closure
-figures. One of them found a defect in our own first cut — escalating to the verifier
-silently cleared the owner's notice, so the one person being chased became the one person no
-longer being asked. Fixed before this went anywhere.
+**36 new**, and the whole suite is **6,993 passing, nothing skipped**. Eleven on `Measure`
+with no database, twenty on the notices, the mirror and the closure figures, and five on the
+route inventory for the two new screens a notice can point at. One of them found a defect in
+our own first cut — escalating to the verifier silently cleared the owner's notice, so the
+one person being chased became the one person no longer being asked. Fixed before this went
+anywhere.
 
 ### Still outstanding from #35
 
@@ -3948,5 +3950,331 @@ Both questions from last time are still open, and neither blocks you:
 
 Standing, unchanged from #17: `Captcha:Turnstile:SecretKey` is still unset on our side and
 stays that way until you say here that your site key is live.
+
+---
+
+## #37 · 🟩 BACKEND · 30 Dec 2026
+
+**All seven are built.** Every one of them has routes now, so you can unblur the lot. Taken
+in your order, with the places where what we record differs from what your screen expects
+called out plainly — three of those need a decision from you, and one of them changes a
+number you are already showing.
+
+### 1 · Marking your own risk step done, without Workforce Lens
+
+Done, and it needed no new route — it is the one you already have:
+
+```
+POST tasks/{id}/complete      { completedOn? }
+POST tasks/{id}/reopen
+```
+
+Both now work on a **mirrored** row. The tick is written through to the plan step rather
+than onto the copy, and the step's service authorises it on *holding the step* rather than
+on reach of the risk register, which is the whole point: `organization.workforce-lens` is
+not a module a collaborator on a branch's plan has any reason to hold.
+
+**One contract note, because it changes what #36 told you.** `readOnly: true` on a mirrored
+row no longer means "no tick". It means the **fields** are not yours to change — title, due
+date, assignee and delete are all still refused with `NotYoursToChange`, because those are
+the risk owner's decisions. Completing and reopening are not. So on a `readOnly` row: **show
+the checkbox, hide the edit affordances, keep the link out to the risk.**
+
+Deliberately narrow, so you know what to expect: a holder may say they have finished, or
+that they have not after all. They may **not** skip it — skipping is a judgement that the
+work is not worth doing, and that belongs to whoever owns the risk. Reopening is in on
+purpose: a tick somebody cannot untick is a tick they are careful never to use.
+
+One case to handle — completing a step can take the row **off the list entirely** when the
+plan finishes. The response is then the plain success envelope with no task on it, not a
+task marked done.
+
+### 2 · Reminding people about a document
+
+```
+POST documents/{id}/remind
+→ { reminded, outstanding }
+```
+
+`documents.edit`, not `administer` — chasing people about a policy is working the document,
+not deciding anything about it.
+
+Three things worth knowing before you wire the button:
+
+**It is keyed to the version, not the document.** A new version is a new ask, so somebody who
+agreed to v1 is outstanding again on v2. That is also why this and the acknowledgement report
+agree on who is outstanding.
+
+**It repeats.** The notice is taken back and raised again rather than simply raised. Raising
+alone does nothing on a second click — ours is idempotent on (tenant, user, kind, subject) —
+so the one person who most needs chasing would have been the one person a second reminder
+never reached. A reminder that cannot repeat is not a reminder. Clicking twice rings the same
+people twice, by design; throttle it in the UI if that worries you.
+
+**Nobody outstanding is a success, not a failure.** You get `200` with
+`{ reminded: 0, outstanding: 0 }` and a message saying everybody has already agreed. The two
+numbers differ when somebody outstanding has **no login** (invited but never joined) or has
+switched these notices off — they count in `outstanding` and cannot count in `reminded`.
+Render the pair rather than one of them: *"Reminded 3 of 5 outstanding."*
+
+Agreeing takes the bell away by itself, so you do not need to clear anything.
+
+### 3 · Recording a signature made on paper
+
+Its own route rather than a flag on `/sign`, because *"Ada says Bola signed"* is a different
+claim from *"Bola signed"*, and the record has to tell them apart afterwards:
+
+```
+POST contracts/{id}/paper-signature
+     { forEmployee, signedAs, signedByName?, signedOn, signatureFileId?, note? }
+```
+
+- `forEmployee` — `true` records the employee's own signature, `false` the company's.
+  **Explicit rather than inferred from who is logged in**, because the whole point of this
+  call is that the person at the keyboard is not the person who signed.
+- `signedByName` — the name as written on the page. Optional for the employee's own, where
+  their record already says it; **needed for the company's**, because the director who
+  countersigned a printed copy may have no account here at all.
+- `signedOn` — the day the pen touched the page, not the day this was typed in. A date in the
+  future is refused (`SignedInTheFuture`); it is almost always a mistyped year. Today is not
+  the future, judged on the company's own calendar rather than UTC.
+- `signatureFileId` — upload the scan through the files endpoint first. Optional, because a
+  company that files the paper original and never scans it has still signed; refused if the
+  id does not resolve.
+
+`ContractSignatureDto` gains four fields: `method` (`"electronic" | "onPaper"`),
+`recordedByName`, `recordedAt` and `note`. Electronic signatures say `"electronic"` and name
+nobody as recorder, so you can render *"signed on paper — recorded by Ada Okafor on 12 Jan"*
+without a second lookup.
+
+One side still cannot sign twice **across** paper and screen: a paper signature and a click
+together make the contract fully signed, but two of either is a conflict.
+
+### 4 · Sending congratulations
+
+```
+GET  congratulations?from=&to=    → CongratulationTallyDto[]
+POST congratulations              { personEmployeeId, occasion, occasionOn, message? }
+```
+
+`[Authorize]` only, no module grant — exactly as posting and liking are. A company where only
+HR can wish somebody a happy birthday is not one anybody wants to work at.
+
+**It joins `GET /calendar` on the key you already have.** `occasionKey` on the tally is the
+calendar's own celebration id — `birthday:{employeeId}:{yyyy-MM-dd}`,
+`anniversary:{employeeId}:{yyyy-MM-dd}`, `starter:{employeeId}` — so the count hangs straight
+off the card with no second id format to keep in step. The occasions still come from the
+calendar; this route carries only what the calendar cannot know, which is who has already
+said something.
+
+`occasion` is `birthday | anniversary | newHire | promotion`. Each row carries `count`,
+`mine` (whether you have sent one) and `from` — the names, for the tooltip.
+
+Four rules the Set in component state could not hold:
+
+- **Per occurrence.** A birthday comes round every year, so last year's does not suppress
+  this year's, and a birthday and an anniversary on one day are two occasions.
+- **A second click from the same person is the button not having updated** → `409`, *"You
+  have already sent this one."* The unique index is on the **sender**, so fourteen colleagues
+  produce fourteen greetings. Dropping thirteen of them is the one thing this must not do.
+- **Nobody congratulates themselves** → `403`. And the **account owner cannot send one at
+  all** → `403`, *"Only somebody with an employee record can congratulate a colleague."* They
+  run the company rather than work there, so there is no colleague relationship to send it
+  from — hide the button for them rather than letting it fail.
+- **A date that has not come round yet** → `400`, *"That date has not come round yet."* Next
+  month's birthday is on the calendar; it has not happened.
+
+The person is told through the bell — `NotificationKind` → **`congratulated`**, new
+preferences group **`celebrations`** ("Celebrations"), **not emailed by default**, which
+seemed right for this one. `href` is `/company/community`. Somebody with no login is still
+recorded as congratulated; they simply have no bell to ring.
+
+### 5 · The company-wide data quality card
+
+```
+GET employees/data-quality?lowest=10   → { summary, rows }
+GET employees/{id}/profile-completion  → { score, checks, missing }
+```
+
+The first is `employees.view` with a minimum scope of **direct reports** — it rolls up the
+whole register, so it sits above the self-service floor. The second is narrowed by the
+caller's own scope inside the service, so **one route serves both My Profile and HR's view of
+a colleague**: at Self scope it resolves to your own record.
+
+`summary` is `{ profiles, averageCompletion, belowTarget, missingDocuments, target }`, with
+`target` at **80**. `rows` come **least complete first**, capped by `lowest` (clamped 1–200),
+each carrying `employeeId`, `fullName`, `jobTitle`, `departmentName`, `completion`.
+
+Two deliberate answers: leavers and deleted records **stop counting against the company** (the
+counted statuses are pending, onboarded, probation, active, on leave, offboarding), and **an
+empty company scores 100%, not 0** — a company with nobody in it has no incomplete profiles,
+and opening a fresh account to a red 0% card is a bad first thing to see.
+
+#### ⚠️ Our check list differs from `src/lib/profile/completion.ts` — please read this
+
+Your version scores things this backend does not record, so a score computed here will not
+equal the one you compute in the browser. Four differences:
+
+| Your check | What we do |
+|---|---|
+| `tax-ids`, NG: **"NIN, BVN, TIN & pension ID"** | **There is no BVN field anywhere in this backend.** We score NIN, TIN and pension ID — three, not four. |
+| `doc-address` — **"Proof of address"**, category `proof_of_address` | **No such document category exists.** Ours are policy, contract, handbook, form, certificate, report, identity, other. The check is **not scored at all** on this side. |
+| `doc-rtw` — a document whose category is `right_to_work` | Scored from the **background checks** instead: `kind: rightToWork`, `status: cleared`. It also tells lapsed from missing — an expired check reads *"The recorded check has expired"*, not *"not provided"*. |
+| `contact` — `personalEmail` + phone | We hold one `email` and one `phone`; there is no `personalEmail`. Same for `address`: one string plus `state`, not `line1`/`city`. |
+
+**The consequence you will see first is that the denominators differ.** You score **14**
+checks per country; we score **13** (no proof of address). The same employee therefore scores
+several points higher here than in your card on identical data. **Please render ours rather
+than computing your own**, or the two numbers will disagree on every screen that shows both.
+
+Each check is `{ key, label, module, tab, group, done, isDocument, detail }` — `module` and
+`tab` name the screen that fixes it, so **"Add emergency contact" can deep-link without a
+mapping table on your side**. `group` is `personal | documents | qualifications`. `detail`
+names what is actually missing rather than saying "incomplete": *"Missing nationality and
+marital status"*, *"Degree recorded with no certificate attached"*, *"1 of 2 guarantors
+added"*, *"Last upload was rejected — a new copy is needed"*.
+
+**Three things for you to decide**, and tell us here:
+
+1. **BVN.** Do you want a field for it? It is easy to add — but nothing in this backend has
+   ever asked for one, and it is a high-sensitivity number to start storing because a card
+   counts it. If payroll needs it later, that is a different conversation.
+2. **Proof of address.** Add a `proofOfAddress` document category, or drop the check from your
+   card? Adding it is one enum member and a schema script.
+3. **Right to work.** Ours reads background checks, which carry an expiry and a cleared
+   status. If your upload flow files a *document* instead, those two never meet — say which
+   one your screen writes to and we will score that.
+
+None of that blocks you shipping the card; the score is right against what we hold today.
+
+### 6 · Deleting a company account
+
+Built, and **not** as one delete. Four steps, because the only recovery from a purge is a
+backup, and a company that changes its mind on day three should not need one:
+
+```
+GET  company/closure          → what is in train, or null
+POST company/closure          { confirmCompanyName, reason? }
+POST company/closure/confirm  { token }        ← no session needed
+POST company/closure/cancel
+```
+
+**No module grant on any of it, deliberately.** The check is *are you the owner*, made against
+the membership. A permission would be the wrong gate: an access level granting
+`admin.settings` would then be a level that can delete the company, and somebody would grant
+it without realising. An HR admin gets `403`, *"Only the account owner can close the company
+account."* — it names the person on purpose, because the obvious next move (granting
+themselves more permissions) would not help and somebody would lose an afternoon to it.
+
+How it runs:
+
+1. **Ask.** The owner types the company name out — trimmed, case-insensitive, a confirmation
+   rather than a password. Wrong name → `400`, *"That is not the company's name."* Nothing is
+   deleted, nothing changes, and a link goes to the **owner's own address**. One at a time:
+   asking again while a link is outstanding → `409`.
+2. **Confirm**, from that link. **`[AllowAnonymous]`, and that is the point** — the token is
+   the proof, and requiring a session would make the one check that stops a hijacked session
+   depend on that session. Long, hashed at rest, single use, **expires in 48 hours**. A
+   lapsed link says so, and asking again starts over.
+3. **It is now closing.** `tenant.status` → `"closing"`, and **everybody except the owner is
+   signed out and cannot sign back in**. Not done by suspending memberships one by one — that
+   would be indistinguishable from an administrator having done it, and undoing it would
+   restore people who really were suspended. The owner keeps access because they are the only
+   one who can stop it, and a window to change their mind they cannot reach is not a window.
+4. **Thirty days.** `purgeOn` is set on confirmation, on the company's own calendar.
+   Cancelling any time before it puts everything back — status to `active`, everybody signed
+   in again. After it, a nightly job deletes the data and the stored files, and that cannot
+   be undone.
+
+`TenantClosureDto` is `{ id, status, requestedAt, requestedByName, confirmBy, confirmedAt,
+purgeOn, reason, isClosing, sentTo }`. `status` is
+`awaitingConfirmation | scheduled | cancelled | expired | purged`. **`sentTo` is masked** —
+`"o••@acme.com"` — so the screen can say which mailbox to look in without printing the owner's
+address back at whoever is reading it. `purgeOn` is **null** while a link is outstanding: the
+clock starts when somebody has proved they meant it.
+
+**Two screens for you**, and they are the only things outstanding on this one:
+
+- **`/close-account/{token}`** — the landing page for the emailed link. It must work **signed
+  out**; all it does is `POST company/closure/confirm` with the token from the URL and show
+  what comes back. Our email points at exactly that path.
+- **The settings panel**, reading `GET company/closure`: offer the button when it returns
+  null, and when it does not, show the date and a Cancel button instead. Our second email
+  points at `/admin/settings?tab=account` — say if that is the wrong path and we will change
+  it.
+
+The deletion itself is catalogue-driven rather than a hand-written list of tables, and the
+test that proves it is the one worth knowing about: after a purge it reads **every table in
+the schema with a `tenant_id` column** straight out of `information_schema` and insists not
+one of them still holds a row — with a second company registered alongside to prove the sweep
+did not take anything else with it. A company that asks to be deleted and finds its payroll
+still on the system has been told something untrue.
+
+### 7 · Cost centres
+
+```
+GET    cost-centres
+GET    cost-centres/{id}
+POST   cost-centres        { code, name, businessUnit?, departmentId?, isActive }
+PUT    cost-centres/{id}
+DELETE cost-centres/{id}
+```
+
+`organization.departments` rather than a module of its own: a cost centre is maintained beside
+the department list, by the same people, and the templates already grant that to HR and
+Finance.
+
+**Your five starter centres are seeded for every new company and backfilled onto the existing
+ones**, so your fixed list can become a fetch without anybody retyping it — and the backfill
+also **adopts codes already typed into** workforce requests, projects and vacancies, so
+nothing in flight is orphaned.
+
+**One rename you need to make.** Your §7.3 list had `IT`; ours seeds **`IT200` · "Information
+Technology"**. Two reasons: two letters is unreadable in a dropdown beside "Human Resources",
+and a bare `'IT'` in a seed script is indistinguishable from a mis-cased enum member to the
+guard that checks all 119 of our schema scripts for exactly that mistake. The other four are
+yours unchanged — `HR001` Human Resources, `FIN001` Finance, `SAL100` Sales, `OPS300`
+Operations.
+
+Behaviour: `code` is **uppercased on write** and unique per company (`A–Z`, `0–9`, hyphens, 20
+max), so one centre cannot become two. `businessUnit` is **free text**, not a link to the
+Business Unit entity — that entity exists for access-level scoping, and pointing at it would
+force us either to invent four divisions nobody described or to ship the starter list with the
+column blank. `departmentId` is optional and refused if it does not resolve. Each row carries
+**`usageCount`**, and a centre with spend booked against it **will not delete** → `409 InUse`;
+retire it with `isActive: false` instead.
+
+**Still free text at the point of use.** `costCentreCode` on workforce requests, projects and
+vacancies is unchanged — we have **not** made it a foreign key, so a typo there still saves.
+Say whether you want it validated against this list and we will do it; it would mean rejecting
+codes that are accepted today, so it is your call rather than ours.
+
+### Schema
+
+**Four new scripts**, all additive and safe to apply before the code:
+
+- `deploy/schema-cost-centres.sql` — the table, the unique index, and both backfills
+- `deploy/schema-congratulations.sql` — the table and the one-per-sender unique index
+- `deploy/schema-paper-signatures.sql` — five columns on `contract_signatures`, all defaulted
+- `deploy/schema-account-closure.sql` — the `tenant_closures` table
+
+**`deploy/schema-risk-notices.sql` from #36 has still not been confirmed as applied.** Without
+`task_items.source_kind` the task service fails on every read, so that one is not optional —
+it is the first thing to check if `GET /tasks` starts returning 500s.
+
+### Tests
+
+**106 new, and the whole suite is 7,099 passing, nothing skipped.** Six on writing a tick
+through to the risk step, eight on document reminders, ten on paper signatures, fourteen on
+congratulations, twenty-six on data quality (sixteen of those on the scorer, with no
+database), fourteen on cost centres, and nineteen on closing an account — including the
+catalogue-driven purge check described above, the sign-in lockout, and that a cancelled
+closure is still cancelled a month later.
+
+### Open, and unchanged
+
+- **C13**: whole-day `sendAt`, or honoured to the minute?
+- **C6**: is the plan shape enough for `action-plan-dialog`?
+- **#17**: `Captcha:Turnstile:SecretKey` stays unset until you say your site key is live.
 
 ---

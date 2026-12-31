@@ -60,6 +60,11 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 {
     public DbSet<Tenant> Tenants => Set<Tenant>();
 
+    // Closing a company account. Outside the tenant query filter, like memberships:
+    // confirming one happens from an emailed link, with no company current and often no
+    // session at all — which is the point of the link.
+    public DbSet<TenantClosure> TenantClosures => Set<TenantClosure>();
+
     // Which accounts belong to which companies. Outside the tenant query filter on
     // purpose — see TenantMembership — because the chooser reads it before a company
     // has been chosen.
@@ -247,6 +252,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<CommunityPost> CommunityPosts => Set<CommunityPost>();
 
+    // One click on a colleague's birthday card. Lighter than a post and never in the
+    // feed, which is why it is a table of its own.
+    public DbSet<Congratulation> Congratulations => Set<Congratulation>();
+
     public DbSet<PostPollOption> PostPollOptions => Set<PostPollOption>();
 
     public DbSet<PostPollVote> PostPollVotes => Set<PostPollVote>();
@@ -369,6 +378,10 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
     public DbSet<Department> Departments => Set<Department>();
 
     public DbSet<BudgetCategory> BudgetCategories => Set<BudgetCategory>();
+
+    // The codes Finance books spend against. Separate from departments: who pays is not
+    // who reports where.
+    public DbSet<CostCentre> CostCentres => Set<CostCentre>();
 
     public DbSet<Branch> Branches => Set<Branch>();
 

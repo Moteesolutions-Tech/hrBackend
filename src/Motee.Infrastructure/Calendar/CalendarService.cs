@@ -668,7 +668,8 @@ internal sealed class CalendarService(
             {
                 items.Add(new CalendarItemDto
                 {
-                    Id = $"starter:{person.Id:D}",
+                    Id = Domain.Community.Celebrations.KeyOf(
+                        Domain.Community.CelebrationOccasion.NewHire, person.Id, starts),
                     Title = $"{person.Name} starts",
                     Date = starts,
                     AllDay = true,
@@ -708,7 +709,12 @@ internal sealed class CalendarService(
                 items.AddRange(AnnualDates.Occurrences(born, query.From, query.To)
                     .Select(on => new CalendarItemDto
                     {
-                        Id = $"birthday:{person.Id:D}:{on:yyyy-MM-dd}",
+                        // Built by the shared helper, because congratulations are matched
+                        // to a card by this string. Two readings of the format would come
+                        // apart silently — the only symptom is a card whose count never
+                        // moves.
+                        Id = Domain.Community.Celebrations.KeyOf(
+                            Domain.Community.CelebrationOccasion.Birthday, person.Id, on),
 
                         // The day, never the year. A date of birth is the age
                         // nobody asked to publish, and the card only needs the day.
@@ -735,7 +741,10 @@ internal sealed class CalendarService(
                 .Where(occurrence => occurrence.Years > 0)
                 .Select(occurrence => new CalendarItemDto
                 {
-                    Id = $"anniversary:{person.Id:D}:{occurrence.On:yyyy-MM-dd}",
+                    Id = Domain.Community.Celebrations.KeyOf(
+                        Domain.Community.CelebrationOccasion.Anniversary,
+                        person.Id,
+                        occurrence.On),
                     Title = $"{person.Name} — {occurrence.Years} "
                         + (occurrence.Years == 1 ? "year" : "years"),
                     Date = occurrence.On,

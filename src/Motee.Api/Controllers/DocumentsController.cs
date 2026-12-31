@@ -374,6 +374,35 @@ public class DocumentsController(IDocumentService documents) : ApiControllerBase
             : Ok(report);
     }
 
+    // Chase whoever has not agreed to the current version.
+    //
+    // Edit rather than Administer: chasing people about a policy is working the document,
+    // not deciding anything about it. Repeatable on purpose — the notice is taken back and
+    // raised again, so the person who has ignored it once is rung again rather than
+    // silently skipped.
+    [HttpPost("{id:guid}/remind")]
+    [ProducesResponseType<DocumentReminderResult>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> Remind(Guid id, CancellationToken cancellationToken)
+    {
+        DocumentReminderResult result =
+            await documents.RemindAsync(id, Caller(), cancellationToken);
+
+        if (!result.Succeeded)
+        {
+            return Failure<DocumentReminderResult>(
+                StatusFor(result.Outcome), MessageFor(result.Outcome));
+        }
+
+        // Says what happened rather than claiming everybody was told: somebody with no
+        // login cannot be rung, and somebody who has turned these off has said not to.
+        return Ok(
+            result,
+            result.Outstanding == 0
+                ? "Everybody has already acknowledged this document."
+                : $"Reminded {result.Reminded} of {result.Outstanding} outstanding.");
+    }
+
     private IActionResult Respond(DocumentResult result, string message) =>
         result.Succeeded
             ? Ok(result.Document!, message)

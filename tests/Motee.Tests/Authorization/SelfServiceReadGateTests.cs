@@ -87,6 +87,13 @@ public class SelfServiceReadGateTests
         // colleague. Requiring more than the floor would take the first away.
         ["EmployeesController.Documents"] =
             "Narrowed by Viewer in DocumentService.ForEmployeeAsync.",
+
+        // How complete one person's record is. Narrowed by Viewer in the service, and
+        // open at the floor on purpose: this is the completion card on somebody's own
+        // profile, and the whole point of it is that they can see what to fill in. The
+        // company-wide roll-up is employees/data-quality, which is gated.
+        ["EmployeesController.ProfileCompletion"] =
+            "Narrowed by Viewer in WorkforceDataQualityService.ForAsync.",
         ["EmployeesController.Tasks"] = "Narrowed by Viewer in TaskService.ForEmployeeAsync.",
 
         // Where somebody has been posted. Narrowed by Viewer in the service, and open at

@@ -68,6 +68,17 @@ public interface IContractService
         SignContractRequest request,
         CancellationToken cancellationToken = default);
 
+    // Record a signature that was made with a pen on a printed copy.
+    //
+    // Not the same call as SignAsync with a date. Somebody keying in a paper signature
+    // is not signing — they are testifying that somebody else did, on a day that has
+    // already passed — and a record that cannot tell those apart is a record that
+    // answers nothing when a contract is disputed.
+    Task<ContractResult> RecordPaperSignatureAsync(
+        Guid id,
+        PaperSignatureRequest request,
+        CancellationToken cancellationToken = default);
+
     // Files the signed copy into the documents module and shares it with the
     // person it is about.
     //
@@ -102,6 +113,18 @@ public sealed record ContractSignatureDto
     public required string SignedByName { get; init; }
 
     public Guid? SignatureFileId { get; init; }
+
+    // Electronic or on paper. Served rather than inferred from whether a file is
+    // attached: a company that collects no drawn signatures attaches none either way.
+    public required SignatureMethod Method { get; init; }
+
+    // Who keyed in a paper signature, and when. Null on an electronic one, where the
+    // signer and the person at the keyboard are the same.
+    public string? RecordedByName { get; init; }
+
+    public DateTimeOffset? RecordedAt { get; init; }
+
+    public string? Note { get; init; }
 
     public required DateTimeOffset SignedAt { get; init; }
 }
@@ -203,6 +226,35 @@ public sealed record SignContractRequest
     public Guid? SignatureFileId { get; init; }
 }
 
+public sealed record PaperSignatureRequest
+{
+    // Whose signature it is. True records the employee's own; false records the
+    // company's, signed by whoever countersigned the printed copy.
+    //
+    // Explicit rather than inferred from who is logged in, because the whole point of
+    // this call is that the person keying it in is not the person who signed.
+    public required bool ForEmployee { get; init; }
+
+    // "Employee", "HR Director". What they signed as on the page.
+    public required string SignedAs { get; init; }
+
+    // The name as written on the page. Optional for the employee's own signature,
+    // where their record already says it; needed for the company's, because the
+    // director who countersigned a printed copy may have no account at all.
+    public string? SignedByName { get; init; }
+
+    // The day the pen touched the page, not the day this was typed in.
+    public required DateOnly SignedOn { get; init; }
+
+    // The scan of the signed page, uploaded through the files endpoint first.
+    // Optional, because a company that files the paper original and does not scan it
+    // has still signed — but the record says so either way.
+    public Guid? SignatureFileId { get; init; }
+
+    // Where the paper actually is: "Original in the HR cabinet, ref 2024/18".
+    public string? Note { get; init; }
+}
+
 public sealed record ContractQuery : PagedQuery
 {
     public Guid? EmployeeId { get; init; }
@@ -258,6 +310,14 @@ public enum ContractOutcome
 
     // The uploaded PDF does not exist, or belongs to another company.
     FileNotFound,
+
+    // A paper signature dated in the future. Nobody signed tomorrow, so this is a
+    // mistyped year rather than an unusual arrangement — and stored it would make a
+    // contract look signed before anybody had read it.
+    SignedInTheFuture,
+
+    // Recording the employee's paper signature on a contract that names no employee.
+    ContractHasNoEmployee,
 }
 
 public sealed record ContractResult
