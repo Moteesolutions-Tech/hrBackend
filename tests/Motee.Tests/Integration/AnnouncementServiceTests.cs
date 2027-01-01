@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Announcements;
 using Motee.Application.Auth;
@@ -208,6 +209,27 @@ public class AnnouncementServiceTests(PostgresFixture fixture)
 
         Assert.Equal("published", seen.Status);
         Assert.NotNull(seen.PublishedAt);
+    }
+
+    // The audience is everybody in post, not everybody Active. New starters are the
+    // people a noticeboard matters most to and the ones most likely to be on probation,
+    // and they were the only ones who saw none of it.
+    [SkippableFact]
+    public async Task SomebodyOnProbationSeesTheFeedLikeAnybodyElse()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee joiner = await seed.Employees.FirstAsync(row => row.Id == _employeeId);
+            joiner.Status = EmployeeStatus.Probation;
+            await seed.SaveChangesAsync();
+        }
+
+        await PublishedAsync(provider, Notice());
+
+        Assert.Single(await Resolve<IAnnouncementService>(provider).FeedAsync());
     }
 
     // The rule that removes a job: the date is the answer.

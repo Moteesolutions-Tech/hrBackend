@@ -7,13 +7,19 @@ namespace Motee.Infrastructure.Organisation;
 
 // Keeps a branch move in step with the chain deciding it.
 //
-// Settling the chain does not move anybody. It only records the decision; the employee
+// Settling the chain records the decision. For a transfer agreed in advance the employee
 // record is written by the sweep once the effective date arrives in the company's own
-// day, which for a transfer agreed in advance is weeks later. A move whose date has
-// already passed is picked up by the next hourly pass rather than applied here, so there
-// is exactly one piece of code that moves an employee between branches.
+// day, which is weeks later.
+//
+// A move that is already due is applied here and now, through the same writer the sweep
+// uses. It used to wait for the next hourly pass, so HR approved a transfer effective
+// today and the employee stayed where they were for up to an hour - which reads as the
+// approval having done nothing. Calling BranchMovePosting rather than repeating its loop
+// keeps the rule that exactly one piece of code moves an employee between branches.
 internal sealed class BranchMoveApprovalObserver(
     MoteeDbContext dbContext,
+    BranchMovePosting posting,
+    Common.TenantDay tenantDay,
     TimeProvider timeProvider) : IApprovalObserver
 {
     public string SubjectType => BranchMoves.SubjectType;
@@ -56,15 +62,26 @@ internal sealed class BranchMoveApprovalObserver(
         move.UpdatedAt = move.DecidedAt.Value;
 
         // Whoever acted last, read off the step that settled it rather than from the
-        // instance, which carries no decider of its own. Null for a role step, which is a
-        // queue the engine resolves to a level rather than to a person — left null rather
-        // than guessed.
+        // instance, which carries no decider of its own.
+        //
+        // The decider, not the resolution. A role step resolves to an access level and
+        // leaves ResolvedUserId null, and every seeded chain is role steps — so reading
+        // the resolution left the register showing a decided move that nobody decided.
         move.DecidedByUserId = approval.Steps
             .Where(step => step.DecidedAt is not null)
             .OrderByDescending(step => step.DecidedAt)
-            .Select(step => step.ResolvedUserId)
+            .ThenByDescending(step => step.Sequence)
+            .Select(step => step.DecidedByUserId ?? step.ResolvedUserId)
             .FirstOrDefault() ?? move.DecidedByUserId;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Saved first, because the writer reads Approved rows out of the database rather
+        // than being handed this one.
+        if (settled == BranchMoveStatus.Approved)
+        {
+            await posting.ApplyDueAsync(
+                await tenantDay.TodayAsync(cancellationToken), cancellationToken);
+        }
     }
 }

@@ -80,12 +80,15 @@ public class EmailTemplateTests
         Assert.Contains($"works for {expected}", content.TextBody, StringComparison.Ordinal);
     }
 
-    private static EmailContent Invite(InvitationPurpose purpose) =>
+    private static EmailContent Invite(
+        InvitationPurpose purpose,
+        string? company = "Acme Corporation") =>
         new EmployeeInviteEmailTemplate().Render(new EmployeeInviteEmail
         {
             JoinUrl = "https://app.test/join/tok",
             ExpiresAt = new DateTimeOffset(2026, 9, 1, 0, 0, 0, TimeSpan.Zero),
             Purpose = purpose,
+            CompanyName = company,
         });
 
     // Credentials means HR already filled everything in. Telling that person to
@@ -96,11 +99,53 @@ public class EmailTemplateTests
         EmailContent credentials = Invite(InvitationPurpose.Credentials);
         EmailContent onboarding = Invite(InvitationPurpose.Onboarding);
 
-        Assert.Equal("Set up your Motee password", credentials.Subject);
+        Assert.Equal(
+            "Set up your Motee password for Acme Corporation", credentials.Subject);
         Assert.Contains("Choose a password", credentials.TextBody, StringComparison.Ordinal);
 
-        Assert.Equal("You have been invited to Motee", onboarding.Subject);
+        Assert.Equal(
+            "You have been invited to join Acme Corporation on Motee", onboarding.Subject);
         Assert.Contains("onboarding", onboarding.TextBody, StringComparison.Ordinal);
+    }
+
+    // The mail said "a company on Motee", which reads as a mailing list rather than as
+    // somebody's employer writing to them - and a person invited by two companies could
+    // not tell which one a link belonged to.
+    [Theory]
+    [InlineData(InvitationPurpose.Credentials)]
+    [InlineData(InvitationPurpose.Onboarding)]
+    public void TheInviteNamesTheCompany(InvitationPurpose purpose)
+    {
+        EmailContent content = Invite(purpose);
+
+        Assert.Contains("Acme Corporation", content.Subject, StringComparison.Ordinal);
+        Assert.Contains("Acme Corporation", content.TextBody, StringComparison.Ordinal);
+        Assert.Contains("Acme Corporation", content.HtmlBody, StringComparison.Ordinal);
+    }
+
+    // And falls back rather than reading "You have been invited to join  on Motee",
+    // because a missing tenant row must not stop an invitation going out.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void AndFallsBackWhenItIsNotKnown(string? company)
+    {
+        EmailContent content = Invite(InvitationPurpose.Onboarding, company);
+
+        Assert.Equal(
+            "You have been invited to join a company on Motee", content.Subject);
+    }
+
+    // A company name is user input and reaches the HTML body. An unescaped one is a
+    // broken layout at best and injected markup at worst.
+    [Fact]
+    public void AndIsEscapedInTheHtmlBody()
+    {
+        EmailContent content = Invite(InvitationPurpose.Onboarding, "<script>Acme</script>");
+
+        Assert.DoesNotContain("<script>", content.HtmlBody, StringComparison.Ordinal);
+        Assert.Contains("&lt;script&gt;", content.HtmlBody, StringComparison.Ordinal);
     }
 
     [Fact]

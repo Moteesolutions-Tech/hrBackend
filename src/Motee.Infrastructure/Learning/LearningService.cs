@@ -549,11 +549,35 @@ internal sealed class LearningService(
         CourseEnrollment? enrollment = await dbContext.CourseEnrollments
             .FirstOrDefaultAsync(row => row.Id == enrollmentId, cancellationToken);
 
-        if (enrollment is null)
-        {
-            return EnrollmentResult.Failed(LearningOutcome.NotFound);
-        }
+        return enrollment is null
+            ? EnrollmentResult.Failed(LearningOutcome.NotFound)
+            : await ProgressedAsync(enrollment, request, cancellationToken);
+    }
 
+    public async Task<EnrollmentResult> SetMyProgressAsync(
+        Guid enrollmentId,
+        ProgressRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        // Their own enrolment, by the same check that guards sitting the quiz.
+        //
+        // Recording progress needed Training Edit, which is the privilege for putting
+        // other people on courses - so the one write a learner makes was refused for
+        // every learner, and the player reported a course finished that the server had
+        // never heard had been started.
+        (CourseEnrollment? enrollment, _, LearningOutcome outcome) =
+            await MineOrRefusedAsync(enrollmentId, cancellationToken);
+
+        return enrollment is null
+            ? EnrollmentResult.Failed(outcome)
+            : await ProgressedAsync(enrollment, request, cancellationToken);
+    }
+
+    private async Task<EnrollmentResult> ProgressedAsync(
+        CourseEnrollment enrollment,
+        ProgressRequest request,
+        CancellationToken cancellationToken)
+    {
         if (request.Progress is < 0 or > 100)
         {
             return EnrollmentResult.Refused(LearningRefusal.ProgressOutOfRange);
@@ -572,6 +596,23 @@ internal sealed class LearningService(
 
         return EnrollmentResult.Ok(
             (await DescribeAsync([enrollment], cancellationToken))[0]);
+    }
+
+    public async Task<EnrollResult> EnrollMineAsync(
+        Guid courseId,
+        CancellationToken cancellationToken = default)
+    {
+        // Themselves, and nobody else: the id comes from the token rather than the
+        // request, so there is no shape of this call that enrols a colleague.
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return EnrollResult.Failed(LearningOutcome.NoEmployeeRecord);
+        }
+
+        return await EnrollAsync(
+            courseId,
+            new EnrollRequest { EmployeeIds = [me] },
+            cancellationToken);
     }
 
     public async Task<EnrollmentResult> SetStatusAsync(
@@ -1055,6 +1096,18 @@ internal sealed class LearningService(
                     CourseId = row.CourseId,
                     CourseTitle = course?.Title ?? "Withdrawn course",
                     IsMandatory = course?.IsMandatory ?? false,
+
+                    // Null throughout when the course has been withdrawn under them,
+                    // which is the state the title above is already describing.
+                    Category = course?.Category,
+                    DeliveryMode = course?.DeliveryMode,
+                    DurationHours = course?.DurationHours,
+                    CourseUrl = course?.CourseUrl,
+                    VideoUrl = course?.VideoUrl,
+                    Instructor = course?.Instructor,
+                    Provider = course?.Provider,
+                    StartsOn = course?.StartsOn,
+                    EndsOn = course?.EndsOn,
                     EmployeeId = row.EmployeeId,
                     EmployeeName = people.GetValueOrDefault(row.EmployeeId)?.Name,
                     DepartmentName =

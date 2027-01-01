@@ -49,8 +49,25 @@ public class DefaultAccessLevelsTests
         Assert.All(permissions, permission =>
         {
             Assert.True(permission.Access, permission.Module);
-            Assert.Equal(6, permission.Actions.Count);
+
+            // Every action there is, counted off the enum rather than written down:
+            // Administer was added to the set and this test was the only thing holding
+            // the old figure, which is exactly the drift it exists to catch.
+            Assert.Equal(
+                Enum.GetValues<PermissionAction>().Length, permission.Actions.Count);
         });
+    }
+
+    // Nine endpoints are gated on Administer — the sickness and workforce-risk
+    // decisions, access levels, and finishing an exit. Until it was in this set no
+    // seeded level held it, so all nine were the account owner's alone and every HR
+    // Admin saw a refusal on a button their own screen offered them.
+    [Fact]
+    public void HrAdminMayAdministerTheModulesItHolds()
+    {
+        Assert.All(
+            DefaultAccessLevels.PermissionsFor(Role.HrAdmin).Where(level => level.Access),
+            permission => Assert.Contains(PermissionAction.Administer, permission.Actions));
     }
 
     [Fact]

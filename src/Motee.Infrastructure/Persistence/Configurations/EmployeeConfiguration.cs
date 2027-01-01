@@ -26,6 +26,7 @@ internal sealed class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
         builder.Property(employee => employee.StartingSalary).HasPrecision(18, 4);
         builder.Property(employee => employee.StartingSalaryCurrency).HasMaxLength(3);
         builder.Property(employee => employee.WorkEmail).HasMaxLength(320);
+        builder.Property(employee => employee.PersonalEmail).HasMaxLength(320);
         builder.Property(employee => employee.Phone).HasMaxLength(50);
         builder.Property(employee => employee.JobTitle).HasMaxLength(150);
         builder.Property(employee => employee.Title).HasMaxLength(20);

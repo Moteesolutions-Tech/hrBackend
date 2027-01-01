@@ -31,6 +31,19 @@ public class RefreshToken
     // successor means the value leaked, and the whole chain is revoked.
     public Guid? ReplacedByTokenId { get; set; }
 
+    // Which sign-in this token belongs to, the same value for every token in a
+    // rotation chain.
+    //
+    // The row's own id cannot answer that: refreshing replaces the row, so an access
+    // token naming one would stop naming anything fifteen minutes later. This is what
+    // the access token's sid claim carries, and what lets the device list say which
+    // row is the device reading it - which it used to guess from the browser string
+    // and the address, marking the wrong row when somebody signed in twice from one
+    // browser, so revoking "the other session" signed out the one they were using.
+    //
+    // Nullable only for rows written before the column existed.
+    public Guid? SessionId { get; set; }
+
     public string? CreatedByIp { get; set; }
 
     // What the security screen names the device with. Without it every row in

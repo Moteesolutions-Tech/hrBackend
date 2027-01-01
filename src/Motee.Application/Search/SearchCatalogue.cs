@@ -41,7 +41,7 @@ public enum SearchKind
     // Narrowed to what is published, which is what the whole company may read.
     Knowledge,
 
-    // Narrowed to the caller's own tickets.
+    // The queue for whoever works it, and the caller's own tickets for everybody else.
     Ticket,
 
     // Narrowed by the module's own scope, and for whoever holds none of it, to the
@@ -110,15 +110,20 @@ public static class SearchCatalogue
             Group = "Knowledge Base",
         },
 
-        // The caller's own tickets. Narrowed by being read through MineAsync rather
-        // than by a scope, for the same reason announcements are read through the
-        // feed: the module already knows what "mine" means, and working it out a
-        // second time here is the copy that drifts.
+        // Two readers behind one kind, chosen by whether the caller holds the module.
+        //
+        // It used to be MineAsync and nothing else, on the reasoning that the module
+        // already knows what "mine" means. True, and it made search useless to the
+        // people who work the queue: an agent looking for the ticket a colleague
+        // mentioned found nothing, because it was not theirs. The ScopeModule is what
+        // separates the two — whoever holds it searches the queue, and everybody else
+        // still gets their own tickets and no more.
         new SearchableKind
         {
             Key = "ticket",
             Kind = SearchKind.Ticket,
             Group = "Help Desk",
+            ScopeModule = "workspace.helpdesk",
         },
 
         // The only kind that carries a ScopeModule for the opposite reason to documents.

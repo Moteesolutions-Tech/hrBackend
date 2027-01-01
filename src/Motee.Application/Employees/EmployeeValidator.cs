@@ -1,4 +1,5 @@
 using FluentValidation;
+using Motee.Domain.Employees;
 
 namespace Motee.Application.Employees;
 
@@ -22,11 +23,22 @@ public sealed class EmployeeValidator : AbstractValidator<EmployeeRequest>
             .MaximumLength(320)
             .EmailAddress().WithMessage("Enter a valid email address.");
 
-        // The form asks for at least 7 digits.
+        // Checked when there is one, not demanded. An invited or imported person is
+        // created with a blank number by design, and requiring one here meant HR could
+        // not change their department until somebody invented a phone number for them.
+        // A missing number is a gap the data-quality and profile-completion reports
+        // already raise; it is not a reason to refuse every other edit.
         RuleFor(request => request.Phone)
-            .NotEmpty().WithMessage("Phone number is required.")
             .MinimumLength(7).WithMessage("Enter at least 7 digits.")
-            .MaximumLength(50);
+            .MaximumLength(50)
+            .When(request => !string.IsNullOrWhiteSpace(request.Phone));
+
+        // Optional, and never the sign-in address. Recorded so there is somewhere to
+        // send a P45 or a reference once the work mailbox is closed.
+        RuleFor(request => request.PersonalEmail)
+            .MaximumLength(320)
+            .EmailAddress().WithMessage("Enter a valid personal email address.")
+            .When(request => !string.IsNullOrWhiteSpace(request.PersonalEmail));
 
         RuleFor(request => request.JobTitle)
             .NotEmpty().WithMessage("Job title is required.")
@@ -102,7 +114,16 @@ public sealed class IdentityDocumentsValidator : AbstractValidator<IdentityDocum
 {
     public IdentityDocumentsValidator()
     {
-        RuleFor(request => request.NationalIdNumber).MaximumLength(50);
+        RuleFor(request => request.NationalIdNumber)
+            .MaximumLength(50)
+
+            // Shape only, and only what could be neither country's number: one column
+            // serves Nigeria's NIN and the UK's National Insurance number, and this
+            // validator has no tenant to ask which. A mistyped NI number was accepted
+            // as fifty characters of anything and surfaced months later, on the first
+            // RTI submission, as a figure HMRC cannot match to a person.
+            .Must(value => NationalIdentifiers.Problem(value) is null)
+            .WithMessage(NationalIdentifiers.Malformed);
         RuleFor(request => request.TaxIdNumber).MaximumLength(50);
         RuleFor(request => request.PensionId).MaximumLength(50);
         RuleFor(request => request.HousingFundNumber).MaximumLength(50);

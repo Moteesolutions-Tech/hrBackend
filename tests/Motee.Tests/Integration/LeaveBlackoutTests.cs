@@ -218,7 +218,9 @@ public class LeaveBlackoutTests(PostgresFixture fixture)
 
         LeaveBlackoutResult result = await BlackoutAsync(provider, typeIds: []);
 
-        Assert.Equal(LeavePolicyOutcome.InvalidRule, result.Outcome);
+        // Its own outcome, so the refusal can say which rule. Shared with the
+        // entitlement rules, a blackout was refused with advice about carry-over caps.
+        Assert.Equal(LeavePolicyOutcome.NoLeaveTypes, result.Outcome);
     }
 
     // "The warehouse cannot take December off, but head office can" is the ordinary shape
@@ -281,7 +283,7 @@ public class LeaveBlackoutTests(PostgresFixture fixture)
 
         LeaveBlackoutResult result = await BlackoutAsync(provider, fromDay: 42, toDay: 28);
 
-        Assert.Equal(LeavePolicyOutcome.InvalidRule, result.Outcome);
+        Assert.Equal(LeavePolicyOutcome.EndsBeforeItStarts, result.Outcome);
     }
 
     // A blackout naming a type that does not exist here would sit in the list blocking

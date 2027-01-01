@@ -281,7 +281,11 @@ internal sealed class HeadcountService(
                 total,
                 null,
                 null),
-            Gender = Tally(inPost, person => person.Gender, total, null, null),
+            // Labelled, not the stored token. Every other series here is printed as it
+            // arrives — "Engineering", "35–44", "Contract" — and the chart prints this one
+            // the same way, so "non_binary" on the screen is what the reader gets. The
+            // record itself still hands back the token, which is what a client matches on.
+            Gender = Tally(inPost, person => Genders.Label(person.Gender), total, null, null),
             Grade = Tally(inPost, person => person.Grade, total, null, null),
             Location = Tally(
                 inPost,

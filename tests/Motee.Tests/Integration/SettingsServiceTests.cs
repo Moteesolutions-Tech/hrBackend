@@ -1008,6 +1008,85 @@ public class SettingsServiceTests(PostgresFixture fixture)
         Assert.Equal(RefreshOutcome.Revoked, refreshed.Outcome);
     }
 
+    // Which row is "this device", with two sign-ins the old rule could not tell apart.
+    //
+    // It matched on the browser string and the IP address, and this fixture's requests
+    // all carry the same pair - as two tabs on one laptop do. So it marked whichever row
+    // came back first, and revoking the other one signed out the session doing the
+    // revoking. Matched on the token's own sid now, which names the sign-in.
+    [SkippableFact]
+    public async Task TheDeviceReadingTheListIsTheOneMarkedCurrent()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid laptop = Guid.NewGuid();
+        Guid phone = Guid.NewGuid();
+
+        IRefreshTokenService tokens = Resolve<IRefreshTokenService>(provider);
+
+        await tokens.IssueAsync(_ownerUserId, _tenantId, "127.0.0.1", laptop);
+        await tokens.IssueAsync(_ownerUserId, _tenantId, "127.0.0.1", phone);
+
+        PostgresFixture.StubRequestContext request =
+            provider.GetRequiredService<PostgresFixture.StubRequestContext>();
+
+        request.SessionId = phone.ToString();
+
+        IReadOnlyList<DeviceSessionDto> sessions = await Security(provider).SessionsAsync();
+
+        Assert.Equal(2, sessions.Count);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Guid phoneToken = (await read.RefreshTokens
+            .AsNoTracking()
+            .FirstAsync(token => token.SessionId == phone)).Id;
+
+        Assert.Equal(phoneToken, Assert.Single(sessions, session => session.IsCurrent).Id);
+
+        // And it follows the caller rather than the row: reading the same list from the
+        // laptop marks the laptop.
+        request.SessionId = laptop.ToString();
+
+        Guid laptopToken = (await read.RefreshTokens
+            .AsNoTracking()
+            .FirstAsync(token => token.SessionId == laptop)).Id;
+
+        Assert.Equal(
+            laptopToken,
+            Assert.Single(await Security(provider).SessionsAsync(), s => s.IsCurrent).Id);
+    }
+
+    // A refresh replaces the row, and the session has to survive it - otherwise "this
+    // device" goes blank every fifteen minutes, which is what the old guess was working
+    // around.
+    [SkippableFact]
+    public async Task RefreshingKeepsTheSessionItBelongsTo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid laptop = Guid.NewGuid();
+
+        IssuedRefreshToken issued = await Resolve<IRefreshTokenService>(provider)
+            .IssueAsync(_ownerUserId, _tenantId, "127.0.0.1", laptop);
+
+        RefreshResult refreshed = await Resolve<IRefreshTokenService>(provider)
+            .RotateAsync(issued.Value, "127.0.0.1");
+
+        Assert.Equal(RefreshOutcome.Valid, refreshed.Outcome);
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().SessionId =
+            laptop.ToString();
+
+        DeviceSessionDto device = Assert.Single(await Security(provider).SessionsAsync());
+
+        Assert.True(device.IsCurrent);
+    }
+
     [SkippableFact]
     public async Task RevokingADeviceTwiceIsStillDone()
     {

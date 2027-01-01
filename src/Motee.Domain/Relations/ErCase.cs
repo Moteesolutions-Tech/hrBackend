@@ -614,18 +614,37 @@ public static class CaseAccess
                 || row.AppealReviewerEmployeeId == viewer);
     }
 
+    // Who may read one note, stated in full rather than left half to the caller.
+    //
+    // The service used to let anybody who was not the subject past, and relied on the
+    // controller's permission attribute to mean "this is HR". That worked while HR was
+    // the only door onto a case. It was wrong twice: an investigator who is a line
+    // manager rather than HR read HR-only notes, and the person a note was shared with
+    // could not read it at all, because the only route to the detail needed a grant
+    // they do not hold.
     public static bool CanSeeNote(
         NoteVisibility visibility,
         bool isSubject,
-        bool isCaseTeam) =>
-        visibility switch
+        bool isCaseTeam,
+        bool holdsModule)
+    {
+        // The person a case is about reads what was shared with them and nothing more,
+        // whatever else they hold. An HR admin can be the subject of a case, and the
+        // register is not a way round their own file.
+        if (isSubject)
         {
-            NoteVisibility.EmployeeVisible => isSubject || isCaseTeam,
-            NoteVisibility.CaseTeam => isCaseTeam,
+            return visibility == NoteVisibility.EmployeeVisible;
+        }
 
-            // HR only: neither the person it is about nor the wider case team.
-            _ => false,
+        return visibility switch
+        {
+            NoteVisibility.EmployeeVisible or NoteVisibility.CaseTeam =>
+                isCaseTeam || holdsModule,
+
+            // HR only. Nobody reaches this through their own route.
+            _ => holdsModule,
         };
+    }
 }
 
 // Which side of the register a kind of case sits on.

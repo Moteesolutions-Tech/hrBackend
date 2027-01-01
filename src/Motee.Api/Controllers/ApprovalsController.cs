@@ -180,10 +180,32 @@ public class ApprovalsController(IApprovalService approvals) : ApiControllerBase
         CancellationToken cancellationToken) =>
         Respond(await approvals.CancelAsync(id, request?.Reason, cancellationToken));
 
+    // Taking back a request you raised yourself.
+    //
+    // Behind Authorize rather than the queue's Edit privilege, because the narrowing is
+    // the service's: it refuses anything the caller did not submit. Without this an
+    // employee could raise a request and never withdraw it, and the only way out was to
+    // ask an approver to refuse something nobody wanted decided.
+    [HttpPost("mine/{id:guid}/cancel")]
+    [Authorize]
+    [ProducesResponseType<ApprovalDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> WithdrawMine(
+        Guid id,
+        [FromBody] CancelApprovalRequest? request,
+        CancellationToken cancellationToken) =>
+        Respond(await approvals.WithdrawMineAsync(id, request?.Reason, cancellationToken));
+
+    // The engine's own sentence when it has one, and the category otherwise. "No head is
+    // recorded for this department" is what somebody can act on; "that approval chain has
+    // no steps to run" sends them to look at the wrong thing.
     private IActionResult Respond(ApprovalResult result) =>
         result.Succeeded
             ? Ok(result.Approval!, "Approval updated.")
-            : Failure<ApprovalDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            : Failure<ApprovalDto>(
+                StatusFor(result.Outcome),
+                string.IsNullOrWhiteSpace(result.Reason)
+                    ? MessageFor(result.Outcome)
+                    : result.Reason);
 
     private static string StatusFor(ApprovalOutcome outcome) => outcome switch
     {
@@ -191,6 +213,16 @@ public class ApprovalsController(IApprovalService approvals) : ApiControllerBase
         ApprovalOutcome.NotTheApprover or ApprovalOutcome.OwnRequest =>
             MoteeStatusCodes.Forbidden,
         ApprovalOutcome.NotAllowed or ApprovalOutcome.Unstartable => MoteeStatusCodes.Conflict,
+
+        // The five refusals about what came with the request. Every one of them was
+        // falling through to the 500 below, so a chain that insists on a fit note told
+        // the person who had it that the server had broken.
+        ApprovalOutcome.AttachmentRequired
+            or ApprovalOutcome.AttachmentNotAllowed
+            or ApprovalOutcome.SignatureRequired
+            or ApprovalOutcome.SubmitterSignatureRequired
+            or ApprovalOutcome.SignatureNotAllowed => MoteeStatusCodes.InvalidRequest,
+
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -208,6 +240,15 @@ public class ApprovalsController(IApprovalService approvals) : ApiControllerBase
             "This request is about you, so somebody else has to decide it.",
         ApprovalOutcome.NotAllowed => "That is not possible for this approval in its current state.",
         ApprovalOutcome.Unstartable => "That approval chain has no steps to run.",
+        ApprovalOutcome.AttachmentRequired =>
+            "This request has to have something attached before it can be submitted.",
+        ApprovalOutcome.AttachmentNotAllowed =>
+            "This request does not take attachments, or one of the files sent is not one.",
+        ApprovalOutcome.SignatureRequired =>
+            "This step has to be signed before it can be approved.",
+        ApprovalOutcome.SubmitterSignatureRequired =>
+            "This request has to be signed before it can be submitted.",
+        ApprovalOutcome.SignatureNotAllowed => "That file is not a signature.",
         _ => "Could not update the approval.",
     };
 }

@@ -62,7 +62,7 @@ public class TasksController(ITaskService tasks) : ApiControllerBase
         TaskItemRequest request,
         CancellationToken cancellationToken)
     {
-        TaskResult result = await tasks.CreateAsync(request, cancellationToken);
+        TaskResult result = await tasks.CreateAsync(request, Caller(), cancellationToken);
 
         return result.Succeeded
             ? CreatedEnvelope(result.Task!, "Task added.")

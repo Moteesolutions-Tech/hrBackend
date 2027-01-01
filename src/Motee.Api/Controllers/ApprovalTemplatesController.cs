@@ -125,8 +125,14 @@ public class ApprovalTemplatesController(IApprovalTemplateService templates) : A
             "Approvals have run against this template, so it cannot be deleted. "
             + "Deactivate it instead.",
         ApprovalTemplateOutcome.NoSteps => "An approval chain needs at least one step.",
+        // Both the step's own level and its fallback's. They share an outcome because
+        // they are the same fault — a step pointing at a level that is not there — and
+        // the message has to name both controls or it sends somebody to check the one
+        // they got right.
         ApprovalTemplateOutcome.RoleMissing =>
-            "A step set to Role must name an access level that exists.",
+            "A step set to Role must name an access level that exists, and so must a step "
+            + "that falls to a role when its approver is away. A step set to escalate "
+            + "needs at least one level to escalate through.",
         ApprovalTemplateOutcome.StaleVersion => StaleRecord,
         _ => "Could not save the approval template.",
     };

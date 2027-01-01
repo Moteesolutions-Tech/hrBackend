@@ -7,10 +7,16 @@ public interface IRefreshTokenService
     // The company is explicit, like it is on ISessionIssuer and for the same reason: an
     // account can belong to several, and a refresh must put the caller back where the
     // session was rather than where the account row points.
+    //
+    // sessionId names the sign-in. Passed in by ISessionIssuer, because the access
+    // token issued alongside has to carry the same value in its sid claim; left out
+    // anywhere the caller is only minting a refresh token, where one is generated here
+    // so the row always names a session.
     Task<IssuedRefreshToken> IssueAsync(
         Guid userId,
         Guid tenantId,
         string? createdByIp,
+        Guid? sessionId = null,
         CancellationToken cancellationToken = default);
 
     Task<RefreshResult> RotateAsync(

@@ -81,6 +81,56 @@ public class CompanyServiceTests(PostgresFixture fixture)
         Assert.Equal("https://acme.test", profile.Website);
     }
 
+    // The registered office, which is not the head office. A company with no branches
+    // had nowhere at all to record an address, and in the UK the address on the
+    // certificate is routinely the accountant's rather than a site anybody occupies.
+    [SkippableFact]
+    public async Task TheRegisteredOfficeIsSavedOnTheCompany()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        CompanyResult<CompanyProfileDto> saved = await Company(provider).SaveProfileAsync(
+            new CompanyProfileRequest
+            {
+                Name = "Acme",
+                RegisteredAddress = "12 Marina Road, Lagos Island, Lagos",
+            });
+
+        Assert.True(saved.Succeeded, $"{saved.Outcome} / {saved.Refusal}");
+        Assert.Equal(
+            "12 Marina Road, Lagos Island, Lagos", saved.Value!.RegisteredAddress);
+
+        // No branch is marked Headquarters, so the head-office address is still null -
+        // which is the case that used to leave a company with no address anywhere.
+        Assert.Null(saved.Value.Address);
+
+        Assert.Equal(
+            "12 Marina Road, Lagos Island, Lagos",
+            (await Company(provider).ProfileAsync()).RegisteredAddress);
+    }
+
+    // Refused rather than truncated: an address cut in half is wrong in a way nobody
+    // notices until it is printed on a contract.
+    [SkippableFact]
+    public async Task AnOverlongRegisteredOfficeIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        CompanyResult<CompanyProfileDto> saved = await Company(provider).SaveProfileAsync(
+            new CompanyProfileRequest
+            {
+                Name = "Acme",
+                RegisteredAddress = new string('x', 501),
+            });
+
+        Assert.False(saved.Succeeded);
+        Assert.Equal(VerificationRefusal.AddressTooLong, saved.Refusal);
+    }
+
     // The address comes from the site everybody works at, not a box typed
     // beside it — branches already hold address lines, city, region and
     // country.

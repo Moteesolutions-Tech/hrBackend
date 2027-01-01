@@ -445,30 +445,25 @@ internal sealed class SurveyService(
             .Where(survey => survey.Status == SurveyStatus.Active)
             .ToListAsync(cancellationToken);
 
-        List<Guid> answered = await dbContext.SurveyResponses
-            .AsNoTracking()
-            .Where(row => row.RespondentEmployeeId == me)
-            .Select(row => row.SurveyId)
-            .ToListAsync(cancellationToken);
-
         Respondent? who = await RespondentAsync(me, cancellationToken);
 
-        List<Survey> open = [];
+        List<Survey> asked = [];
 
         foreach (Survey survey in active)
         {
-            if (answered.Contains(survey.Id))
-            {
-                continue;
-            }
-
             if (who is not null && await IsInAudienceAsync(survey, who, cancellationToken))
             {
-                open.Add(survey);
+                asked.Add(survey);
             }
         }
 
-        return await DescribeAsync(open, cancellationToken);
+        // Answered ones included, not filtered out.
+        //
+        // Every survey this person was asked, with haveIAnswered saying which are done —
+        // the screen splits on that flag and its "Answered" tab had nothing to show,
+        // because the one route that could have filled it dropped exactly those rows.
+        // Somebody who has replied also has no way to see what they replied to.
+        return await DescribeAsync(asked, cancellationToken);
     }
 
     public async Task<SurveyResult> RespondAsync(

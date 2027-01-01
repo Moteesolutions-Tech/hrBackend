@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Motee.Api.Contracts;
+using Motee.Application.Auth;
 
 namespace Motee.Api.Http;
 
@@ -128,14 +129,26 @@ internal static class RateLimitSetup
         return services;
     }
 
+    // Who to count against. The signed-in account where there is one, and the address
+    // otherwise.
+    //
+    // Partitioning by address is the only option for an anonymous caller, and it is the
+    // blunt part: a whole office, or a whole city on a mobile network, arrives from one
+    // carrier-grade NAT address, so a per-address limit throttles the office. Once a
+    // request carries a token there is a better answer, and counting an authenticated
+    // caller against their own account means one busy person cannot spend everybody
+    // else's budget.
+    //
     // The resolved client address, not the socket's — ForwardedHeaders has already run,
     // so behind nginx this is the visitor rather than the proxy. Reading the connection
     // directly is the mistake that makes every caller share one partition, turning a
     // per-client limit into a global one that the first burst exhausts for everybody.
     private static string ClientKey(HttpContext context) =>
-        context.Items[RequestContextKeys.IpAddress] as string
-        ?? context.Connection.RemoteIpAddress?.ToString()
-        ?? "unknown";
+        context.User.FindFirst(MoteeClaimTypes.Subject)?.Value is string subject
+            ? "user:" + subject
+            : context.Items[RequestContextKeys.IpAddress] as string
+                ?? context.Connection.RemoteIpAddress?.ToString()
+                ?? "unknown";
 
     private static readonly JsonSerializerOptions JsonOptions =
         new(JsonSerializerDefaults.Web);

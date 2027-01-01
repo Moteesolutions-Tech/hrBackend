@@ -173,6 +173,14 @@ internal sealed class AuditSaveChangesInterceptor(
                 ? null
                 : action == AuditAction.Create ? 201 : 200,
 
+            // Time up to this commit, for the same reason the status is knowable here:
+            // the row only exists because the change did. Not the whole request — the
+            // response is still being written — and the screen says "took" rather than
+            // claiming otherwise.
+            DurationMs = requestContext.Elapsed is TimeSpan elapsed
+                ? (int)Math.Clamp(elapsed.TotalMilliseconds, 0, int.MaxValue)
+                : null,
+
             IpAddress = requestContext.IpAddress,
             UserAgent = requestContext.UserAgent,
             CorrelationId = requestContext.CorrelationId,

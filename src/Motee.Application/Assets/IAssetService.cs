@@ -115,6 +115,11 @@ public sealed record AssetRequest
     // Only read when the asset is created through the employee wizard, where the
     // holder is the person being onboarded.
     public DateOnly? AssignedDate { get; init; }
+
+    // The id of a file uploaded first, not the picture itself. Overwritten like every
+    // other field here, so an edit has to send back the id it was given - the screen
+    // already round-trips the value it loaded.
+    public Guid? PhotoFileId { get; init; }
 }
 
 public sealed record AssignAssetRequest
@@ -195,6 +200,10 @@ public sealed record MyAssetDto
 
     public DateOnly? AssignedDate { get; init; }
 
+    public Guid? PhotoFileId { get; init; }
+
+    public string? PhotoUrl { get; init; }
+
     public required AssetStatus Status { get; init; }
 }
 
@@ -222,6 +231,11 @@ public sealed record AssetDto
     public DateOnly? AssignedDate { get; init; }
 
     public string? Notes { get; init; }
+
+    public Guid? PhotoFileId { get; init; }
+
+    // Signed on read and good for an hour, never stored. See AvatarLinker.
+    public string? PhotoUrl { get; init; }
 
     public required AssetStatus Status { get; init; }
 

@@ -473,16 +473,18 @@ internal sealed class AnnouncementService(
         IReadOnlyList<Person> everybody) =>
         [.. everybody.Where(person => Reaches(announcement, person, everybody))];
 
-    // Everyone who could be reached, in one trip. Active only: somebody who has
-    // left is not outstanding on an acknowledgement, and counting them would
-    // leave a chase list nobody can ever clear.
+    // Everyone who could be reached, in one trip. In post rather than Active:
+    // somebody who has left is not outstanding on an acknowledgement, and counting
+    // them would leave a chase list nobody can ever clear - but somebody on
+    // probation is at their desk, and reading Active alone meant every new starter
+    // saw an empty noticeboard for their first six months.
     private async Task<IReadOnlyList<Person>> PeopleAsync(CancellationToken cancellationToken)
     {
         Dictionary<Guid, string> departments = await DepartmentsAsync(cancellationToken);
 
         List<Person> people = await dbContext.Employees
             .AsNoTracking()
-            .Where(employee => employee.Status == EmployeeStatus.Active)
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status))
             .Select(employee => new Person(
                 employee.Id,
                 employee.FirstName + " " + employee.LastName,

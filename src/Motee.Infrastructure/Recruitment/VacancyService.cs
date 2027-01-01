@@ -505,6 +505,13 @@ internal sealed class VacancyService(
         // have already been given.
         vacancy.Reference ??= await NextReferenceAsync(today.Year, cancellationToken);
 
+        // And the link people apply through, minted here for the same reason and on the
+        // same terms. Only the reset route used to mint one, so a published vacancy had
+        // nowhere to send applicants until somebody pressed Reset on a link that did not
+        // exist — and the screen hides that button until there is one. Published with no
+        // way to apply is the one state a live vacancy must not be in.
+        vacancy.PublicToken ??= PublicVacancyService.NewToken();
+
         vacancy.Status = VacancyStatus.Open;
         vacancy.PublishedAt ??= now;
 

@@ -233,7 +233,14 @@ public class DiversityServiceTests(PostgresFixture fixture)
     // than "erase it". Clearing is done by choosing to decline, which is an
     // answer.
     [SkippableFact]
-    public async Task AnAnswerLeftOutOfTheRequestIsNotErased()
+    // The request is the whole form, so a question sent back blank is cleared.
+    //
+    // It used to be a merge - absent left the old answer in place - which read
+    // reasonably until somebody tried to take an answer back. Every field null returned
+    // 200 and the words "your answers are saved" while every answer stayed exactly where
+    // it was, and there was no other route. An answer about somebody's disability or
+    // religion that cannot be withdrawn is not one they can safely give.
+    public async Task AnAnswerSentBackBlankIsCleared()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -247,10 +254,44 @@ public class DiversityServiceTests(PostgresFixture fixture)
         DiversityResult second = await Diversity(provider).DeclareAsync(
             new DiversityRequest { Religion = "No religion" });
 
-        Assert.Equal(
-            "White",
+        Assert.Null(
             Assert.Single(second.Form!.Categories, c => c.Field == DiversityField.Ethnicity)
                 .Answer);
+
+        Assert.Equal(
+            "No religion",
+            Assert.Single(second.Form.Categories, c => c.Field == DiversityField.Religion)
+                .Answer);
+    }
+
+    // Withdrawal, which is the whole point of the above.
+    [SkippableFact]
+    public async Task EverythingBlankWithdrawsTheDeclarationAltogether()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid cara = await HireAsync(provider, "Cara");
+        await ActAsAsync(provider, cara, "cara");
+
+        await Diversity(provider).DeclareAsync(
+            new DiversityRequest { Ethnicity = "White", Religion = "Christian" });
+
+        DiversityResult withdrawn = await Diversity(provider)
+            .DeclareAsync(new DiversityRequest());
+
+        Assert.True(withdrawn.Succeeded, withdrawn.Outcome.ToString());
+
+        // Back to never having answered: not a row of nulls, which would still say
+        // they declared, and would still be theirs held on file.
+        Assert.Null(withdrawn.Form!.DeclaredAt);
+        Assert.All(withdrawn.Form.Categories, category => Assert.Null(category.Answer));
+
+        Assert.Null((await Diversity(provider).MineAsync()).DeclaredAt);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.False(await read.DiversityDeclarations.AnyAsync(row => row.EmployeeId == cara));
     }
 
     [SkippableFact]

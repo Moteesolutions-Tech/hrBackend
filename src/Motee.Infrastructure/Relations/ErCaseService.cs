@@ -84,6 +84,29 @@ internal sealed class ErCaseService(
         return await PageAsync(cases, query, cancellationToken);
     }
 
+    public async Task<CaseDto?> MineByIdAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return null;
+        }
+
+        ErCase? row = await dbContext.ErCases
+            .AsNoTracking()
+            .FirstOrDefaultAsync(found => found.Id == id, cancellationToken);
+
+        // The same reach MineAsync uses, so the list and the detail cannot disagree: a
+        // case they raised is always theirs, and a restricted case about them is not.
+        bool mine = row is not null
+            && (row.RaisedByEmployeeId == me
+                || (row.SubjectEmployeeId == me
+                    && row.ConfidentialityLevel != ConfidentialityLevel.Restricted));
+
+        return mine ? await DescribeAsync(row!, holdsModule: false, cancellationToken) : null;
+    }
+
     // Reach on top of confidentiality rather than instead of it. The two narrow
     // different things — one asks whether this caller's scope covers the person, the
     // other whether a restricted case is theirs to see — and a case has to clear both.
@@ -119,7 +142,7 @@ internal sealed class ErCaseService(
         Guid? me = await currentEmployee.IdAsync(cancellationToken);
 
         return CaseAccess.CanSee(row, me, holdsModule: true)
-            ? await DescribeAsync(row, cancellationToken)
+            ? await DescribeAsync(row, holdsModule: true, cancellationToken)
             : null;
     }
 
@@ -220,7 +243,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> UpdateAsync(
@@ -255,7 +278,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> MoveAsync(
@@ -290,7 +313,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> ArchiveAsync(
@@ -387,7 +410,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> RemoveNoteAsync(
@@ -415,7 +438,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> RecordMeetingAsync(
@@ -475,7 +498,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> RemoveMeetingAsync(
@@ -503,7 +526,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<CaseResult> AttachEvidenceAsync(
@@ -559,7 +582,7 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     public async Task<FileContent?> OpenEvidenceAsync(
@@ -619,7 +642,7 @@ internal sealed class ErCaseService(
         await files.DeleteAsync(
             evidence.StoredFileId, Viewer.Everything, cancellationToken);
 
-        return CaseResult.Ok(await DescribeAsync(row, cancellationToken));
+        return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
     // The case's history: what the change tracker recorded about the case
@@ -1020,6 +1043,8 @@ internal sealed class ErCaseService(
                 MeetingCount = meetings.GetValueOrDefault(row.Id),
                 EvidenceCount = row.EvidenceCount,
                 WitnessCount = row.Witnesses.Count,
+                Description = row.Description,
+                Witnesses = [.. row.Witnesses],
                 ArchivedAt = row.ArchivedAt,
                 UpdatedAt = row.UpdatedAt,
             }),
@@ -1034,8 +1059,12 @@ internal sealed class ErCaseService(
             .Select(group => new { CaseId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.CaseId, row => row.Count, cancellationToken);
 
+    // holdsModule says which door this read came through: the HR register, whose
+    // routes carry the permission attribute, or the person's own. It decides which
+    // notes come back and nothing else.
     private async Task<CaseDto> DescribeAsync(
         ErCase row,
+        bool holdsModule,
         CancellationToken cancellationToken)
     {
         Guid? me = await currentEmployee.IdAsync(cancellationToken);
@@ -1118,12 +1147,14 @@ internal sealed class ErCaseService(
             AppealGrounds = row.AppealGrounds,
             RetentionPeriod = row.RetentionPeriod,
 
-            // An HR-only note never reaches the person the case is about.
+            // An HR-only note never reaches the person the case is about, and now never
+            // reaches an investigator who is not HR either. An employee-visible one
+            // does reach them, which is what "shared" was always meant to mean.
             Notes =
             [
                 .. notes
-                    .Where(note => !isSubject || isCaseTeam
-                        || CaseAccess.CanSeeNote(note.Visibility, isSubject, isCaseTeam))
+                    .Where(note => CaseAccess.CanSeeNote(
+                        note.Visibility, isSubject, isCaseTeam, holdsModule))
                     .Select(note => new CaseNoteDto
                     {
                         Id = note.Id,

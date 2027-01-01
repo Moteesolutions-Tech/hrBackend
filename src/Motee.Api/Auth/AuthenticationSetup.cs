@@ -30,6 +30,16 @@ internal static class AuthenticationSetup
                 {
                     ValidateIssuerSigningKey = true,
                     ValidateLifetime = true,
+
+                    // Thirty seconds, not the five minutes .NET defaults to.
+                    //
+                    // Unset, a company that sets its session timeout to fifteen minutes
+                    // gets twenty: the handler accepts an expired token for another five
+                    // on top of whatever the policy says. A signed-out device kept
+                    // working for the difference, which makes the setting a lie and the
+                    // sign-out not a sign-out. Thirty seconds is left for clock drift
+                    // between the app servers that mint and validate these.
+                    ClockSkew = TimeSpan.FromSeconds(30),
                     ValidateIssuer = false,
                     ValidateAudience = false,
                     NameClaimType = MoteeClaimTypes.Subject,

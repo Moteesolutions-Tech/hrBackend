@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Employees;
@@ -71,6 +72,59 @@ internal sealed class EmployeeInvitationService(
             return InviteResult.Failed(EmployeeOutcome.DuplicateEmail);
         }
 
+        // Everything below commits together or not at all.
+        //
+        // Six separate saves used to run here — the employee, their opening salary, the
+        // pay history row, the filed documents and the join token — and a failure in any
+        // of them left the earlier ones in the database. The symptom was a 500 on
+        // sending a hire to onboarding, followed for ever after by "could not create
+        // their employee record": the record was already there, created by the call that
+        // failed, and nothing could get past it.
+        //
+        // Opened only when nobody above us has one. SendToOnboardingAsync wraps this
+        // call and its own candidate update in a transaction of its own, and a second
+        // Begin on the same connection is refused.
+        bool ours = dbContext.Database.CurrentTransaction is null;
+
+        IDbContextTransaction? transaction = ours
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        try
+        {
+            InviteResult result = await WriteAsync(request, existing, cancellationToken);
+
+            if (!result.Succeeded && transaction is not null)
+            {
+                // A refusal is not an exception, and the rows written before it are
+                // still rows. CreateAsync refusing a duplicate email after the access
+                // level check passed is the ordinary case.
+                await transaction.RollbackAsync(cancellationToken);
+
+                return result;
+            }
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            return result;
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
+    }
+
+    private async Task<InviteResult> WriteAsync(
+        InviteRequest request,
+        ApplicationUser? existing,
+        CancellationToken cancellationToken)
+    {
         // The employee record exists immediately so the person appears in the
         // pipeline as Pending, whether or not they ever open the link.
         EmployeeResult created = await employees.CreateAsync(
@@ -454,6 +508,22 @@ internal sealed class EmployeeInvitationService(
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    // The company an employee belongs to, for the invitation mail.
+    //
+    // Read from the employee's own tenant rather than from the current one, and with
+    // the filters off: an invitation is issued inside a request that has a tenant, but
+    // the employee row is the thing being invited and its tenant is the authority.
+    private Task<string?> CompanyOfAsync(Guid employeeId, CancellationToken cancellationToken) =>
+        dbContext.Employees
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(employee => employee.Id == employeeId)
+            .SelectMany(employee => dbContext.Tenants
+                .IgnoreQueryFilters()
+                .Where(tenant => tenant.Id == employee.TenantId)
+                .Select(tenant => tenant.Name))
+            .FirstOrDefaultAsync(cancellationToken);
+
     private async Task<string> IssueTokenAsync(
         Guid employeeId,
         string email,
@@ -503,6 +573,7 @@ internal sealed class EmployeeInvitationService(
                 ExpiresAt = InvitationPolicy.ExpiresAt(now),
                 Purpose = purpose,
                 AccountExists = accountExists,
+                CompanyName = await CompanyOfAsync(employeeId, cancellationToken),
             },
             new EmailAbout { Kind = EmailAbout.Invitation, Id = invitation.Id });
 

@@ -186,6 +186,20 @@ internal sealed class DocumentService(
             document.ReviewStatus == null
             || document.ReviewStatus == DocumentReviewStatus.Accepted);
 
+        // And somebody's own drawer is not the company's filing, accepted or not.
+        //
+        // Accepting a passport files it onto that person's record; it does not publish
+        // it to the register. This list is read with DirectReports scope and is narrowed
+        // by nothing else, so without this a line manager browsing company documents saw
+        // the identity papers of everybody in the company. Reached instead through the
+        // employee's own record and through the review queue, which is where somebody
+        // looking for one person's documents is already looking.
+        IQueryable<Guid> drawers = dbContext.DocumentFolders
+            .Where(folder => folder.OwnerEmployeeId != null)
+            .Select(folder => folder.Id);
+
+        source = source.Where(document => !drawers.Contains(document.FolderId));
+
         if (!query.IncludeTrashed)
         {
             source = source.Where(document => document.TrashedAt == null);
@@ -1336,17 +1350,31 @@ internal sealed class DocumentService(
 
     public async Task<PagedResult<DocumentDto>> ReviewsAsync(
         PagedQuery query,
+        DocumentReviewStatus? status = null,
         CancellationToken cancellationToken = default)
     {
-        IQueryable<HrDocument> waiting = dbContext.HrDocuments
+        // Waiting unless asked otherwise, so the queue is what it has always been.
+        // Accepted and Rejected are readable too: a decision that cannot be looked up
+        // afterwards leaves the screen's "recently decided" permanently empty, and the
+        // person who accepted a document with no way to see which one they accepted.
+        DocumentReviewStatus wanted = status ?? DocumentReviewStatus.AwaitingReview;
+
+        IQueryable<HrDocument> matching = dbContext.HrDocuments
             .AsNoTracking()
-            .Where(document => document.ReviewStatus == DocumentReviewStatus.AwaitingReview);
+            .Where(document => document.ReviewStatus == wanted);
 
-        int total = await waiting.CountAsync(cancellationToken);
+        int total = await matching.CountAsync(cancellationToken);
 
-        // Oldest first: a queue is worked from the end that has been waiting longest.
-        List<HrDocument> page = await waiting
-            .OrderBy(document => document.CreatedAt)
+        // Oldest first while they are waiting, because a queue is worked from the end
+        // that has waited longest. Decided ones read the other way round: "recently"
+        // means the newest decision first.
+        bool queue = wanted == DocumentReviewStatus.AwaitingReview;
+
+        IOrderedQueryable<HrDocument> ordered = queue
+            ? matching.OrderBy(document => document.CreatedAt)
+            : matching.OrderByDescending(document => document.ReviewedAt);
+
+        List<HrDocument> page = await ordered
             .ThenBy(document => document.Id)
             .Skip(query.Skip)
             .Take(query.PageSize)

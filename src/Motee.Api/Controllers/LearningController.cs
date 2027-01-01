@@ -202,6 +202,37 @@ public class LearningController(ILearningService learning) : ApiControllerBase
     public async Task<IActionResult> Mine(CancellationToken cancellationToken) =>
         Ok(await learning.MineAsync(cancellationToken));
 
+    // Putting themselves on a course from the catalogue.
+    //
+    // The catalogue is open to staff and the page offers an Enrol button, but enrolling
+    // needed Training Edit - the privilege for assigning courses to other people - so
+    // every employee who pressed it was refused while the page said "Enrolled!".
+    [HttpPost("mine/enrollments")]
+    [Authorize]
+    [ProducesResponseType<EnrollResult>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> EnrollMe(
+        SelfEnrollRequest request,
+        CancellationToken cancellationToken)
+    {
+        EnrollResult result = await learning.EnrollMineAsync(request.CourseId, cancellationToken);
+
+        return result.Succeeded
+            ? CreatedEnvelope(result, MessageFor(result))
+            : Failure<EnrollResult>(StatusFor(result.Outcome), ReasonFor(result.Refusal));
+    }
+
+    // How far through they are, saved by the player as they watch.
+    [HttpPatch("mine/{enrollmentId:guid}/progress")]
+    [Authorize]
+    [ProducesResponseType<EnrollmentDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> SetMyProgress(
+        Guid enrollmentId,
+        ProgressRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await learning.SetMyProgressAsync(enrollmentId, request, cancellationToken),
+            "Progress saved.");
+
     // The questions, and nowhere to read the answers.
     [HttpGet("mine/{enrollmentId:guid}/quiz")]
     [Authorize]

@@ -128,12 +128,17 @@ internal sealed class SessionIssuer(
             return null;
         }
 
+        // Minted here because both halves of the session have to carry it: the access
+        // token in its sid claim, the refresh token in its row.
+        Guid sessionId = Guid.NewGuid();
+
         AccessToken accessToken = accessTokens.Issue(new TokenSubject
         {
             UserId = row.UserId,
             Email = row.Email,
             TenantId = row.TenantId,
             EmployeeId = row.EmployeeId,
+            SessionId = sessionId,
             // Display only. Someone holding nothing gets an empty string rather than
             // a fallback role — they are not "read-only", they simply hold no level,
             // and the self-service floor is what reaches their own record.
@@ -142,8 +147,8 @@ internal sealed class SessionIssuer(
             PlatformRole = row.PlatformRole,
         });
 
-        IssuedRefreshToken refreshToken =
-            await refreshTokens.IssueAsync(row.UserId, tenantId, ipAddress, cancellationToken);
+        IssuedRefreshToken refreshToken = await refreshTokens.IssueAsync(
+            row.UserId, tenantId, ipAddress, sessionId, cancellationToken);
 
         return new IssuedSession
         {

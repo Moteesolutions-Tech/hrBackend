@@ -87,6 +87,26 @@ public class SicknessController(
             : Failure<SicknessRecordDto>(StatusFor(result), MessageFor(result));
     }
 
+    // Somebody telling the company they are ill, which is how most absences start.
+    //
+    // No module grant, like the rest of self-service: reporting your own sickness
+    // needed the privilege that reads the whole company's absence register, so an
+    // employee phoning in ill was refused - and medical data is the last register to
+    // open to everybody just so they can report themselves.
+    [HttpPost("mine")]
+    [RequiresEmployee]
+    [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status201Created)]
+    public async Task<IActionResult> ReportMine(
+        SelfSicknessRequest request,
+        CancellationToken cancellationToken)
+    {
+        SicknessResult result = await sickness.ReportMineAsync(request, cancellationToken);
+
+        return result.Succeeded
+            ? CreatedEnvelope(result.Record!, "Absence recorded.")
+            : Failure<SicknessRecordDto>(StatusFor(result), MessageFor(result));
+    }
+
     [HttpPut("{id:guid}")]
     [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]

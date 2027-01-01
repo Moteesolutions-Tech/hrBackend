@@ -29,6 +29,17 @@ public interface IErCaseService
         CaseQuery query,
         CancellationToken cancellationToken = default);
 
+    // One of those cases, in full. Null where it is not theirs.
+    //
+    // MineAsync returned the rows and there was no way to open one: the detail sat
+    // behind the module grant, which an employee does not hold. So a note marked
+    // employee-visible - the whole point of that setting - reached nobody, and the
+    // person a case was about could see that it existed and nothing else.
+    //
+    // Which notes come back is the service's own rule, not this route's. See
+    // CaseAccess.CanSeeNote.
+    Task<CaseDto?> MineByIdAsync(Guid id, CancellationToken cancellationToken = default);
+
     // One named employee's file, for the two tabs on their record. Null where the
     // viewer's scope does not reach them, which the route answers as not found:
     // holding the grievances key says the caller may read grievances, not whose.
@@ -274,6 +285,17 @@ public sealed record CaseRowDto
     public required int EvidenceCount { get; init; }
 
     public required int WitnessCount { get; init; }
+
+    // What was alleged, and who saw it. On the row as well as the record because the
+    // register's edit dialog opens from a row and had nothing to put in either field —
+    // so saving from it wrote an empty description over whatever was there.
+    //
+    // No wider an audience than before: the list and the record are gated on the same
+    // module and the same View action, so anybody who can read this row could already
+    // open it. Only the payload grows.
+    public required string Description { get; init; }
+
+    public required IReadOnlyList<CaseWitness> Witnesses { get; init; }
 
     // Set only on an archived case, so one list can show both and the archive can say
     // when each row left the register.

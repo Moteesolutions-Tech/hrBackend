@@ -74,6 +74,15 @@ public class Asset : ITenantScoped
     // free rather than unknown.
     public decimal? Value { get; set; }
 
+    // A photo of the thing, uploaded first and named here. An id rather than a URL for
+    // the same reason an avatar is: the bucket is private, so the only links that work
+    // are signed ones and they expire, and the screen was sending the picture inline as
+    // a base64 data URL, which the record had nowhere to put and so dropped.
+    //
+    // What the picture is for is the handover dispute - "this is the state it went out
+    // in" - so it is worth keeping beside the condition.
+    public Guid? PhotoFileId { get; set; }
+
     public AssetStatus Status { get; set; } = AssetStatus.Available;
 
     public DateTimeOffset CreatedAt { get; set; }

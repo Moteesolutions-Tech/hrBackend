@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
+using Motee.Domain.Contracts;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
 using Motee.Domain.Tenants;
@@ -73,6 +75,75 @@ public class EmployeeServiceTests(PostgresFixture fixture)
     };
 
     private static EmployeeQuery AllScope() => new() { Scope = DataScope.Everything };
+
+    // The address that outlives the job. Email is the one they sign in with and
+    // work_email closes on their last day, so neither is somewhere to send a P45.
+    [SkippableFact]
+    public async Task KeepsAPersonalEmailApartFromTheSignInOne()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        EmployeeResult created = await Service(owned).CreateAsync(
+            Request(departmentId) with { PersonalEmail = "ada.okafor@gmail.com" });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+        Assert.Equal("ada.okafor@gmail.com", created.Employee!.PersonalEmail);
+        Assert.Equal("ada@acme.com", created.Employee.Email);
+
+        EmployeeDto? read = await Service(owned).GetAsync(created.Employee.Id);
+
+        Assert.Equal("ada.okafor@gmail.com", read!.PersonalEmail);
+    }
+
+    // Notice is a contract term and is read from the contract, not stored twice.
+    [SkippableFact]
+    public async Task ReadsTheNoticePeriodOffTheContractInForce()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid id = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        // Nobody with no contract has a notice period, rather than nought days of one.
+        Assert.Null((await Service(owned).GetAsync(id))!.NoticePeriodDays);
+
+        await using (MoteeDbContext seed = fixture.CreateContext(tenantId))
+        {
+            seed.Contracts.Add(new Contract
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                EmployeeId = id,
+                Title = "Employment contract",
+                ContractType = ContractType.Employment,
+                Status = ContractStatus.Active,
+                StartDate = new DateOnly(2026, 1, 1),
+                NoticePeriodDays = 90,
+                Currency = "NGN",
+            });
+
+            // A draft is not in force, so it must not be the figure that comes back.
+            seed.Contracts.Add(new Contract
+            {
+                Id = Guid.NewGuid(),
+                TenantId = tenantId,
+                EmployeeId = id,
+                Title = "Next year's terms",
+                ContractType = ContractType.Employment,
+                Status = ContractStatus.Draft,
+                StartDate = new DateOnly(2027, 1, 1),
+                NoticePeriodDays = 30,
+                Currency = "NGN",
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        Assert.Equal(90, (await Service(owned).GetAsync(id))!.NoticePeriodDays);
+    }
 
     [SkippableFact]
     public async Task CreatesAnEmployee()
@@ -405,9 +476,12 @@ public class EmployeeServiceTests(PostgresFixture fixture)
         ServiceProvider provider,
         Guid departmentId,
         string email,
-        EmployeeStatus status)
+        EmployeeStatus status,
+        string firstName = "Ada",
+        Guid? managerId = null)
     {
-        Guid id = (await Service(provider).CreateAsync(Request(departmentId, email: email)))
+        Guid id = (await Service(provider).CreateAsync(
+                Request(departmentId, email: email, firstName: firstName, managerId: managerId)))
             .Employee!.Id;
 
         if (status != EmployeeStatus.Pending)
@@ -416,6 +490,97 @@ public class EmployeeServiceTests(PostgresFixture fixture)
         }
 
         return id;
+    }
+
+    // The staff directory. /employees is the register and is narrowed to the caller's
+    // scope, which for an ordinary employee is Self — so until this existed, finding a
+    // colleague or naming cover on an approval was impossible from inside the company.
+    [SkippableFact]
+    public async Task TheDirectoryShowsEverybodyInPost()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid bossId = await Hire(
+            owned, departmentId, "boss@acme.com", EmployeeStatus.Active, firstName: "Zainab");
+
+        await Hire(
+            owned,
+            departmentId,
+            "chidi@acme.com",
+            EmployeeStatus.Probation,
+            firstName: "Chidi",
+            managerId: bossId);
+
+        PagedResult<DirectoryEntryDto> directory = await Service(owned)
+            .DirectoryAsync(new DirectoryQuery());
+
+        Assert.Equal(2, directory.TotalItems);
+
+        // Sorted by first name, like the register.
+        DirectoryEntryDto chidi = directory.Items[0];
+
+        Assert.Equal("Chidi Okafor", chidi.Name);
+        Assert.Equal("CO", chidi.Initials);
+        Assert.Equal("chidi@acme.com", chidi.Email);
+        Assert.Equal("Engineer", chidi.JobTitle);
+        Assert.Equal("Engineering", chidi.Department);
+        Assert.Equal(bossId, chidi.ManagerId);
+        Assert.Equal("Zainab Okafor", chidi.ManagerName);
+    }
+
+    // Somebody entered but not yet started is not who works here.
+    [SkippableFact]
+    public async Task ButNotSomebodyWhoIsNotInPost()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        await Hire(
+            owned, departmentId, "here@acme.com", EmployeeStatus.Active, firstName: "Ada");
+        await Hire(
+            owned, departmentId, "soon@acme.com", EmployeeStatus.Pending, firstName: "Bisi");
+        Guid left = await Hire(
+            owned, departmentId, "gone@acme.com", EmployeeStatus.Active, firstName: "Chidi");
+
+        // Serving notice is still working here, so they stay listed.
+        await Service(owned).ChangeStatusAsync(left, EmployeeStatus.Offboarding);
+
+        Assert.Equal(
+            2,
+            (await Service(owned).DirectoryAsync(new DirectoryQuery())).TotalItems);
+
+        await Service(owned).ChangeStatusAsync(left, EmployeeStatus.Inactive);
+
+        PagedResult<DirectoryEntryDto> directory = await Service(owned)
+            .DirectoryAsync(new DirectoryQuery());
+
+        Assert.Equal("Ada Okafor", Assert.Single(directory.Items).Name);
+    }
+
+    // Names and job titles, so somebody can look up a person or a role. Not the email,
+    // which would turn the directory into a way of confirming an address that somebody
+    // already had a guess at.
+    [SkippableFact]
+    public async Task TheDirectorySearchesNamesAndRolesButNotEmails()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        await Hire(
+            owned, departmentId, "zainab@acme.com", EmployeeStatus.Active, firstName: "Zainab");
+
+        Assert.Single((await Service(owned)
+            .DirectoryAsync(new DirectoryQuery { Search = "zain" })).Items);
+
+        Assert.Single((await Service(owned)
+            .DirectoryAsync(new DirectoryQuery { Search = "engine" })).Items);
+
+        Assert.Empty((await Service(owned)
+            .DirectoryAsync(new DirectoryQuery { Search = "zainab@acme.com" })).Items);
     }
 
     [SkippableFact]

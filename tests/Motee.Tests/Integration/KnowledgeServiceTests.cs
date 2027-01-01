@@ -497,6 +497,105 @@ public class KnowledgeServiceTests(PostgresFixture fixture)
         Assert.Null(cleared.Article.HelpfulPercent);
     }
 
+    // ── keeping one to hand ─────────────────────────────────────────────────
+    //
+    // These lived in the browser, per device, because there was no endpoint: the same
+    // person had different bookmarks at their desk and on their phone, and a new laptop
+    // started empty.
+
+    [SkippableFact]
+    public async Task SavingAnArticlePutsItOnTheirShortlist()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        KnowledgeArticleDto article = await PublishedAsync(provider, Writing());
+
+        Assert.False(article.HaveIBookmarked);
+
+        KnowledgeResult saved = await Base(provider).BookmarkAsync(article.Id);
+
+        Assert.True(saved.Succeeded, $"{saved.Outcome} / {saved.Refusal}");
+        Assert.True(saved.Article!.HaveIBookmarked);
+
+        KnowledgeListDto mine = await Base(provider)
+            .PublishedAsync(new KnowledgeQuery { BookmarkedOnly = true });
+
+        Assert.Single(mine.Articles.Items);
+    }
+
+    // A second tap from a slow connection is the same state, not an error.
+    [SkippableFact]
+    public async Task SavingItTwiceIsStillOneBookmark()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        KnowledgeArticleDto article = await PublishedAsync(provider, Writing());
+
+        await Base(provider).BookmarkAsync(article.Id);
+
+        KnowledgeResult again = await Base(provider).BookmarkAsync(article.Id);
+
+        Assert.True(again.Succeeded, $"{again.Outcome} / {again.Refusal}");
+        Assert.True(again.Article!.HaveIBookmarked);
+
+        Assert.Single((await Base(provider)
+            .PublishedAsync(new KnowledgeQuery { BookmarkedOnly = true })).Articles.Items);
+    }
+
+    [SkippableFact]
+    public async Task AndTakingItOffLeavesTheShortlistEmpty()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        KnowledgeArticleDto article = await PublishedAsync(provider, Writing());
+
+        await Base(provider).BookmarkAsync(article.Id);
+
+        KnowledgeResult cleared = await Base(provider).ClearBookmarkAsync(article.Id);
+
+        Assert.True(cleared.Succeeded, $"{cleared.Outcome} / {cleared.Refusal}");
+        Assert.False(cleared.Article!.HaveIBookmarked);
+
+        Assert.Empty((await Base(provider)
+            .PublishedAsync(new KnowledgeQuery { BookmarkedOnly = true })).Articles.Items);
+    }
+
+    // Unsaving something that was never saved is the state they asked for.
+    [SkippableFact]
+    public async Task AndTakingOffSomethingNeverSavedIsFine()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        KnowledgeArticleDto article = await PublishedAsync(provider, Writing());
+
+        KnowledgeResult cleared = await Base(provider).ClearBookmarkAsync(article.Id);
+
+        Assert.True(cleared.Succeeded, $"{cleared.Outcome} / {cleared.Refusal}");
+        Assert.False(cleared.Article!.HaveIBookmarked);
+    }
+
+    // Nothing unpublished can be saved, the same rule as reading and voting - otherwise
+    // a draft could be kept to hand and then read from the shortlist.
+    [SkippableFact]
+    public async Task ADraftCannotBeSaved()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        KnowledgeArticleDto draft = await WrittenAsync(provider, Writing());
+
+        Assert.False((await Base(provider).BookmarkAsync(draft.Id)).Succeeded);
+    }
+
     // ── the shelf ───────────────────────────────────────────────────────────
 
     [SkippableFact]

@@ -4,6 +4,7 @@ using Motee.Application.Common;
 using Motee.Domain.Assets;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
+using Motee.Infrastructure.Employees;
 using Motee.Infrastructure.Persistence;
 
 namespace Motee.Infrastructure.Assets;
@@ -12,6 +13,10 @@ internal sealed class AssetService(
     MoteeDbContext dbContext,
     IRequestContext requestContext,
     ICurrentEmployee currentEmployee,
+
+    // The same signer the avatars use: an asset photo is rendered in place too, so it
+    // wants an inline link rather than the attachment disposition an approval file gets.
+    AvatarLinker photos,
     TimeProvider timeProvider) : IAssetService
 {
     private Guid? CurrentUser() =>
@@ -32,16 +37,21 @@ internal sealed class AssetService(
 
         return new PagedResult<AssetDto>
         {
-            Items = items,
+            Items = await WithPhotosAsync(items, cancellationToken),
             Page = query.Page,
             PageSize = query.PageSize,
             TotalItems = total,
         };
     }
 
-    public Task<AssetDto?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
-        Project(dbContext.Assets.AsNoTracking().Where(asset => asset.Id == id))
+    public async Task<AssetDto?> GetAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        AssetDto? asset = await Project(
+                dbContext.Assets.AsNoTracking().Where(candidate => candidate.Id == id))
             .FirstOrDefaultAsync(cancellationToken);
+
+        return asset is null ? null : (await WithPhotosAsync([asset], cancellationToken))[0];
+    }
 
     public async Task<AssetResult> CreateAsync(
         AssetRequest request,
@@ -63,7 +73,7 @@ internal sealed class AssetService(
             UpdatedAt = now,
         };
 
-        Apply(asset, request);
+        await ApplyAsync(asset, request, cancellationToken);
 
         dbContext.Assets.Add(asset);
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -88,7 +98,7 @@ internal sealed class AssetService(
             return AssetResult.Failed(AssetOutcome.DuplicateTag);
         }
 
-        Apply(asset, request);
+        await ApplyAsync(asset, request, cancellationToken);
         asset.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -107,7 +117,7 @@ internal sealed class AssetService(
         // Assigned to this person right now. Asset.AssignedToEmployeeId is the current
         // holder; the assignment history is a separate read behind the HR permission,
         // because what somebody used to hold is a records question rather than theirs.
-        return await dbContext.Assets
+        List<MyAssetDto> mine = await dbContext.Assets
             .AsNoTracking()
             .Where(asset => asset.AssignedToEmployeeId == me)
             .OrderBy(asset => asset.Name)
@@ -120,9 +130,23 @@ internal sealed class AssetService(
                 Category = asset.Category,
                 SerialNumber = asset.SerialNumber,
                 AssignedDate = asset.AssignedDate,
+                PhotoFileId = asset.PhotoFileId,
                 Status = asset.Status,
             })
             .ToListAsync(cancellationToken);
+
+        IReadOnlyDictionary<Guid, string> urls = await photos.UrlsForAsync(
+            mine.Select(item => item.PhotoFileId), cancellationToken);
+
+        return urls.Count == 0
+            ? mine
+            :
+            [
+                .. mine.Select(item =>
+                    item.PhotoFileId is Guid id && urls.TryGetValue(id, out string? url)
+                        ? item with { PhotoUrl = url }
+                        : item),
+            ];
     }
 
     public async Task<AssetResult> AssignAsync(
@@ -370,7 +394,7 @@ internal sealed class AssetService(
                 UpdatedAt = now,
             };
 
-            Apply(asset, request);
+            await ApplyAsync(asset, request, cancellationToken);
 
             DateOnly assignedOn = request.AssignedDate ?? DateOnly.FromDateTime(now.UtcDateTime);
 
@@ -435,7 +459,10 @@ internal sealed class AssetService(
             cancellationToken);
     }
 
-    private static void Apply(Asset asset, AssetRequest request)
+    private async Task ApplyAsync(
+        Asset asset,
+        AssetRequest request,
+        CancellationToken cancellationToken)
     {
         asset.Tag = request.Tag.Trim();
         asset.Name = request.Name.Trim();
@@ -444,7 +471,20 @@ internal sealed class AssetService(
         asset.Notes = Trimmed(request.Notes);
         asset.Condition = request.Condition;
         asset.Value = request.Value;
+        asset.PhotoFileId = await KnownPhotoAsync(request.PhotoFileId, cancellationToken);
     }
+
+    // An id that names nothing, or names another company's file, is dropped rather than
+    // refused: the picture is a nicety beside the serial number, and losing the whole
+    // asset over it would be the worse answer. The tenant filter on StoredFiles is what
+    // keeps one company's id from resolving in another.
+    private async Task<Guid?> KnownPhotoAsync(
+        Guid? fileId,
+        CancellationToken cancellationToken) =>
+        fileId is Guid id
+            && await dbContext.StoredFiles.AnyAsync(file => file.Id == id, cancellationToken)
+                ? fileId
+                : null;
 
     private IQueryable<Asset> Filter(AssetQuery query)
     {
@@ -529,10 +569,31 @@ internal sealed class AssetService(
                     .FirstOrDefault(),
                 AssignedDate = asset.AssignedDate,
                 Notes = asset.Notes,
+                PhotoFileId = asset.PhotoFileId,
                 Status = asset.Status,
                 CreatedAt = asset.CreatedAt,
                 UpdatedAt = asset.UpdatedAt,
             });
+
+    // Signed after the query rather than inside it, in one round of arithmetic for the
+    // whole page. A URL in the column would be a broken image a week later.
+    private async Task<List<AssetDto>> WithPhotosAsync(
+        List<AssetDto> items,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyDictionary<Guid, string> urls = await photos.UrlsForAsync(
+            items.Select(item => item.PhotoFileId), cancellationToken);
+
+        return urls.Count == 0
+            ? items
+            :
+            [
+                .. items.Select(item =>
+                    item.PhotoFileId is Guid id && urls.TryGetValue(id, out string? url)
+                        ? item with { PhotoUrl = url }
+                        : item),
+            ];
+    }
 
     private static string EscapeLike(string value) => value
         .Replace(@"\", @"\\", StringComparison.Ordinal)

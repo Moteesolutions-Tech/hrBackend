@@ -120,6 +120,29 @@ public class ArticleFeedback : ITenantScoped
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
+// One person keeping an article to hand.
+//
+// Their own shortlist and nobody else's business, so there is no count on the article
+// to go with it - unlike a read or a vote, which are figures the base reports on. A
+// row per person per article, created and removed rather than toggled in place, so
+// "when did they save this" survives and a double tap cannot flip it twice.
+//
+// Kept on the server rather than in the browser, which is where they lived: a
+// shortlist in localStorage is gone on a new laptop, and was per device, so the same
+// person saw different bookmarks at their desk and on their phone.
+public class ArticleBookmark : ITenantScoped
+{
+    public Guid Id { get; set; }
+
+    public Guid TenantId { get; set; }
+
+    public Guid ArticleId { get; set; }
+
+    public Guid EmployeeId { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 public enum KnowledgeRefusal
 {
     None,

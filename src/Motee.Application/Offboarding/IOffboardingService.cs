@@ -344,6 +344,13 @@ public sealed record OffboardingListItemDto
     // who would recommend and a report should not have to fetch each record to do it.
     public bool? ExitInterviewWouldRecommend { get; init; }
 
+    // The register's interview column: when it is booked for, and whether it has been
+    // held. Without these a row could say an interview was outstanding but never when,
+    // so the column was unrenderable from the list alone.
+    public DateTimeOffset? ExitInterviewScheduledAt { get; init; }
+
+    public DateTimeOffset? ExitInterviewCompletedAt { get; init; }
+
     // On the row as well, so the register can badge it and HR can see at a glance which
     // leavers still have no answer. The note is not here — that is read on the record.
     public bool? RehireEligible { get; init; }

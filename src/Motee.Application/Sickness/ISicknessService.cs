@@ -70,6 +70,17 @@ public interface ISicknessService
         SicknessRequest request,
         CancellationToken cancellationToken = default);
 
+    // Somebody reporting their own absence, which is how most absences start: the
+    // person phones in ill, or opens the app at seven in the morning to say so.
+    //
+    // Recorded as Source.Self and against the caller's own record - the id is never an
+    // argument, so there is no shape of this call that reports somebody else sick.
+    // Every other rule is the one HR's own route applies: an overlapping spell is still
+    // refused, and the return-to-work still opens.
+    Task<SicknessResult> ReportMineAsync(
+        SelfSicknessRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<SicknessResult> UpdateAsync(
         Guid id,
         SicknessRequest request,
@@ -452,6 +463,38 @@ public sealed record SicknessRequest
     public SicknessSource Source { get; init; } = SicknessSource.Hr;
 
     public Guid? LinkedRecordId { get; init; }
+}
+
+// Somebody telling the company they are ill.
+//
+// Deliberately smaller than SicknessRequest. No employee id, because it is always the
+// caller; no Source, because it is always Self; and nothing HR decides on a record -
+// whether to treat it as hospitalisation, which absence it links to, when it was
+// notified - because those are judgements about somebody's absence rather than the
+// report of it.
+public sealed record SelfSicknessRequest
+{
+    public SicknessKind Kind { get; init; } = SicknessKind.Sickness;
+
+    public required DateOnly StartDate { get; init; }
+
+    public DayPortion StartPortion { get; init; } = DayPortion.Full;
+
+    // The time they went home, for an absence that began mid-shift.
+    public TimeOnly? LeftWorkAt { get; init; }
+
+    // Set only where somebody logs an absence after they are already back.
+    public DateOnly? EndDate { get; init; }
+
+    public DayPortion EndPortion { get; init; } = DayPortion.Full;
+
+    public bool OvernightShift { get; init; }
+
+    public DateOnly? ExpectedReturnDate { get; init; }
+
+    public SicknessReason Reason { get; init; } = SicknessReason.Other;
+
+    public string? ReasonDetail { get; init; }
 }
 
 public sealed record ReturnRequest

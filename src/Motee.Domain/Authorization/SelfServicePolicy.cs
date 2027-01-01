@@ -30,6 +30,19 @@ public static class SelfServicePolicy
             ["operations.contracts"] = [PermissionAction.View],
             ["operations.assets"] = [PermissionAction.View],
             ["submissions.queue"] = [PermissionAction.View, PermissionAction.Create],
+
+            // The three that are the staff themselves talking to each other: thanking a
+            // colleague, the noticeboard, and the suggestion box. View and Create, and
+            // nothing else - moderating is still a privilege, and pinning, featuring
+            // and answering a suggestion all stay behind Edit.
+            //
+            // These were gated like an HR register, so an employee holding no access
+            // level - which is every employee - was refused the kudos wall, the
+            // community feed and the suggestion box. A suggestion box only the people
+            // who run the company can open is not a suggestion box.
+            ["workspace.kudos"] = [PermissionAction.View, PermissionAction.Create],
+            ["workspace.community"] = [PermissionAction.View, PermissionAction.Create],
+            ["workspace.suggestions"] = [PermissionAction.View, PermissionAction.Create],
         };
 
     public static bool Grants(string module, PermissionAction action) =>

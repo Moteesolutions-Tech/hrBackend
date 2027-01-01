@@ -237,11 +237,10 @@ internal sealed class DashboardService(
             AsOf = today,
             Today = new AttendanceTodayDto
             {
-                Present = Count(day, AttendanceStatus.Present),
-
-                // Early departures sit with present. Somebody who left at four
-                // did turn up, and a dashboard that drops them from the count
-                // makes the day look emptier than it was.
+                // Early departures sit with present, which is what AttendanceCounts
+                // says. Somebody who left at four did turn up, and a dashboard that
+                // drops them from the count makes the day look emptier than it was.
+                Present = TurnedUp(day),
                 Late = Count(day, AttendanceStatus.Late),
                 Absent = Count(day, AttendanceStatus.Absent),
                 OnLeave = Count(day, AttendanceStatus.OnLeave),
@@ -498,6 +497,10 @@ internal sealed class DashboardService(
     private static int Count(IReadOnlyList<AttendanceDayDto> days, AttendanceStatus status) =>
         days.Count(day => day.Status == status);
 
+    // Everybody who turned up, by the domain's definition rather than this file's.
+    private static int TurnedUp(IReadOnlyList<AttendanceDayDto> days) =>
+        days.Count(day => AttendanceCounts.TurnedUp.Contains(day.Status));
+
     private static IReadOnlyList<AttendancePersonDto> People(
         IReadOnlyList<AttendanceDayDto> days,
         AttendanceStatus status) =>
@@ -537,7 +540,7 @@ internal sealed class DashboardService(
             points.Add(new AttendancePointDto
             {
                 Date = date,
-                Present = Count(onDay, AttendanceStatus.Present),
+                Present = TurnedUp(onDay),
                 Late = Count(onDay, AttendanceStatus.Late),
                 Absent = Count(onDay, AttendanceStatus.Absent),
             });
@@ -575,7 +578,7 @@ internal sealed class DashboardService(
             points.Add(new WeeklyAttendancePointDto
             {
                 WeekStart = start,
-                Present = Average(inWeek, AttendanceStatus.Present, days),
+                Present = AverageTurnedUp(inWeek, days),
                 Late = Average(inWeek, AttendanceStatus.Late, days),
                 Absent = Average(inWeek, AttendanceStatus.Absent, days),
             });
@@ -587,6 +590,9 @@ internal sealed class DashboardService(
     private static int Average(
         IReadOnlyList<AttendanceDayDto> days, AttendanceStatus status, int over) =>
         over == 0 ? 0 : (int)Math.Round((double)Count(days, status) / over);
+
+    private static int AverageTurnedUp(IReadOnlyList<AttendanceDayDto> days, int over) =>
+        over == 0 ? 0 : (int)Math.Round((double)TurnedUp(days) / over);
 
     // ── leave ───────────────────────────────────────────────────────────────
 

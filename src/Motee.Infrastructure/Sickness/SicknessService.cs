@@ -280,9 +280,7 @@ internal sealed class SicknessService(
         int headcount = await dbContext.Employees
             .AsNoTracking()
             .CountAsync(
-                employee => employee.Status == EmployeeStatus.Active
-                    || employee.Status == EmployeeStatus.Probation
-                    || employee.Status == EmployeeStatus.OnLeave,
+                employee => EmployeeLifecycle.InPost.Contains(employee.Status),
                 cancellationToken);
 
         decimal averageSpell = records.Count == 0
@@ -404,6 +402,40 @@ internal sealed class SicknessService(
         };
 
     // ── writing ─────────────────────────────────────────────────────────────
+
+    public async Task<SicknessResult> ReportMineAsync(
+        SelfSicknessRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return SicknessResult.Failed(SicknessOutcome.EmployeeNotFound);
+        }
+
+        // Rewritten onto the full shape rather than given a path of its own, so one
+        // route cannot drift from the other: the overlap check, the return-to-work and
+        // the scheme lookup are all the same code reporting an absence has always run.
+        return await ReportAsync(
+            new SicknessRequest
+            {
+                EmployeeId = me,
+                Kind = request.Kind,
+                StartDate = request.StartDate,
+                StartPortion = request.StartPortion,
+                LeftWorkAt = request.LeftWorkAt,
+                EndDate = request.EndDate,
+                EndPortion = request.EndPortion,
+                OvernightShift = request.OvernightShift,
+                ExpectedReturnDate = request.ExpectedReturnDate,
+                Reason = request.Reason,
+                ReasonDetail = request.ReasonDetail,
+
+                // Who said so, which the absence report itself records. HR reading the
+                // register can tell a self-report from one a manager logged.
+                Source = SicknessSource.Self,
+            },
+            cancellationToken);
+    }
 
     public async Task<SicknessResult> ReportAsync(
         SicknessRequest request,

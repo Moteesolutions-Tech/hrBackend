@@ -158,7 +158,7 @@ internal sealed class LeavePolicyService(
     {
         if (request.EndDate < request.StartDate)
         {
-            return LeaveBlackoutResult.Failed(LeavePolicyOutcome.InvalidRule);
+            return LeaveBlackoutResult.Failed(LeavePolicyOutcome.EndsBeforeItStarts);
         }
 
         // Refused rather than treated as "everything". A blackout covering every type
@@ -168,7 +168,7 @@ internal sealed class LeavePolicyService(
 
         if (typeIds.Count == 0)
         {
-            return LeaveBlackoutResult.Failed(LeavePolicyOutcome.InvalidRule);
+            return LeaveBlackoutResult.Failed(LeavePolicyOutcome.NoLeaveTypes);
         }
 
         // Ids from another company are simply not found, which the tenant filter answers

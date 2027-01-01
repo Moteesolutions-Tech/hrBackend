@@ -21,6 +21,11 @@ internal sealed class RequestTracingMiddleware(RequestDelegate next)
         context.Items[RequestContextKeys.CorrelationId] = correlationId;
         context.Items[RequestContextKeys.IpAddress] = clientIp;
 
+        // A monotonic stamp rather than a wall clock: the audit trail measures how long
+        // a request took, and a clock that steps backwards over an NTP correction would
+        // record a negative one.
+        context.Items[RequestContextKeys.StartedAt] = Stopwatch.GetTimestamp();
+
         context.Response.Headers["X-Request-Id"] = requestId;
         context.Response.Headers["X-Correlation-Id"] = correlationId;
 

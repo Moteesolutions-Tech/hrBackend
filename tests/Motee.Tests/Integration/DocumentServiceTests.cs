@@ -965,15 +965,58 @@ public class DocumentServiceTests(PostgresFixture fixture)
         Assert.True(accepted.Succeeded, accepted.Outcome.ToString());
         Assert.Equal(DocumentReviewStatus.Accepted, accepted.Document!.ReviewStatus);
 
-        // Now part of the library, which is what accepting means.
-        PagedResult<DocumentDto> library =
-            await Resolve<IDocumentService>(provider).ListAsync(new DocumentQuery());
+        // On their record, which is what accepting means - and still in their drawer,
+        // so it is not on the company's register. A passport is filed, not published.
+        Assert.Contains(
+            await Resolve<IDocumentService>(provider).MineAsync(),
+            document => document.Id == id
+                && document.ReviewStatus == DocumentReviewStatus.Accepted);
 
-        Assert.Contains(library.Items, document => document.Id == id);
+        Assert.DoesNotContain(
+            (await Resolve<IDocumentService>(provider).ListAsync(new DocumentQuery())).Items,
+            document => document.Id == id);
 
-        // And out of the queue.
+        // Out of the queue, and on the decided pile.
         Assert.Empty((await Resolve<IDocumentService>(provider)
             .ReviewsAsync(new PagedQuery())).Items);
+
+        Assert.Equal(
+            id,
+            Assert.Single((await Resolve<IDocumentService>(provider).ReviewsAsync(
+                new PagedQuery(), DocumentReviewStatus.Accepted)).Items).Id);
+    }
+
+    // The register is the company's filing, and nobody's drawer is part of it.
+    //
+    // GET /documents is read with DirectReports scope and narrowed by nothing else, so
+    // every accepted personal upload in the company was on a list any line manager
+    // could open. Found by somebody testing the screens and seeing a colleague's
+    // passport in Company Documents.
+    [SkippableFact]
+    public async Task TheCompanyRegisterNeverShowsSomebodysOwnPapers()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid passport = await UploadMineAsync(provider, name: "Passport");
+
+        Assert.True((await Resolve<IDocumentService>(provider)
+            .AcceptUploadAsync(passport, "Checked against the original.")).Succeeded);
+
+        // A document HR filed in a company folder, for contrast: the register is not
+        // empty, it just has nothing personal in it.
+        Guid handbook = (await Resolve<IDocumentService>(provider)
+            .CreateAsync(await DocumentAsync(provider))).Document!.Id;
+
+        PagedResult<DocumentDto> register =
+            await Resolve<IDocumentService>(provider).ListAsync(new DocumentQuery());
+
+        Assert.Contains(register.Items, document => document.Id == handbook);
+        Assert.DoesNotContain(register.Items, document => document.Id == passport);
+
+        // The count agrees with the list - a filter that pages but does not count would
+        // leave the register saying "1 of 2".
+        Assert.Equal(register.Items.Count, register.TotalItems);
     }
 
     [SkippableFact]

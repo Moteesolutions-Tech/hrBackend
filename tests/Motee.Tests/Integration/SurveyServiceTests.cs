@@ -402,8 +402,13 @@ public class SurveyServiceTests(PostgresFixture fixture)
 
     // ── answering ───────────────────────────────────────────────────────────
 
+    // Everything this person was asked, answered or not, with the flag saying which.
+    //
+    // It used to drop the answered ones, which left the screen's "Answered" tab with
+    // nothing to show and gave somebody who had replied no way to see what they replied
+    // to. Narrowing is the client's to do, on haveIAnswered.
     [SkippableFact]
-    public async Task AnEmployeeSeesWhatIsOpenToThemAndNotWhatTheyHaveAnswered()
+    public async Task AnEmployeeSeesWhatTheyWereAskedAndWhichOnesAreDone()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
 
@@ -415,11 +420,14 @@ public class SurveyServiceTests(PostgresFixture fixture)
 
         await ActAsync(provider, engineers[0]);
 
-        Assert.Equal([survey.Id], (await Surveys(provider).MineAsync()).Select(row => row.Id));
+        Assert.False(Assert.Single(await Surveys(provider).MineAsync()).HaveIAnswered);
 
         await AnswerAsync(provider, survey, "4");
 
-        Assert.Empty(await Surveys(provider).MineAsync());
+        SurveyDto mine = Assert.Single(await Surveys(provider).MineAsync());
+
+        Assert.Equal(survey.Id, mine.Id);
+        Assert.True(mine.HaveIAnswered);
     }
 
     [SkippableFact]

@@ -79,7 +79,7 @@ internal sealed class SearchService(
                 SearchKind.Knowledge => await KnowledgeAsync(
                     kind, term, limit, cancellationToken),
                 SearchKind.Ticket => await TicketsAsync(
-                    kind, term, limit, cancellationToken),
+                    kind, term, limit, viewer, cancellationToken),
                 SearchKind.Project => await ProjectsAsync(
                     kind, term, limit, viewer, me, cancellationToken),
 
@@ -305,19 +305,37 @@ internal sealed class SearchService(
         ];
     }
 
-    // The caller's own tickets, filtered in memory.
+    // The queue for whoever works it, their own tickets for everybody else.
     //
-    // MineAsync takes no term, and that is the trade being made deliberately: it is
-    // the one read that already means "mine", and one person's tickets are a short
-    // list. Searching the whole ticket table with a term would mean resolving who may
-    // see which ticket a second time, which is the copy worth avoiding — the same
-    // reasoning as the announcement feed above.
+    // It was MineAsync for everybody, on the reasoning that the module already knows
+    // what "mine" means. That is still the right read for somebody with no grant - one
+    // person's tickets are a short list, and filtering a handful in memory beats
+    // resolving ticket visibility a second time. But it left search useless to the
+    // agents: a ticket a colleague raised was not theirs, so it was not findable.
+    //
+    // The queue branch passes the term to the module's own query rather than filtering
+    // here, so the search matches what the help desk screen itself matches.
     private async Task<IReadOnlyList<SearchHitDto>> TicketsAsync(
         SearchableKind kind,
         string term,
         int limit,
+        Viewer viewer,
         CancellationToken cancellationToken)
     {
+        if (viewer.Scope.Kind != DataScopeKind.None)
+        {
+            PagedResult<Application.Helpdesk.TicketDto> queue = await helpdesk.ListAsync(
+                new Application.Helpdesk.TicketQuery
+                {
+                    Search = term,
+                    Page = 1,
+                    PageSize = limit,
+                },
+                cancellationToken);
+
+            return [.. queue.Items.Select(ticket => Hit(kind, ticket))];
+        }
+
         IReadOnlyList<Application.Helpdesk.TicketDto> mine =
             await helpdesk.MineAsync(cancellationToken);
 
@@ -328,19 +346,22 @@ internal sealed class SearchService(
                     ticket.Subject.Contains(term, StringComparison.OrdinalIgnoreCase)
                     || ticket.Reference.Contains(term, StringComparison.OrdinalIgnoreCase))
                 .Take(limit)
-                .Select(ticket => new SearchHitDto
-                {
-                    Type = kind.Key,
-                    Group = kind.Group,
-                    Id = ticket.Id,
-                    Title = ticket.Subject,
-
-                    // The reference is what somebody quotes in a chase-up email, so it
-                    // earns its place next to the status.
-                    Subtitle = Joined(ticket.Reference, ticket.Status.ToString()),
-                }),
+                .Select(ticket => Hit(kind, ticket)),
         ];
     }
+
+    private static SearchHitDto Hit(SearchableKind kind, Application.Helpdesk.TicketDto ticket) =>
+        new()
+        {
+            Type = kind.Key,
+            Group = kind.Group,
+            Id = ticket.Id,
+            Title = ticket.Subject,
+
+            // The reference is what somebody quotes in a chase-up email, so it earns
+            // its place next to the status.
+            Subtitle = Joined(ticket.Reference, ticket.Status.ToString()),
+        };
 
     // "Engineer · Engineering", or whichever half exists. Null when neither does, so a
     // client shows nothing rather than a stray separator.

@@ -32,6 +32,10 @@ internal sealed class CompanyService(
 {
     private const string Module = "organization.company";
 
+    // Four or five lines of a postal address with room to spare. There is no column to
+    // enforce it - the settings document is jsonb - so the guard lives here.
+    private const int LongestAddress = 500;
+
     public async Task<CompanyProfileDto> ProfileAsync(
         CancellationToken cancellationToken = default)
     {
@@ -65,6 +69,7 @@ internal sealed class CompanyService(
             CountryCode = tenant.CountryCode,
             CountryName = countries.Get(tenant.CountryCode).DisplayName,
             Address = Address(head),
+            RegisteredAddress = tenant.Settings.RegisteredAddress,
             HeadOfficeBranchId = head?.Id,
             HeadOfficeName = head?.Name,
             ContactEmail = tenant.Settings.SupportEmail ?? tenant.BillingEmail,
@@ -96,6 +101,12 @@ internal sealed class CompanyService(
                 VerificationRefusal.NumberRequired);
         }
 
+        if (request.RegisteredAddress?.Trim().Length > LongestAddress)
+        {
+            return CompanyResult<CompanyProfileDto>.Refused(
+                VerificationRefusal.AddressTooLong);
+        }
+
         string was = tenant.Name;
 
         tenant.Name = request.Name.Trim();
@@ -106,6 +117,7 @@ internal sealed class CompanyService(
         tenant.Settings = tenant.Settings with
         {
             LegalName = Trimmed(request.LegalName),
+            RegisteredAddress = Trimmed(request.RegisteredAddress),
             Website = Trimmed(request.Website),
             ContactPhone = Trimmed(request.ContactPhone),
             SupportEmail = Trimmed(request.ContactEmail),

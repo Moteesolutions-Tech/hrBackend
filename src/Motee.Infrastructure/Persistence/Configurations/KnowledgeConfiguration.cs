@@ -111,3 +111,31 @@ internal sealed class ArticleFeedbackConfiguration : IEntityTypeConfiguration<Ar
             .HasDatabaseName("ix_article_feedback_one_per_person");
     }
 }
+
+internal sealed class ArticleBookmarkConfiguration : IEntityTypeConfiguration<ArticleBookmark>
+{
+    public void Configure(EntityTypeBuilder<ArticleBookmark> builder)
+    {
+        builder.ToTable("article_bookmarks");
+
+        builder.HasKey(row => row.Id);
+
+        builder
+            .HasOne<KnowledgeArticle>()
+            .WithMany()
+            .HasForeignKey(row => row.ArticleId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        // One per person per article, so a second tap is the database's refusal rather
+        // than a duplicate in somebody's shortlist.
+        builder
+            .HasIndex(row => new { row.ArticleId, row.EmployeeId })
+            .IsUnique()
+            .HasDatabaseName("ix_article_bookmarks_one_per_person");
+
+        // Their own shortlist, newest first, which is the only way this is ever read.
+        builder
+            .HasIndex(row => new { row.TenantId, row.EmployeeId, row.CreatedAt })
+            .HasDatabaseName("ix_article_bookmarks_shortlist");
+    }
+}

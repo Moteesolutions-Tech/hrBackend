@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 
@@ -12,6 +13,8 @@ internal sealed class RequestContext(IHttpContextAccessor httpContextAccessor) :
     public string? CorrelationId => Context?.Items[RequestContextKeys.CorrelationId]?.ToString();
 
     public string? UserId => Context?.User.FindFirst(MoteeClaimTypes.Subject)?.Value;
+
+    public string? SessionId => Context?.User.FindFirst(MoteeClaimTypes.SessionId)?.Value;
 
     public string? UserEmail => Context?.User.FindFirst(MoteeClaimTypes.Email)?.Value;
 
@@ -28,4 +31,9 @@ internal sealed class RequestContext(IHttpContextAccessor httpContextAccessor) :
         ?? Context?.Request.Path.Value;
 
     public string? HttpMethod => Context?.Request.Method;
+
+    public TimeSpan? Elapsed =>
+        Context?.Items[RequestContextKeys.StartedAt] is long startedAt
+            ? Stopwatch.GetElapsedTime(startedAt)
+            : null;
 }

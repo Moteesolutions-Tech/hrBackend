@@ -8,6 +8,7 @@ using Motee.Domain.Assets;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
+using Motee.Domain.Files;
 using Motee.Domain.Organisation;
 using Motee.Domain.Tenants;
 using Motee.Infrastructure.Persistence;
@@ -58,6 +59,72 @@ public class AssetServiceTests(PostgresFixture fixture)
         string name = "MacBook Pro 14",
         string serial = "C02X1234") =>
         new() { Tag = tag, Name = name, Category = "Laptop", SerialNumber = serial };
+
+    private async Task<Guid> PhotoAsync(Guid tenantId)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(tenantId);
+
+        seed.StoredFiles.Add(new StoredFile
+        {
+            Id = id,
+            TenantId = tenantId,
+            Purpose = FilePurpose.CompanyDocument,
+            FileName = "laptop.jpg",
+            ContentType = "image/jpeg",
+            SizeBytes = 4096,
+            StorageKey = $"assets/{id}",
+            UploadedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return id;
+    }
+
+    // The form has had an image picker all along; there was nowhere to put the file, so
+    // every photo taken at handover was dropped on save.
+    [SkippableFact]
+    public async Task KeepsThePictureOfTheThing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, _, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid photo = await PhotoAsync(tenantId);
+
+        AssetResult created = await Service(owned).CreateAsync(
+            Request() with { PhotoFileId = photo });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+        Assert.Equal(photo, created.Asset!.PhotoFileId);
+
+        // Signed on read, never stored, so the screen can put it straight in an <img>.
+        Assert.NotNull(created.Asset.PhotoUrl);
+
+        AssetDto read = (await Service(owned).GetAsync(created.Asset.Id))!;
+
+        Assert.Equal(photo, read.PhotoFileId);
+        Assert.NotNull(read.PhotoUrl);
+    }
+
+    // A picture is a nicety beside the serial number: an id naming nothing loses the
+    // photo, not the asset.
+    [SkippableFact]
+    public async Task AndIgnoresAFileIdThatNamesNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, _, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        AssetResult created = await Service(owned).CreateAsync(
+            Request() with { PhotoFileId = Guid.NewGuid() });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+        Assert.Null(created.Asset!.PhotoFileId);
+        Assert.Null(created.Asset.PhotoUrl);
+    }
 
     private static AssetQuery AllScope() => new() { Scope = DataScope.Everything };
 

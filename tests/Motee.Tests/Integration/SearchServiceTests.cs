@@ -524,6 +524,42 @@ public class SearchServiceTests(PostgresFixture fixture)
         Assert.Contains(mine.Ticket!.Reference, hit.Subtitle);
     }
 
+    // But somebody who works the queue finds the queue. Search read MineAsync for
+    // everybody, so an agent looking for the ticket a colleague had just mentioned
+    // found nothing - the one group of people for whom searching tickets is the job.
+    [SkippableFact]
+    public async Task SomebodyWhoWorksTheQueueFindsAColleaguesTicket()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid chidi = await HireAsync(provider, "Chidi");
+        Guid chidiUserId = await AccountForAsync(provider, chidi, "chidi");
+
+        SignIn(provider, chidiUserId);
+
+        Application.Helpdesk.TicketResult theirs =
+            await Resolve<Application.Helpdesk.IHelpdeskService>(provider).RaiseAsync(
+                new Application.Helpdesk.TicketRequest
+                {
+                    Subject = "Laptop screen broken",
+                    Description = "Cracked in transit.",
+                },
+                asAgent: false);
+
+        Assert.True(theirs.Succeeded, theirs.Outcome.ToString());
+
+        // The owner holds everything, which is how an agent reaches the queue.
+        SignIn(provider, _ownerUserId);
+
+        SearchResultDto found = await SearchAsync(provider, "Laptop", ["ticket"]);
+
+        SearchHitDto hit = Assert.Single(found.Hits);
+
+        Assert.Equal("Laptop screen broken", hit.Title);
+        Assert.Contains(theirs.Ticket!.Reference, hit.Subtitle);
+    }
+
     // The reference, not only the subject: somebody searching a ticket usually has the
     // number in front of them.
     [SkippableFact]

@@ -287,9 +287,11 @@ public class QuizTests
     [Fact]
     public void FoldsOptionsThatDifferOnlyByCaseOrSpacing()
     {
-        // Two options worded the same make a question with two right answers.
+        // Two options worded the same make a question with two right answers. Folded
+        // for the comparison and kept as typed — storing the folded spelling turned
+        // every answer a course author wrote into lower case.
         Assert.Equal(
-            ["the dpo", "your line manager"],
+            ["The DPO", "Your line manager"],
             Quizzes.NormaliseOptions(["The DPO", " the dpo ", "Your line manager", "  "]));
     }
 

@@ -227,8 +227,11 @@ public class PublicVacancyServiceTests(PostgresFixture fixture)
 
     // ── the link itself ──
 
+    // A row that was never published through the endpoint — seeded here, and in practice
+    // every vacancy that predates publishing minting a link. Publishing itself does mint
+    // one now; VacancyPostingServiceTests holds that.
     [SkippableFact]
-    public async Task AVacancyHasNoLinkUntilOneIsAskedFor()
+    public async Task AVacancyNeverPublishedThroughTheEndpointHasNoLink()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();

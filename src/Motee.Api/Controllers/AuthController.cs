@@ -287,6 +287,7 @@ public class AuthController(
     // company currently in the token.
     [HttpGet("companies")]
     [Authorize]
+    [DisableRateLimiting]
     [ProducesResponseType<IReadOnlyList<SignInCompanyResponse>>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Companies(CancellationToken cancellationToken)
     {
@@ -446,9 +447,19 @@ public class AuthController(
         return Ok<object?>(null, "Signed out.");
     }
 
+    // Outside the rate limit, unlike the rest of this controller.
+    //
+    // The policy partitions by IP, because an anonymous caller has no other identity -
+    // and in the countries this serves a whole office, or a whole city on a mobile
+    // network, sits behind one carrier address. This route is called on every page load
+    // by every open tab, so it spent the sign-in budget of everybody sharing that
+    // address: a day of ordinary use produced seventy-six 429s and locked people out of
+    // signing in. Nothing is unbounded by it - the route needs a valid token, which is
+    // what bounds every other authenticated endpoint in the API.
     [HttpGet("me")]
     [ProducesResponseType<Tenant>(StatusCodes.Status200OK)]
     [Authorize]
+    [DisableRateLimiting]
     public async Task<IActionResult> Me(CancellationToken cancellationToken)
     {
         string? Claim(string type) => User.FindFirst(type)?.Value;

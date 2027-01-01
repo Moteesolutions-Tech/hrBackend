@@ -462,6 +462,31 @@ public class BranchMoveServiceTests(PostgresFixture fixture)
         Assert.Equal(_lagosId, (await EmployeeAsync()).BranchId);
     }
 
+    // But a move that is already due lands on approval. It used to wait for the sweep at
+    // half past the hour, so HR approved a transfer effective today and watched the
+    // employee stay where they were - which reads as the approval having done nothing.
+    [SkippableFact]
+    public async Task ApprovingAMoveThatIsAlreadyDueMovesThemAtOnce()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        BranchMoveDto move = (await RequestAsync(
+            provider,
+            _employeeId,
+            Transfer(startsInDays: 0, newJobTitle: "Senior Engineer"))).Move!;
+
+        await SettleAsync(provider, move.ApprovalInstanceId!.Value, ApprovalStepStatus.Approved);
+
+        Employee moved = await EmployeeAsync();
+
+        Assert.Equal(_abujaId, moved.BranchId);
+        Assert.Equal("Senior Engineer", moved.JobTitle);
+
+        // And the sweep finds nothing left to do, which is what AppliedAt is for.
+        Assert.Equal(0, await Resolve<IBranchMoveService>(provider).ApplyDueAsync(Today));
+    }
+
     [SkippableFact]
     public async Task TheSweepMovesThemWhenTheDateArrives()
     {

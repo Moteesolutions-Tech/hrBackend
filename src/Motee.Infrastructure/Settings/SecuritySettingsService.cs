@@ -46,13 +46,20 @@ internal sealed class SecuritySettingsService(
             .OrderByDescending(token => token.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        // Which row is this device. The request's own agent and IP, because the
-        // access token carries no reference to the refresh token it came from —
-        // rotating one would otherwise mark nothing as current and the screen
-        // would offer to revoke the session you are reading it on.
-        RefreshToken? current = live.FirstOrDefault(token =>
-            string.Equals(token.CreatedByUserAgent, requestContext.UserAgent, StringComparison.Ordinal)
-            && string.Equals(token.CreatedByIp, requestContext.IpAddress, StringComparison.Ordinal));
+        // Which row is this device: the sid claim the token carries, which names the
+        // sign-in and survives the refresh-token rotation that replaces the row.
+        //
+        // This was matched on the request's own agent and address, because the access
+        // token used to carry no reference to its session. Two sign-ins from one browser
+        // are indistinguishable that way, so it marked whichever row came first - and
+        // revoking "the other one" signed out the device doing the revoking.
+        //
+        // Tokens minted before the claim existed carry no sid. Those match nothing and
+        // every row reads isCurrent false, which is the safe way to be unsure: the
+        // screen offers to revoke sessions rather than claiming one is this device.
+        RefreshToken? current = Guid.TryParse(requestContext.SessionId, out Guid sessionId)
+            ? live.Find(token => token.SessionId == sessionId)
+            : null;
 
         return
         [

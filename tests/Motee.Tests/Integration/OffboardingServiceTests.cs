@@ -319,6 +319,101 @@ public class OffboardingServiceTests(PostgresFixture fixture)
         Assert.Equal("Retention offer accepted", withReason.Record!.DecisionReason);
     }
 
+    // "The exit was turned down. The employee stays" is what the status means, and
+    // nothing was making the employee's own row say it: they sat at Offboarding for
+    // good — on the leavers list, out of the headcount, with no screen able to undo it.
+    [SkippableFact]
+    public async Task TurningDownAnExitPutsThePersonBackInPost()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        Assert.Equal(EmployeeStatus.Offboarding, await StatusAsync());
+
+        Assert.True((await Service(provider)
+            .ApplyAsync(id, OffboardingAction.Disapprove, "Retention offer accepted"))
+            .Succeeded);
+
+        Assert.Equal(EmployeeStatus.Active, await StatusAsync());
+    }
+
+    // And so does deleting the record outright. Removing the only thing that said they
+    // were leaving, while leaving them marked as leaving, is a state nothing in the
+    // system can explain.
+    [SkippableFact]
+    public async Task DeletingAnOpenExitPutsThePersonBackToo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        Assert.Equal(
+            OffboardingOutcome.Succeeded, await Service(provider).DeleteAsync(id));
+
+        Assert.Equal(EmployeeStatus.Active, await StatusAsync());
+    }
+
+    // Recording the interview and ticking its checklist item are one fact. Expecting HR
+    // to do both left every completed exit holding an outstanding step.
+    [SkippableFact]
+    public async Task RecordingTheExitInterviewTicksItsChecklistItem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
+
+        OffboardingResult held = await Service(provider)
+            .CompleteExitInterviewAsync(id, "Leaving for a shorter commute.", true);
+
+        Assert.True(held.Succeeded);
+        Assert.NotNull(held.Record!.ExitInterviewCompletedAt);
+
+        ClearanceItemDto step = held.Record.Clearance
+            .Single(item => item.Label == DefaultClearance.ExitInterview);
+
+        Assert.True(step.Completed);
+        Assert.NotNull(step.CompletedAt);
+    }
+
+    // The register's interview column. Without the date on the row it could say an
+    // interview was outstanding and never when it is, so the column was unrenderable.
+    [SkippableFact]
+    public async Task TheRegisterRowCarriesTheInterviewDates()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(Service(provider))).Record!.Id;
+
+        DateTimeOffset booked = new(2026, 4, 20, 9, 0, 0, TimeSpan.Zero);
+
+        await Service(provider).ScheduleExitInterviewAsync(id, booked);
+
+        OffboardingListItemDto row = (await Service(provider)
+            .ListAsync(new OffboardingQuery())).Items.Single();
+
+        Assert.Equal(booked, row.ExitInterviewScheduledAt);
+        Assert.Null(row.ExitInterviewCompletedAt);
+
+        await Service(provider).CompleteExitInterviewAsync(id, null);
+
+        Assert.NotNull((await Service(provider).ListAsync(new OffboardingQuery()))
+            .Items.Single().ExitInterviewCompletedAt);
+    }
+
+    private async Task<EmployeeStatus> StatusAsync()
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return (await read.Employees.SingleAsync(row => row.Id == _employeeId)).Status;
+    }
+
     // Ticking the first item is what moves an approved exit into clearance. Otherwise
     // InProgress is a state nothing ever enters.
     [SkippableFact]

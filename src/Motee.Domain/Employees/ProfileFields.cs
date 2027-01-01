@@ -54,6 +54,10 @@ public enum ProfileFieldOutcome
     // Sent for a field whose value is a stored file's id, and which was not one. The
     // screen used to send a base64 data URL here.
     NotAFile,
+
+    // Sent for a field whose shape is checked — only the national identifier, which is
+    // the one value here that a state has to be able to match to a person.
+    WrongFormat,
 }
 
 // An employee and the one-per-person blocks beside them.
@@ -85,6 +89,11 @@ public sealed record ProfileField
     public required Func<EmployeeProfile, string?> Read { get; init; }
 
     public required Func<EmployeeProfile, string?, ProfileFieldOutcome> Apply { get; init; }
+
+    // The same check Apply runs, exposed so a refusal can quote the field's own wording.
+    // Without it WrongFormat has one message for every field, which told somebody whose
+    // personal email was malformed that it was not a national identity number.
+    public Func<string?, string?>? Shape { get; init; }
 }
 
 public static class ProfileFields
@@ -143,9 +152,11 @@ public static class ProfileFields
             // age and long-service figure that reads this.
             future: false),
 
+        // Folded on the way in, so two screens spelling one answer differently do not
+        // become two answers on the dashboard.
         Text("gender", "Gender", ProfileFieldGroup.Personal,
             profile => profile.Employee.Gender,
-            (profile, value) => profile.Employee.Gender = value),
+            (profile, value) => profile.Employee.Gender = Genders.Canonical(value)),
 
         Text("nationality", "Nationality", ProfileFieldGroup.Personal,
             profile => profile.Employee.Nationality,
@@ -170,6 +181,14 @@ public static class ProfileFields
         Text("phone", "Phone number", ProfileFieldGroup.Contact,
             profile => profile.Employee.Phone,
             (profile, value) => profile.Employee.Phone = value),
+
+        // Requestable, unlike the sign-in address: changing that one moves the account
+        // itself and goes through the email-change flow, not a profile request.
+        Text("personalEmail", "Personal email", ProfileFieldGroup.Contact,
+            profile => profile.Employee.PersonalEmail,
+            (profile, value) => profile.Employee.PersonalEmail = value,
+            length: 320,
+            shape: EmailShape),
 
         // ── address ─────────────────────────────────────────────────────────
         //
@@ -226,7 +245,14 @@ public static class ProfileFields
         // eleven digits that must keep a leading zero.
         Text("nationalIdNumber", "National ID number", ProfileFieldGroup.Identity,
             profile => profile.Identity.NationalIdNumber,
-            (profile, value) => profile.Identity.NationalIdNumber = value),
+            (profile, value) => profile.Identity.NationalIdNumber = value,
+
+            // The one field in the catalogue with a shape. A mistyped NI number is
+            // invisible until the first RTI submission, which is months later and reads
+            // as a person HMRC cannot find. Deliberately the loose check: one column
+            // serves Nigeria's NIN and the UK's NI number, and this catalogue has no
+            // tenant to ask which.
+            shape: NationalIdentifiers.Problem),
 
         Text("taxIdNumber", "Tax ID number", ProfileFieldGroup.Identity,
             profile => profile.Identity.TaxIdNumber,
@@ -270,6 +296,27 @@ public static class ProfileFields
             : Catalogue.FirstOrDefault(field =>
                 string.Equals(field.Key, key.Trim(), StringComparison.OrdinalIgnoreCase));
 
+    // Deliberately only the shape the transport needs: one @, something either side, a
+    // dot in the domain. Anything stricter refuses real addresses, and only sending to
+    // it proves it works.
+    private static string? EmailShape(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string[] parts = value.Trim().Split('@');
+
+        return parts.Length == 2
+            && parts[0].Length > 0
+            && parts[1].Contains('.', StringComparison.Ordinal)
+            && !parts[1].StartsWith('.')
+            && !parts[1].EndsWith('.')
+                ? null
+                : "Enter a valid email address.";
+    }
+
     private static ProfileField Text(
         string key,
         string label,
@@ -277,7 +324,8 @@ public static class ProfileFields
         Func<EmployeeProfile, string?> read,
         Action<EmployeeProfile, string?> write,
         bool required = false,
-        int length = ShortText) =>
+        int length = ShortText,
+        Func<string?, string?>? shape = null) =>
         new()
         {
             Key = key,
@@ -307,10 +355,16 @@ public static class ProfileFields
                     return ProfileFieldOutcome.TooLong;
                 }
 
+                if (shape is not null && shape(trimmed) is not null)
+                {
+                    return ProfileFieldOutcome.WrongFormat;
+                }
+
                 write(profile, trimmed);
 
                 return ProfileFieldOutcome.Applied;
             },
+            Shape = shape,
         };
 
     // A field holding a stored file's id.

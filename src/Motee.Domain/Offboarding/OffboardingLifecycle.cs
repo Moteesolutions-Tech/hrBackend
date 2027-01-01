@@ -1,3 +1,5 @@
+using Motee.Domain.Employees;
+
 namespace Motee.Domain.Offboarding;
 
 public enum OffboardingStatus
@@ -104,6 +106,27 @@ public static class OffboardingLifecycle
             .Where(key => key.From == from)
             .Select(key => key.Action)
             .Order()];
+
+    // An exit that ended without anybody leaving puts the employee back in post.
+    //
+    // Turned down, withdrawn, or the record deleted — all three mean the same thing to
+    // the employee's own row, and all three used to leave it at Offboarding: on the
+    // leavers list, out of the headcount, with no screen able to undo it. Guarded by the
+    // employee lifecycle, so somebody already inactive is not brought back by an exit
+    // record changing its mind.
+    public static bool BackInPost(Employee? employee, DateTimeOffset now)
+    {
+        if (employee is null
+            || !EmployeeLifecycle.CanMove(employee.Status, EmployeeStatus.Active))
+        {
+            return false;
+        }
+
+        employee.Status = EmployeeStatus.Active;
+        employee.UpdatedAt = now;
+
+        return true;
+    }
 
     // The same question, asked of a record a chain is deciding.
     //

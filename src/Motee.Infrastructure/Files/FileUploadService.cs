@@ -6,6 +6,7 @@ using Motee.Application.Exports;
 using Motee.Application.Files;
 using Motee.Application.Tenancy;
 using Motee.Domain.Authorization;
+using Motee.Domain.Documents;
 using Motee.Domain.Files;
 using Motee.Infrastructure.Authorization;
 using Motee.Infrastructure.Persistence;
@@ -146,6 +147,17 @@ internal sealed class FileUploadService(
             return await HoldsAsync(RecruitmentModule, cancellationToken);
         }
 
+        // A document the company handed them, which is the filing cabinet's own reach:
+        // global, shared by name, or assigned to their department. None of that is
+        // visible to the employee-behind rule below - a staff handbook has no employee
+        // behind it at all, and a document shared with a colleague is filed against
+        // somebody else - so every share listed on /documents/mine and then 404ed on
+        // download.
+        if (await SharedDocumentAsync(file, viewer, cancellationToken))
+        {
+            return true;
+        }
+
         // Anything else has to belong to an employee this caller can already see.
         // Nothing at the other end — an approval attachment, a project document, a file
         // uploaded by somebody else and never filed — is refused here and reached
@@ -256,6 +268,77 @@ internal sealed class FileUploadService(
     // Whose record this file hangs off, through whichever table references it. Asked in
     // order and short-circuiting, so the common case — a document filed during
     // onboarding — costs one query and the rest are never run.
+    // Whether this file is the bytes of a document whose audience includes the caller.
+    //
+    // Mirrors DocumentService.MineAsync deliberately rather than calling into it: that
+    // method projects a page of DTOs, and this one needs a yes or no about one file.
+    // The two answer the same question and must not drift — a document that lists for
+    // somebody has to open for them.
+    private async Task<bool> SharedDocumentAsync(
+        StoredFile file,
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        if (viewer.EmployeeId is not Guid employeeId)
+        {
+            return false;
+        }
+
+        // Every version's bytes, not only the current one: an acknowledgement is against
+        // the version somebody read, so an older file stays openable to its audience.
+        List<Guid> documentIds = await dbContext.DocumentVersions
+            .AsNoTracking()
+            .Where(version => version.StoredFileId == file.Id)
+            .Select(version => version.DocumentId)
+            .ToListAsync(cancellationToken);
+
+        if (documentIds.Count == 0)
+        {
+            return false;
+        }
+
+        // Trashed and archived are out. A document withdrawn from circulation stops
+        // listing, and it has to stop opening with it.
+        List<HrDocument> documents = await dbContext.HrDocuments
+            .AsNoTracking()
+            .Where(document => documentIds.Contains(document.Id)
+                && document.TrashedAt == null
+                && !document.IsArchived)
+            .ToListAsync(cancellationToken);
+
+        if (documents.Count == 0)
+        {
+            return false;
+        }
+
+        if (documents.Exists(document => document.Assignment == AssignmentScope.Global))
+        {
+            return true;
+        }
+
+        if (await dbContext.DocumentShares.AnyAsync(
+                share => documentIds.Contains(share.DocumentId)
+                    && share.EmployeeId == employeeId,
+                cancellationToken))
+        {
+            return true;
+        }
+
+        // AssignedDepartmentIds is jsonb behind a value converter, so Contains over it is
+        // opaque to the translator — matched in memory, as MineAsync does for the same
+        // reason. The rows are already narrowed to this one file.
+        Guid? departmentId = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.Id == employeeId)
+            .Select(employee => employee.DepartmentId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return departmentId is Guid department
+            && documents.Exists(document =>
+                document.Assignment == AssignmentScope.Department
+                && document.AssignedDepartmentIds.Contains(department));
+    }
+
     private async Task<Guid?> EmployeeBehindAsync(
         StoredFile file,
         CancellationToken cancellationToken) =>

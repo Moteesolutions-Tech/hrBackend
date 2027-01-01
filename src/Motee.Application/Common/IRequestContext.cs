@@ -10,6 +10,17 @@ public interface IRequestContext
 
     string? UserId { get; }
 
+    // Which sign-in this request belongs to, from the token's own sid claim.
+    //
+    // Not the same as the user: one person signs in on a laptop and a phone and holds
+    // two. Needed because "this device" has to be identifiable to the device list -
+    // guessing it from the browser string and the address marked the wrong row, and
+    // revoking signed the other one out.
+    //
+    // Null for a token minted before the claim existed, and for anything running
+    // outside a request.
+    string? SessionId { get; }
+
     // Where a finished background job sends its result — the person who asked for it,
     // not whoever the worker happens to be running as.
     string? UserEmail { get; }
@@ -29,4 +40,13 @@ public interface IRequestContext
     string? Endpoint { get; }
 
     string? HttpMethod { get; }
+
+    // How long this request has been running, or null outside a request.
+    //
+    // Read rather than stored, so a caller asking twice gets two answers — the second
+    // larger. An audit entry is written inside the change's own transaction, so the only
+    // duration it can honestly carry is the time up to that commit; the response has not
+    // been written yet and a second write afterwards would be a row that exists before
+    // it is true.
+    TimeSpan? Elapsed { get; }
 }

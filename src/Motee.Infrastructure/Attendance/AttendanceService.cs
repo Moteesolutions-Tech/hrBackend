@@ -259,9 +259,7 @@ internal sealed class AttendanceService(
 
         IQueryable<Employee> people = dbContext.Employees
             .AsNoTracking()
-            .Where(employee => employee.Status == EmployeeStatus.Active
-                || employee.Status == EmployeeStatus.Probation
-                || employee.Status == EmployeeStatus.OnLeave);
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status));
 
         // The same three lines every other register narrows itself with, and as a
         // subquery rather than a materialised id list — see EmployeeReach.

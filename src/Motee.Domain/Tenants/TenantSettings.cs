@@ -35,6 +35,19 @@ public sealed record TenantSettings
     // and the verification is against the registered one.
     public string? LegalName { get; init; }
 
+    // The registered office, which is a different question from where people work.
+    //
+    // The profile screen's address is assembled from the branch marked Headquarters
+    // and stays that way — one site, typed once, and a company address entered
+    // separately would disagree with it. But a company with no branches yet has no
+    // address at all, and in the UK a registered office is routinely the
+    // accountant's, never a site the company occupies. That is what goes on a
+    // contract, a payslip and an invoice, and it belongs on the company.
+    //
+    // One field rather than lines, city and region: it is printed as written and
+    // never filtered or grouped by, so structure here would buy nothing.
+    public string? RegisteredAddress { get; init; }
+
     public string? Website { get; init; }
 
     public string? ContactPhone { get; init; }

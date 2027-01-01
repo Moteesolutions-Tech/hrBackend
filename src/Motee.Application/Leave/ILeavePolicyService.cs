@@ -81,6 +81,15 @@ public enum LeavePolicyOutcome
 
     // Days per year below zero, or a carry-over cap above the entitlement.
     InvalidRule,
+
+    // A blackout period that ends before it starts. Its own outcome because the
+    // entitlement message above says nothing about dates, and a blackout request was
+    // being refused with advice about carry-over caps.
+    EndsBeforeItStarts,
+
+    // A blackout that applies to no leave type. One that closes nothing is a period
+    // nobody is stopped by, which is almost always a form half filled in.
+    NoLeaveTypes,
 }
 
 public sealed record LeaveTypeRequest

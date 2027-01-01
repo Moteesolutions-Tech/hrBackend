@@ -22,7 +22,6 @@ internal sealed class ExpenseClaimService(
     Common.TenantDay tenantDay,
     TimeProvider timeProvider) : IExpenseClaimService
 {
-    private const string SubjectType = "expense_claim";
 
     public async Task<PagedResult<ExpenseClaimDto>> MineAsync(
         ExpenseQuery query,
@@ -180,7 +179,7 @@ internal sealed class ExpenseClaimService(
             new StartApprovalRequest
             {
                 DocumentType = ApprovalDocumentTypes.ExpenseClaim,
-                SubjectType = SubjectType,
+                SubjectType = ExpenseSubject.Type,
                 SubjectId = claim.Id,
                 SubjectEmployeeId = claim.EmployeeId,
 

@@ -156,6 +156,11 @@ public sealed class PostgresFixture : IAsyncLifetime
 
         public string? UserEmail { get; set; } = "tester@acme.com";
 
+        // Settable, so a test can be the device reading the security screen. Null by
+        // default: most tests never sign in, and a session id that named nothing would
+        // be worse than admitting there is no session.
+        public string? SessionId { get; set; }
+
         public string? IpAddress => null;
 
         public string? UserAgent => "Motee.Tests";
@@ -165,6 +170,10 @@ public sealed class PostgresFixture : IAsyncLifetime
         public string? Endpoint { get; set; }
 
         public string? HttpMethod { get; set; }
+
+        // Settable so a test can assert the audit trail records a duration. Null by
+        // default, matching background work, which is not a request and has no length.
+        public TimeSpan? Elapsed { get; set; }
     }
 
     public sealed class InMemoryFileStorage : Motee.Application.Exports.IFileStorage
@@ -254,7 +263,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             + "checklist_completions, checklist_items, task_items, "
             + "kudos_reactions, kudos_comments, kudos_posts, "
             + "suggestion_votes, suggestion_comments, suggestions, "
-            + "article_reads, article_feedback, knowledge_articles, "
+            + "article_reads, article_feedback, article_bookmarks, knowledge_articles, "
             + "survey_answers, survey_responses, survey_questions, surveys, "
             + "ticket_messages, helpdesk_tickets, helpdesk_faqs, "
             + "post_poll_votes, post_poll_options, post_reactions, post_comments, "

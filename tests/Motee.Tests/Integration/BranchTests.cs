@@ -80,7 +80,8 @@ public class BranchTests(PostgresFixture fixture)
         string first,
         string email,
         Guid? branchId = null,
-        Guid? departmentId = null) =>
+        Guid? departmentId = null,
+        EmployeeStatus status = EmployeeStatus.Active) =>
         (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
         {
             FirstName = first,
@@ -93,8 +94,8 @@ public class BranchTests(PostgresFixture fixture)
             EmploymentType = EmploymentType.FullTime,
 
             // Explicit: a new employee is Pending by default, and every count here is of
-            // active staff.
-            Status = EmployeeStatus.Active,
+            // staff in post.
+            Status = status,
         })).Employee!.Id;
 
     [SkippableFact]
@@ -151,6 +152,36 @@ public class BranchTests(PostgresFixture fixture)
 
         // Five planned, three posted.
         Assert.Equal(2, branch.OpenPositions);
+    }
+
+    // Counted on being in post, not on being Active. A new site is staffed by new
+    // hires, so the first months of its life are exactly when everybody there is on
+    // probation - and the count the target is read against said nobody worked there.
+    [SkippableFact]
+    public async Task ASiteCountsPeopleOnProbationAndNoticeToo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid lagos = (await BranchAsync(provider, target: 5)).Branch!.Id;
+
+        Guid sales = (await Resolve<IDepartmentService>(provider)
+            .CreateAsync(new DepartmentRequest { Name = "Sales", Code = "SAL" }))
+            .Department!.Id;
+
+        await HireAsync(provider, "Ada", "ada@acme.com", lagos, status: EmployeeStatus.Probation);
+        await HireAsync(provider, "Ben", "ben@acme.com", lagos, status: EmployeeStatus.OnLeave);
+        await HireAsync(
+            provider, "Cara", "cara@acme.com", lagos, sales, EmployeeStatus.Offboarding);
+
+        // Not counted: they have not started, and they have left.
+        await HireAsync(provider, "Dele", "dele@acme.com", lagos, status: EmployeeStatus.Pending);
+        await HireAsync(provider, "Efe", "efe@acme.com", lagos, status: EmployeeStatus.Inactive);
+
+        BranchDto branch = (await Resolve<IBranchService>(provider).GetAsync(lagos))!;
+
+        Assert.Equal(3, branch.EmployeeCount);
+        Assert.Equal(2, branch.DepartmentCount);
     }
 
     [SkippableFact]

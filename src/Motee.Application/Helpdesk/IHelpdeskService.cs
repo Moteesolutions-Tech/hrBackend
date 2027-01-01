@@ -41,6 +41,16 @@ public interface IHelpdeskService
         bool asAgent,
         CancellationToken cancellationToken = default);
 
+    // The person who raised a ticket saying it is not actually resolved.
+    //
+    // Changing a ticket's status needs the help desk's Edit privilege, which an agent
+    // holds and an employee does not - so somebody told their case was resolved when it
+    // was not had no way back, and raising a second ticket loses the history of the
+    // first. Only from settled, only to Open, and only on their own.
+    Task<TicketResult> ReopenMineAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
+
     Task<TicketResult> SetStatusAsync(
         Guid id,
         TicketStatus status,

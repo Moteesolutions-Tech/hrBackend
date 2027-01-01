@@ -331,7 +331,10 @@ public class CaseRuleTests
     {
         Assert.True(
             CaseAccess.CanSeeNote(
-                NoteVisibility.EmployeeVisible, isSubject: true, isCaseTeam: false));
+                NoteVisibility.EmployeeVisible,
+                isSubject: true,
+                isCaseTeam: false,
+                holdsModule: false));
     }
 
     [Fact]
@@ -341,11 +344,17 @@ public class CaseRuleTests
         // sees it, the employee does not.
         Assert.True(
             CaseAccess.CanSeeNote(
-                NoteVisibility.CaseTeam, isSubject: false, isCaseTeam: true));
+                NoteVisibility.CaseTeam,
+                isSubject: false,
+                isCaseTeam: true,
+                holdsModule: false));
 
         Assert.False(
             CaseAccess.CanSeeNote(
-                NoteVisibility.CaseTeam, isSubject: true, isCaseTeam: false));
+                NoteVisibility.CaseTeam,
+                isSubject: true,
+                isCaseTeam: false,
+                holdsModule: false));
     }
 
     [Fact]
@@ -353,12 +362,63 @@ public class CaseRuleTests
     {
         Assert.False(
             CaseAccess.CanSeeNote(
-                NoteVisibility.HrOnly, isSubject: true, isCaseTeam: false));
+                NoteVisibility.HrOnly,
+                isSubject: true,
+                isCaseTeam: false,
+                holdsModule: false));
 
         Assert.False(
             CaseAccess.CanSeeNote(
-                NoteVisibility.HrOnly, isSubject: false, isCaseTeam: true));
+                NoteVisibility.HrOnly,
+                isSubject: false,
+                isCaseTeam: true,
+                holdsModule: false));
     }
+
+    // An investigator can be a line manager rather than HR. The service used to let
+    // anybody who was not the subject read every note, so that manager read the
+    // HR-only ones; the rule now says HR means holding the module.
+    [Fact]
+    public void AndAnHrOnlyNoteReachesHr()
+    {
+        Assert.True(
+            CaseAccess.CanSeeNote(
+                NoteVisibility.HrOnly,
+                isSubject: false,
+                isCaseTeam: false,
+                holdsModule: true));
+    }
+
+    // HR reads everything, which is what the module is for.
+    [Theory]
+    [InlineData(NoteVisibility.HrOnly)]
+    [InlineData(NoteVisibility.CaseTeam)]
+    [InlineData(NoteVisibility.EmployeeVisible)]
+    public void HrReadsEveryNote(NoteVisibility visibility) =>
+        Assert.True(
+            CaseAccess.CanSeeNote(
+                visibility, isSubject: false, isCaseTeam: false, holdsModule: true));
+
+    // Except about themselves. An HR admin can be the subject of a case, and holding
+    // the register must not be the way round their own file.
+    [Theory]
+    [InlineData(NoteVisibility.HrOnly)]
+    [InlineData(NoteVisibility.CaseTeam)]
+    public void ButNotAboutThemselves(NoteVisibility visibility) =>
+        Assert.False(
+            CaseAccess.CanSeeNote(
+                visibility, isSubject: true, isCaseTeam: true, holdsModule: true));
+
+    // And somebody who is none of the three reads nothing, whatever the setting. They
+    // only reach a case at all through their own route, as the person who raised it.
+    [Theory]
+    [InlineData(NoteVisibility.HrOnly)]
+    [InlineData(NoteVisibility.CaseTeam)]
+    [InlineData(NoteVisibility.EmployeeVisible)]
+    public void AndAStrangerReadsNone(NoteVisibility visibility) =>
+        Assert.False(
+            CaseAccess.CanSeeNote(
+                visibility, isSubject: false, isCaseTeam: false, holdsModule: false));
 
     // ── notes and meetings ──────────────────────────────────────────────────
 

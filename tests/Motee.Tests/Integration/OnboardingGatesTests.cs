@@ -141,6 +141,64 @@ public class OnboardingGatesTests(PostgresFixture fixture)
         Assert.NotEqual(OnboardingStage.Completed, (await PackAsync(provider, employeeId)).Stage);
     }
 
+    // Sending a pack back has to reopen it. The observer said it did and did nothing:
+    // the record stayed Submitted, CanSubmit refused it, and the only route to the form
+    // was the one-time invitation link that accepting had already consumed - so the
+    // joiner got a 409 and could do nothing but ring HR.
+    [SkippableFact]
+    public async Task ReturningAPackPutsItBackInTheJoinersHands()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid employeeId = await InviteAsync(provider, "bola");
+
+        OnboardingResult submitted = await Resolve<IOnboardingService>(provider)
+            .SubmitAsync(employeeId);
+
+        Assert.True(submitted.Succeeded, submitted.Outcome.ToString());
+
+        OnboardingDto pack = await PackAsync(provider, employeeId);
+
+        Assert.Equal(OnboardingSubmission.Submitted, pack.Submission);
+
+        ApprovalResult returned = await Resolve<IApprovalService>(provider)
+            .DecideAsync(
+                pack.Review!.Id, ApprovalStepStatus.Returned, "Your passport scan is cut off.");
+
+        Assert.True(returned.Succeeded, returned.Outcome.ToString());
+
+        OnboardingDto after = await PackAsync(provider, employeeId);
+
+        Assert.Equal(OnboardingSubmission.InProgress, after.Submission);
+
+        // And it can be sent in again, which is the whole point.
+        Assert.True(
+            (await Resolve<IOnboardingService>(provider).SubmitAsync(employeeId)).Succeeded);
+    }
+
+    // A rejection is a decision not to take somebody on, not a request for corrections.
+    // Reopening the form there would invite them to fill it in again.
+    [SkippableFact]
+    public async Task ButRejectingOneDoesNot()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid employeeId = await InviteAsync(provider, "bola");
+
+        await Resolve<IOnboardingService>(provider).SubmitAsync(employeeId);
+
+        OnboardingDto pack = await PackAsync(provider, employeeId);
+
+        await Resolve<IApprovalService>(provider).DecideAsync(
+            pack.Review!.Id, ApprovalStepStatus.Rejected, "Offer withdrawn.");
+
+        Assert.Equal(
+            OnboardingSubmission.Submitted,
+            (await PackAsync(provider, employeeId)).Submission);
+    }
+
     // And closing early is the way out of it, with the reason recorded.
     [SkippableFact]
     public async Task ClosingEarlyFinishesItAndSaysWhy()

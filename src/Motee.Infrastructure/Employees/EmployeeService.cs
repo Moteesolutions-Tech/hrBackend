@@ -2,8 +2,10 @@ using Microsoft.EntityFrameworkCore;
 using Motee.Application.Assets;
 using Motee.Application.Common;
 using Motee.Application.Employees;
+using Motee.Domain.Audit;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
+using Motee.Domain.Contracts;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Onboarding;
@@ -26,6 +28,7 @@ internal sealed class EmployeeService(
     Application.Organisation.IBranchMoveService branchMoves,
     Common.AccountDoor accounts,
     Application.Approvals.IApprovalService approvals,
+    Application.Audit.IAuditTrail audit,
     TimeProvider timeProvider) : IEmployeeService
 {
     public async Task<PagedResult<EmployeeListItemDto>> ListAsync(
@@ -83,6 +86,98 @@ internal sealed class EmployeeService(
                     Count = counted.GetValueOrDefault(status),
                 }),
             ],
+        };
+    }
+
+    public async Task<PagedResult<DirectoryEntryDto>> DirectoryAsync(
+        DirectoryQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        // The tenant query filter is the only narrowing here, and it is the only one
+        // wanted — see IEmployeeService.DirectoryAsync. Narrow() is deliberately not
+        // called: passing a Viewer through would make this the register again.
+        IQueryable<Employee> matching = dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status));
+
+        if (query.DepartmentId is Guid departmentId)
+        {
+            matching = matching.Where(employee => employee.DepartmentId == departmentId);
+        }
+
+        if (query.BranchId is Guid branchId)
+        {
+            matching = matching.Where(employee => employee.BranchId == branchId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            string pattern = $"%{EscapeLike(query.Search.Trim())}%";
+
+            // Name, job title and department: the three things somebody types when they
+            // are looking for a person whose name they half remember. Not the email,
+            // which would turn the directory into a way of confirming an address
+            // somebody already had a guess at.
+            matching = matching.Where(employee =>
+                EF.Functions.ILike(employee.FirstName, pattern, @"\")
+                || EF.Functions.ILike(employee.LastName, pattern, @"\")
+                || (employee.JobTitle != null
+                    && EF.Functions.ILike(employee.JobTitle, pattern, @"\"))
+                || dbContext.Departments.Any(department =>
+                    department.Id == employee.DepartmentId
+                    && EF.Functions.ILike(department.Name, pattern, @"\")));
+        }
+
+        int total = await matching.CountAsync(cancellationToken);
+
+        List<DirectoryEntryDto> items = await matching
+            .OrderBy(employee => employee.FirstName)
+            .ThenBy(employee => employee.LastName)
+            .Skip(query.Skip)
+            .Take(query.PageSize)
+            .Select(employee => new DirectoryEntryDto
+            {
+                Id = employee.Id,
+                Name = employee.FirstName + " " + employee.LastName,
+                Initials = employee.FirstName.Substring(0, 1) + employee.LastName.Substring(0, 1),
+                AvatarFileId = employee.AvatarFileId,
+                Email = employee.Email,
+                JobTitle = employee.JobTitle,
+                DepartmentId = employee.DepartmentId,
+                Department = dbContext.Departments
+                    .Where(department => department.Id == employee.DepartmentId)
+                    .Select(department => department.Name)
+                    .FirstOrDefault(),
+                BranchId = employee.BranchId,
+                BranchName = dbContext.Branches
+                    .Where(branch => branch.Id == employee.BranchId)
+                    .Select(branch => branch.Name)
+                    .FirstOrDefault(),
+                ManagerId = employee.ManagerId,
+                ManagerName = dbContext.Employees
+                    .Where(manager => manager.Id == employee.ManagerId)
+                    .Select(manager => manager.FirstName + " " + manager.LastName)
+                    .FirstOrDefault(),
+            })
+            .ToListAsync(cancellationToken);
+
+        IReadOnlyDictionary<Guid, string> urls = await avatars.UrlsForAsync(
+            items.Select(item => item.AvatarFileId), cancellationToken);
+
+        return new PagedResult<DirectoryEntryDto>
+        {
+            Items = urls.Count == 0
+                ? items
+                :
+                [
+                    .. items.Select(item =>
+                        item.AvatarFileId is Guid id && urls.TryGetValue(id, out string? url)
+                            ? item with { AvatarUrl = url }
+                            : item),
+                ],
+            Page = query.Page,
+            PageSize = query.PageSize,
+            TotalItems = total,
         };
     }
 
@@ -1031,9 +1126,58 @@ internal sealed class EmployeeService(
         }
     }
 
+    // Recorded here rather than through an endpoint the client calls after rendering.
+    // A "I have just looked at this" route is only ever as honest as the client, and
+    // the screens stopped calling it at all - which is how HR came to be told views
+    // were logged when none were. The read is the view.
+    //
+    // Only the medical block. Every other part of a profile is ordinary HR work, and
+    // logging each open would bury the entries that matter under the ones that do not.
     public async Task<MedicalDto?> GetMedicalAsync(
         Guid employeeId,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default)
+    {
+        MedicalDto? medical = await MedicalRowAsync(employeeId, cancellationToken);
+
+        if (medical is null)
+        {
+            return null;
+        }
+
+        // employee.medical, not organization.employees. The module decides which
+        // permission a trail entry is read under, and "HR opened Ada's health record"
+        // belongs behind the same grant as the record itself - filing it under the
+        // employees module would show it to everybody who can read the audit trail.
+        //
+        // The employee's id rather than the medical row's: whose record it was is the
+        // fact, and the row id means nothing to anybody reading the trail.
+        audit.Record(
+            AuditAction.View,
+            "employee.medical",
+            "Medical record opened",
+            entityId: employeeId,
+            entityType: nameof(EmployeeMedical));
+
+        // Saved here because this is a read: nothing else in this request commits, so
+        // the entry the interceptor would otherwise carry has no write to ride along
+        // with. Failing to record the view must not fail the read, so the save is not
+        // allowed to throw past here.
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // The trail lost a row. Returning a 500 for the record itself would be the
+            // worse trade, and the application log already carries the failure.
+        }
+
+        return medical;
+    }
+
+    private async Task<MedicalDto?> MedicalRowAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken) =>
         await dbContext.EmployeeMedical
             .AsNoTracking()
             .Where(medical => medical.EmployeeId == employeeId)
@@ -1089,8 +1233,9 @@ internal sealed class EmployeeService(
         employee.MaidenName = Trimmed(request.MaidenName);
         employee.Initials = Trimmed(request.Initials);
         employee.Phone = Trimmed(request.Phone);
+        employee.PersonalEmail = Trimmed(request.PersonalEmail);
         employee.DateOfBirth = request.DateOfBirth;
-        employee.Gender = Trimmed(request.Gender);
+        employee.Gender = Genders.Canonical(request.Gender);
         employee.Nationality = Trimmed(request.Nationality);
         employee.Ethnicity = Trimmed(request.Ethnicity);
         employee.MaritalStatus = Trimmed(request.MaritalStatus);
@@ -1142,6 +1287,19 @@ internal sealed class EmployeeService(
             AvatarFileId = employee.AvatarFileId,
             Email = employee.Email,
             Phone = employee.Phone,
+            PersonalEmail = employee.PersonalEmail,
+
+            // The contract in force, newest first where an old one was never terminated.
+            // A correlated read rather than a column on the employee, so HR changes it in
+            // one place and there is nothing to keep in step.
+            NoticePeriodDays = dbContext.Contracts
+                .Where(contract => contract.EmployeeId == employee.Id
+                    && contract.Status == ContractStatus.Active
+                    && !contract.IsArchived)
+                .OrderByDescending(contract => contract.StartDate)
+                .Select(contract => (int?)contract.NoticePeriodDays)
+                .FirstOrDefault(),
+
             DateOfBirth = employee.DateOfBirth,
             Gender = employee.Gender,
             Nationality = employee.Nationality,

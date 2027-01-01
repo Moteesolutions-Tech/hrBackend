@@ -101,6 +101,23 @@ public interface ILearningService
         Guid enrollmentId,
         AttemptRequest request,
         CancellationToken cancellationToken = default);
+
+    // Putting themselves on a course from the catalogue.
+    //
+    // Every rule EnrollAsync applies still applies - a draft or archived course is not
+    // open, a full one is full, and somebody already on it is already on it. The only
+    // difference is who is being enrolled, which here is never an argument.
+    Task<EnrollResult> EnrollMineAsync(
+        Guid courseId,
+        CancellationToken cancellationToken = default);
+
+    // How far through they are. Set by the player as somebody watches, which is the
+    // one write on an enrolment the learner makes themselves - without it a course can
+    // be opened and never recorded as begun, and the certificate never follows.
+    Task<EnrollmentResult> SetMyProgressAsync(
+        Guid enrollmentId,
+        ProgressRequest request,
+        CancellationToken cancellationToken = default);
 }
 
 public enum LearningOutcome
@@ -361,6 +378,34 @@ public sealed record EnrollmentDto
 
     public required bool IsMandatory { get; init; }
 
+    // Enough of the course to open it. An enrolment used to carry the title and nothing
+    // else, and the library it could have been read from deliberately excludes courses
+    // you are already on — so the one screen a learner uses knew the name of the course
+    // and had no way to play it.
+    //
+    // Not the whole CourseRowDto: the enrolment counts and completion percentages on
+    // that are the register's business, and a learner has no use for how many of their
+    // colleagues are on the same course.
+    public CourseCategory? Category { get; init; }
+
+    public DeliveryMode? DeliveryMode { get; init; }
+
+    public decimal? DurationHours { get; init; }
+
+    public string? CourseUrl { get; init; }
+
+    public string? VideoUrl { get; init; }
+
+    public string? Instructor { get; init; }
+
+    public string? Provider { get; init; }
+
+    // Where a classroom or cohort course actually runs, which is the other half of
+    // "can I attend this".
+    public DateOnly? StartsOn { get; init; }
+
+    public DateOnly? EndsOn { get; init; }
+
     public required Guid EmployeeId { get; init; }
 
     public string? EmployeeName { get; init; }
@@ -509,6 +554,14 @@ public sealed record EnrollRequest
     public required IReadOnlyList<Guid> EmployeeIds { get; init; }
 
     public DateOnly? DueOn { get; init; }
+}
+
+// Somebody putting themselves on a course. No employee id and no due date: who is
+// enrolling comes from the token, and a deadline somebody sets for themselves is not a
+// deadline the company set.
+public sealed record SelfEnrollRequest
+{
+    public required Guid CourseId { get; init; }
 }
 
 public sealed record ProgressRequest

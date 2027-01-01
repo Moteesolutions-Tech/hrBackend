@@ -139,6 +139,7 @@ internal sealed class TaskService(
 
     public async Task<TaskResult> CreateAsync(
         TaskItemRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
@@ -167,7 +168,15 @@ internal sealed class TaskService(
                 return TaskResult.Failed(TaskOutcome.EmployeeNotFound);
             }
 
-            if (!TaskItems.CanAssign(me, assigneeId, managerOfAssignee))
+            // The org chart, or the caller's reach. HR reports to nobody, so the chart
+            // alone refused them every record in the company; reach is what the rest of
+            // the product already uses for "may this person open that file", and
+            // putting work on a file is less than reading it.
+            //
+            // Checked second because it costs a query and the chart usually answers:
+            // most tasks are assigned by somebody's own manager.
+            if (!TaskItems.CanAssign(me, assigneeId, managerOfAssignee)
+                && !await reach.ReachesAsync(viewer, assigneeId, cancellationToken))
             {
                 return TaskResult.Refused(TaskRefusal.NotYoursToAssign);
             }

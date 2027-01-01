@@ -681,6 +681,44 @@ public class VacancyPostingServiceTests(PostgresFixture fixture)
         Assert.Equal("Abuja", edited.Vacancy!.Location);
     }
 
+    // A published role with nowhere to apply is the one state a live vacancy must not be
+    // in. Only the reset endpoint used to mint a link, and the screen hides that button
+    // until there is one — so a published job had no way to receive an application and
+    // no way to get one.
+    [SkippableFact]
+    public async Task PublishingMintsTheLinkPeopleApplyThrough()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await CreateAsync(provider, Role());
+
+        Assert.Null((await Vacancies(provider).GetAsync(id))!.PublicToken);
+
+        VacancyResult published = await Vacancies(provider).PublishAsync(id);
+
+        Assert.True(published.Succeeded, $"{published.Outcome}");
+        Assert.False(string.IsNullOrWhiteSpace(published.Vacancy!.PublicToken));
+    }
+
+    // Issued once, like the reference. A role held and resumed keeps the link already
+    // posted to every board it went out on.
+    [SkippableFact]
+    public async Task AndKeepsItAcrossAHoldAndAResume()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await CreateAsync(provider, Role());
+
+        string first = (await Vacancies(provider).PublishAsync(id)).Vacancy!.PublicToken!;
+
+        await Vacancies(provider).HoldAsync(id);
+
+        Assert.Equal(
+            first, (await Vacancies(provider).ResumeAsync(id)).Vacancy!.PublicToken);
+    }
+
     // ── closing on the date ─────────────────────────────────────────────────
 
     [SkippableFact]

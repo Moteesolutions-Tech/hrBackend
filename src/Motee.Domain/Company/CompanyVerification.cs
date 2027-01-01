@@ -91,6 +91,11 @@ public enum VerificationRefusal
     // a file of this company's, and a file that is not a logo.
     LogoFileNotFound,
     NotALogo,
+
+    // The registered office, which goes in a jsonb document with no column width to
+    // stop it. Refused rather than truncated: an address cut in half is wrong in a way
+    // nobody would notice until it was printed on a contract.
+    AddressTooLong,
 }
 
 public static class VerificationFlow
