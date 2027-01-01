@@ -34,6 +34,10 @@ public class ApprovalTemplate : ITenantScoped
     // from the template they belong to.
     public AttachmentRules Attachments { get; set; } = AttachmentRules.None;
 
+    // Who has to put their name to this chain, and where it is shown. Owned for the same
+    // reason as the attachment rules.
+    public SignatureRules Signatures { get; set; } = SignatureRules.None;
+
     public required DateTimeOffset CreatedAt { get; set; }
 
     public required DateTimeOffset UpdatedAt { get; set; }
@@ -62,6 +66,103 @@ public sealed record AttachmentRules
     public string? Note { get; init; }
 
     public bool Permits => Allowed || Required;
+}
+
+// Who signs a run of this chain.
+//
+// A rule of the workflow rather than of a step, like the attachment rules — except for
+// ReviewerSigns, which is the template-level way of saying what a step could already say
+// one at a time. Both spellings are kept because both exist on the builder: a company
+// either wants every reviewer to sign or wants one particular step signed, and making
+// the second the only way would mean ticking a box on nine steps to say "all of them".
+public sealed record SignatureRules
+{
+    public static readonly SignatureRules None = new();
+
+    // The person raising it signs at submission. Checked when the request is made, which
+    // is the one moment they are still at the keyboard to do it.
+    //
+    // Different from a step signature in what it attests: a reviewer signs that they
+    // agreed, the submitter signs that what they are asking for is true. A declaration
+    // on an expense claim or a sickness self-certificate is the latter, and no step
+    // signature stands in for it.
+    public bool SubmitterSigns { get; init; }
+
+    // Every step needs its approver's signature. Folded into each step's own
+    // RequiresSignature when the chain is snapshotted, so the engine has one rule to
+    // read rather than two to reconcile at decision time.
+    public bool ReviewerSigns { get; init; }
+
+    // Whether the signatures are rendered onto the document itself rather than only
+    // recorded against the decision. Stored and handed back; nothing on the server acts
+    // on it, because nothing on the server renders the document.
+    public bool PlaceOnDocument { get; init; }
+
+    public bool AnySigner => SubmitterSigns || ReviewerSigns;
+}
+
+// What to do when the person a step lands on cannot act on it today.
+//
+// "Unavailable" here means on approved leave covering today. Not "has left" and not "has
+// no account" — those are vacancies, and OrVacancyAsync already answers them: a required
+// step falls to the owner and an optional one is skipped. This is about somebody who
+// holds the job and is at the beach.
+public enum UnavailableAction
+{
+    // Leave it in their queue. The default, and what every chain did before this existed,
+    // so a template saved without an answer keeps behaving as it always has.
+    Wait,
+
+    // Pass over the step entirely. Honoured even on a required step: the company said
+    // what should happen, and a required step that skips by instruction is different
+    // from one that skips because nobody could be found.
+    Skip,
+
+    // To the approver's own line manager — one hop, not a walk. Further hops are what
+    // EscalateHierarchy is for, and doing it silently here would put a request in front
+    // of somebody three levels up who has no idea why they have it.
+    ReassignToManager,
+
+    // To a named access level's queue, which is how "auto-assign to HR" is expressed:
+    // HR is an access level here, not a special case in the engine.
+    ReassignToRole,
+
+    // Try each rung in order until one answers. More robust than a single fixed
+    // fallback, because it keeps the company's own reporting line rather than sending
+    // everything to HR.
+    EscalateHierarchy,
+}
+
+// One rung of an escalation order.
+public enum EscalationRung
+{
+    // Whoever the approver has delegated to. Always tried first whatever the order says,
+    // because a live delegation redirects a step before anybody asks whether its owner
+    // is available — so by the time a fallback runs there is no delegate left to try.
+    // Kept in the enum so an order saved from the builder round-trips unchanged.
+    Delegate,
+
+    // The approver's line manager.
+    ManagersManager,
+
+    // The level seeded as HR Admin, matched on its template slug so a company that
+    // renamed it is still found.
+    Hr,
+}
+
+// A step's answer to "what if the approver is away", snapshotted onto the run so
+// re-resolving a stuck step months later applies the rule it was submitted under.
+public sealed record StepFallback
+{
+    public static readonly StepFallback Wait = new();
+
+    public UnavailableAction Action { get; init; } = UnavailableAction.Wait;
+
+    // Required for ReassignToRole, ignored otherwise.
+    public Guid? RoleId { get; init; }
+
+    // Required for EscalateHierarchy, ignored otherwise. In the order they are tried.
+    public IReadOnlyList<EscalationRung> Escalation { get; init; } = [];
 }
 
 public class ApprovalTemplateStep : ITenantScoped
@@ -100,6 +201,10 @@ public class ApprovalTemplateStep : ITenantScoped
     // recorded — where the signature is the point, and where approving without one
     // would leave the record unable to say who committed to it.
     public bool RequiresSignature { get; set; }
+
+    // What happens when whoever this lands on is away. Defaults to leaving it with them,
+    // which is what every chain did before the rule existed.
+    public StepFallback Fallback { get; set; } = StepFallback.Wait;
 }
 
 // One run of a template against one thing — this employee's onboarding, that leave
@@ -157,6 +262,15 @@ public class ApprovalInstance : ITenantScoped
 
     public Guid? SubmittedByUserId { get; set; }
 
+    // Whether this chain asked the submitter to sign, snapshotted like everything else:
+    // a company turning the requirement on must not make every request already raised
+    // without one look incomplete.
+    public bool RequiresSubmitterSignature { get; set; }
+
+    // What they signed with. Null when the chain did not ask, and never null when it did
+    // — the request is refused at submission otherwise.
+    public Guid? SubmitterSignatureFileId { get; set; }
+
     public DateTimeOffset? SubmittedAt { get; set; }
 
     public DateTimeOffset? DecidedAt { get; set; }
@@ -202,7 +316,14 @@ public class ApprovalStepInstance : ITenantScoped
 
     // Snapshotted with the rest of the step, so an admin turning the requirement on
     // does not retrospectively invalidate an approval already given without one.
+    //
+    // Already folded: a template whose SignatureRules say every reviewer signs arrives
+    // here as true on each step, so the engine reads one flag rather than reconciling two.
     public bool RequiresSignature { get; set; }
+
+    // Snapshotted too, because re-resolving a stuck step happens from this row and may
+    // happen long after the template moved on.
+    public StepFallback Fallback { get; set; } = StepFallback.Wait;
 
     // Who it actually landed on, worked out at submission. Null when nobody could be
     // found — an employee with no manager recorded, a department with no head — and also
@@ -234,8 +355,9 @@ public class ApprovalStepInstance : ITenantScoped
     // as a whole, which is not a thing anybody signs.
     public Guid? SignatureFileId { get; set; }
 
-    // Why it was passed over, when it was. "on_leave" arrives with phase 3;
-    // "unresolved" is the phase 1 case of nobody to ask.
+    // Why it was passed over, when it was. In words, not a code: a stuck step has to
+    // explain itself to whoever opens the request, and "unresolved" tells them nothing
+    // they could act on.
     public string? SkippedReason { get; set; }
 
     // Set when a delegation redirected this step. The resolved approver is the delegate;

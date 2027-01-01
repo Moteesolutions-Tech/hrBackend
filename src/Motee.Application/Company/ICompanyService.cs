@@ -193,8 +193,14 @@ public sealed record CompanyProfileDto
     // with the site everybody works at.
     public string? Address { get; init; }
 
-    // Which branch that was, so the screen can point at it rather than offering
-    // an address box that saves nowhere. Null where no branch is marked as
+    // The registered office, saved on the company. A different question from the one
+    // above: that is the site people work at, this is the address on the certificate,
+    // which in the UK is routinely the accountant's. It is also the only address a
+    // company with no branches yet has.
+    public string? RegisteredAddress { get; init; }
+
+    // Which branch the head-office address came from, so the screen can point at it
+    // rather than offering a box that saves nowhere. Null where no branch is marked as
     // headquarters.
     public Guid? HeadOfficeBranchId { get; init; }
 
@@ -224,6 +230,10 @@ public sealed record CompanyProfileRequest
     public required string Name { get; init; }
 
     public string? LegalName { get; init; }
+
+    // The registered office. The head-office address is not here on purpose: that one
+    // is the branch's and is edited on the branch.
+    public string? RegisteredAddress { get; init; }
 
     public string? Industry { get; init; }
 

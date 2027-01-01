@@ -186,8 +186,12 @@ public interface IDocumentService
 
     // Self-service uploads waiting to be looked at, oldest first: a queue is worked
     // from the end that has been waiting longest.
+    //
+    // status reads a different pile instead - what was accepted, or what was refused,
+    // newest decision first.
     Task<PagedResult<DocumentDto>> ReviewsAsync(
         PagedQuery query,
+        DocumentReviewStatus? status = null,
         CancellationToken cancellationToken = default);
 
     // Accepts the upload onto the employee's record, which is what makes it part of

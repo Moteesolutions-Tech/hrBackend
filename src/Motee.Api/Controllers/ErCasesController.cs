@@ -57,6 +57,24 @@ public class ErCasesController(IErCaseService cases) : ApiControllerBase
         CancellationToken cancellationToken) =>
         Ok(await cases.MineAsync(query, cancellationToken));
 
+    // One of their own cases in full. Declared before the {id} route so "mine" is not
+    // read as a guid that fails to parse.
+    //
+    // No module grant, for the same reason the list above has none. The notes that come
+    // back are narrowed by the service, not by this attribute: an employee-visible note
+    // reaches the person it was shared with and an HR-only one never does.
+    [HttpGet("mine/{id:guid}")]
+    [Authorize]
+    [ProducesResponseType<CaseDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> MineById(Guid id, CancellationToken cancellationToken)
+    {
+        CaseDto? found = await cases.MineByIdAsync(id, cancellationToken);
+
+        return found is null
+            ? Failure<CaseDto>(MoteeStatusCodes.NotFound, "Case not found.")
+            : Ok(found);
+    }
+
     [HttpGet("{id:guid}")]
     [ProducesResponseType<CaseDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]

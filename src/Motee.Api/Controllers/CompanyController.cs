@@ -197,6 +197,8 @@ public class CompanyController(
             VerificationRefusal.StageNotReachable => "That is not a move this record can make.",
             VerificationRefusal.ReasonRequired => "Say why it was rejected.",
             VerificationRefusal.NotReviewable => "Only Motee staff can review a verification.",
+            VerificationRefusal.AddressTooLong =>
+                "That address is too long. Keep it to 500 characters.",
             VerificationRefusal.LogoFileNotFound =>
                 "That file is not one of this company's uploads.",
             VerificationRefusal.NotALogo =>

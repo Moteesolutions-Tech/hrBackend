@@ -161,6 +161,12 @@ public class Employee : ITenantScoped
     // directory and a handover can show it; nothing authenticates against it.
     public string? WorkEmail { get; set; }
 
+    // The address that outlives the job. Email is whatever they were invited with -
+    // for an imported person that is usually the company mailbox, which is closed on
+    // their last day, so a P45, a reference or a pension letter has nowhere to go.
+    // Kept apart from Email for the same reason WorkEmail is: nothing signs in with it.
+    public string? PersonalEmail { get; set; }
+
     // Exactly one per employee and always read with them, so columns rather than a
     // table. The form requires all three.
     public string? EmergencyContactName { get; set; }

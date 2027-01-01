@@ -73,6 +73,16 @@ public interface IKnowledgeService
     Task<KnowledgeResult> ClearVoteAsync(
         Guid id,
         CancellationToken cancellationToken = default);
+
+    // Saving and unsaving, rather than one toggle: two taps racing on a toggle cancel
+    // each other out and leave the person looking at the wrong state.
+    Task<KnowledgeResult> BookmarkAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
+
+    Task<KnowledgeResult> ClearBookmarkAsync(
+        Guid id,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record KnowledgeArticleDto
@@ -120,6 +130,10 @@ public sealed record KnowledgeArticleDto
     // The caller's own vote, or null if they have not said.
     public ArticleVote? MyVote { get; init; }
 
+    // Whether this one is on the caller's own shortlist. No count to go with it: who
+    // else saved it is nobody's business, unlike how many people read it.
+    public required bool HaveIBookmarked { get; init; }
+
     public required DateTimeOffset CreatedAt { get; init; }
 
     public required DateTimeOffset UpdatedAt { get; init; }
@@ -151,6 +165,10 @@ public sealed record KnowledgeQuery : PagedQuery
     public string? Tag { get; init; }
 
     public bool? FeaturedOnly { get; init; }
+
+    // The caller's own shortlist. Narrows to what they saved rather than returning a
+    // separate list, so the Bookmarks tab sorts, searches and pages like the others.
+    public bool? BookmarkedOnly { get; init; }
 
     // Title, summary and body.
     public string? Search { get; init; }

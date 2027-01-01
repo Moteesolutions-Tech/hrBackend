@@ -250,6 +250,8 @@ public class MoteeDbContext(DbContextOptions<MoteeDbContext> options, ICurrentTe
 
     public DbSet<ArticleFeedback> ArticleFeedback => Set<ArticleFeedback>();
 
+    public DbSet<ArticleBookmark> ArticleBookmarks => Set<ArticleBookmark>();
+
     public DbSet<CommunityPost> CommunityPosts => Set<CommunityPost>();
 
     // One click on a colleague's birthday card. Lighter than a post and never in the

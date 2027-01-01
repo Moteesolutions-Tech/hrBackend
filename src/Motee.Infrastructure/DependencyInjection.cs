@@ -162,6 +162,10 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Organisation.IBranchMoveService,
             Organisation.BranchMoveService>();
+
+        // The one writer that moves an employee between branches, shared by the sweep
+        // and the approval observer.
+        services.AddScoped<Organisation.BranchMovePosting>();
         services.AddScoped<
             Application.Documents.IDocumentService, Documents.DocumentService>();
         services.AddScoped<Documents.DocumentNotices>();
@@ -361,6 +365,8 @@ public static class DependencyInjection
             Application.Approvals.IApprovalObserver, Offboarding.OffboardingApprovalObserver>();
         services.AddScoped<
             Application.Approvals.IApprovalObserver, Organisation.BranchMoveApprovalObserver>();
+        services.AddScoped<
+            Application.Approvals.IApprovalObserver, Expenses.ExpenseApprovalObserver>();
 
         // Starting the exit workflow, which both routes to the same decision need: the
         // module's own approve button and the last step of a chain.

@@ -45,8 +45,17 @@ public interface ITaskService
 
     Task<TaskItemDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
+    // viewer widens who the task may be put on, and only for somebody already
+    // entitled to open that person's record.
+    //
+    // The org chart alone was the rule - yourself, or somebody who reports to you - and
+    // it refused HR: an HR administrator reports to nobody and nobody reports to them,
+    // so "add a task on this employee's record" was refused on every record in the
+    // company. Reach rather than a new privilege, because whoever may read a person's
+    // file is exactly who may put work on it.
     Task<TaskResult> CreateAsync(
         TaskItemRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     Task<TaskResult> UpdateAsync(

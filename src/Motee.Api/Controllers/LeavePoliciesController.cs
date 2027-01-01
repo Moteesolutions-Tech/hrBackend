@@ -210,6 +210,10 @@ public class LeavePoliciesController(ILeavePolicyService policies) : ApiControll
         // dozen fields to find the one at fault.
         LeavePolicyOutcome.InvalidRule =>
             "Days cannot be negative, and the carry-over cap cannot exceed the entitlement.",
+        LeavePolicyOutcome.EndsBeforeItStarts =>
+            "A blackout period cannot end before it starts.",
+        LeavePolicyOutcome.NoLeaveTypes =>
+            "Choose at least one leave type for this blackout period to apply to.",
         _ => "Could not save.",
     };
 }

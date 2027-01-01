@@ -5,6 +5,7 @@ using Motee.Application.Employees;
 using Motee.Application.Files;
 using Motee.Application.Organisation;
 using Motee.Domain.Authorization;
+using Motee.Domain.Documents;
 using Motee.Domain.Employees;
 using Motee.Domain.Files;
 using Motee.Domain.Organisation;
@@ -242,7 +243,167 @@ public class FileAccessTests(PostgresFixture fixture)
         Assert.False(await Files(provider).DeleteAsync(Guid.NewGuid(), Viewer.Everything));
     }
 
+    // ── opening a document the company handed them ───────────────────────────
+    //
+    // The share was recorded, the document listed on /documents/mine, and the download
+    // 404ed: ReadableAsync only ever asked which employee a file hung off, and a
+    // document shared with a colleague hangs off somebody else.
+
+    [SkippableFact]
+    public async Task SomebodyADocumentIsSharedWithCanOpenIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await SharedDocumentAsync(provider, AssignmentScope.Specific, _bolaId);
+
+        // Bola is not the uploader, reaches nobody, and the document is filed against
+        // nobody at all. The share is the only thing that can let this through.
+        As(provider, Guid.NewGuid());
+
+        Assert.NotNull(await Files(provider).OpenAsync(fileId, Themself(_bolaId)));
+    }
+
+    [SkippableFact]
+    public async Task ButNotSomebodyItWasNotSharedWith()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await SharedDocumentAsync(provider, AssignmentScope.Specific, _bolaId);
+
+        As(provider, Guid.NewGuid());
+
+        Assert.Null(await Files(provider).OpenAsync(fileId, Themself(_deleId)));
+    }
+
+    // The staff handbook, which has no employee behind it and is for everybody.
+    [SkippableFact]
+    public async Task AndEverybodyCanOpenAGlobalDocument()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await SharedDocumentAsync(provider, AssignmentScope.Global);
+
+        As(provider, Guid.NewGuid());
+
+        Assert.NotNull(await Files(provider).OpenAsync(fileId, Themself(_deleId)));
+    }
+
+    // Withdrawn from circulation stops listing, so it has to stop opening too.
+    [SkippableFact]
+    public async Task AnArchivedDocumentStopsOpening()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid fileId = await SharedDocumentAsync(provider, AssignmentScope.Global);
+
+        await using (MoteeDbContext write = fixture.CreateContext(_tenantId))
+        {
+            HrDocument document = await write.HrDocuments.FirstAsync();
+            document.IsArchived = true;
+
+            await write.SaveChangesAsync();
+        }
+
+        As(provider, Guid.NewGuid());
+
+        Assert.Null(await Files(provider).OpenAsync(fileId, Themself(_deleId)));
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────
+
+    // A document in the library, its bytes in stored_files, and a share if one is named.
+    // Seeded rather than raised through DocumentService, because what is under test is
+    // the file read and not the filing.
+    private async Task<Guid> SharedDocumentAsync(
+        ServiceProvider provider,
+        AssignmentScope assignment,
+        Guid? shareWith = null)
+    {
+        As(provider, Stranger);
+
+        FileUploadResult upload = await Files(provider).UploadAsync(new FileUpload
+        {
+            Purpose = FilePurpose.CompanyDocument,
+            FileName = "handbook.pdf",
+            ContentType = "application/pdf",
+            Content = new MemoryStream(Pdf),
+            SizeBytes = Pdf.Length,
+        });
+
+        Assert.True(upload.Succeeded, upload.Rejection.ToString());
+
+        Guid fileId = upload.File!.Id;
+        Guid documentId = Guid.NewGuid();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid folderId = await seed.DocumentFolders
+            .Select(folder => folder.Id)
+            .FirstOrDefaultAsync();
+
+        if (folderId == Guid.Empty)
+        {
+            folderId = Guid.NewGuid();
+
+            seed.DocumentFolders.Add(new DocumentFolder
+            {
+                Id = folderId,
+                TenantId = _tenantId,
+                Name = $"Policies {documentId:N}",
+                Type = FolderType.Custom,
+                CreatedAt = now,
+            });
+        }
+
+        seed.HrDocuments.Add(new HrDocument
+        {
+            Id = documentId,
+            TenantId = _tenantId,
+            Name = "Staff handbook",
+            Category = DocumentCategory.Policy,
+            FolderId = folderId,
+            Assignment = assignment,
+            CreatedAt = now,
+            UpdatedAt = now,
+        });
+
+        seed.DocumentVersions.Add(new DocumentVersion
+        {
+            Id = Guid.NewGuid(),
+            TenantId = _tenantId,
+            DocumentId = documentId,
+            Version = 1,
+            StoredFileId = fileId,
+            SizeBytes = Pdf.Length,
+            UploadedAt = now,
+        });
+
+        if (shareWith is Guid employeeId)
+        {
+            seed.DocumentShares.Add(new DocumentShare
+            {
+                Id = Guid.NewGuid(),
+                TenantId = _tenantId,
+                DocumentId = documentId,
+                EmployeeId = employeeId,
+                Permission = DocumentPermission.Download,
+                SharedAt = now,
+            });
+        }
+
+        await seed.SaveChangesAsync();
+
+        return fileId;
+    }
 
     private async Task<ServiceProvider> ArrangeAsync()
     {

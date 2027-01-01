@@ -808,7 +808,8 @@ internal sealed class ChangeRequestService(
             // Nothing is saved. The request stays pending, because a refused value is
             // something to go back to the employee about rather than a decision.
             return ChangeRequestResult.Failed(
-                ChangeRequestOutcome.ValueRefused, Explain(field, applied));
+                ChangeRequestOutcome.ValueRefused,
+                Explain(field, applied, row.RequestedValue));
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -885,7 +886,10 @@ internal sealed class ChangeRequestService(
         return ChangeRequestResult.Ok(await DescribeAsync(row, cancellationToken));
     }
 
-    private static string Explain(ProfileField field, ProfileFieldOutcome outcome) =>
+    private static string Explain(
+        ProfileField field,
+        ProfileFieldOutcome outcome,
+        string? value = null) =>
         outcome switch
         {
             ProfileFieldOutcome.Required =>
@@ -898,6 +902,10 @@ internal sealed class ChangeRequestService(
                 $"{field.Label} cannot be in the future.",
             ProfileFieldOutcome.NotAFile =>
                 $"{field.Label} has to be the id of a file that was uploaded first.",
+            // The field's own wording, because "wrong format" means something different
+            // for an email than for a national identity number.
+            ProfileFieldOutcome.WrongFormat =>
+                field.Shape?.Invoke(value) ?? NationalIdentifiers.Malformed,
             _ => $"{field.Label} could not be updated.",
         };
 

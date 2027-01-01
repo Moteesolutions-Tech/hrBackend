@@ -7,6 +7,10 @@ public static class MoteeClaimTypes
 {
     public const string Subject = "sub";
     public const string TokenId = "jti";
+
+    // Which sign-in, surviving refresh-token rotation: the device list needs to
+    // know which of somebody's sessions is the one reading it.
+    public const string SessionId = "sid";
     public const string Email = "email";
     public const string Role = "role";
     public const string TenantId = "tenant_id";

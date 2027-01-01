@@ -491,7 +491,12 @@ public class ReportServiceTests(PostgresFixture fixture)
 
         IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
 
-        Assert.Equal("Female", row["gender"]);
+        // The stored token, not a label. The reports screen names the vocabulary it
+        // expects in its own row shape — female, male, non_binary, prefer_not_to_say —
+        // and maps each to words itself, so a column that arrived capitalised would miss
+        // every filter it was meant to feed. The one place the server labels a gender is
+        // the demographics chart, whose figures are printed verbatim.
+        Assert.Equal(Genders.Female, row["gender"]);
         Assert.Equal("G7", row["grade"]);
     }
 

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Domain.Audit;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
@@ -104,6 +105,64 @@ public class EmployeeProfileBlockTests(PostgresFixture fixture)
         Assert.Equal(
             "Peanuts, Penicillin",
             (await Service(owned).GetMedicalAsync(result.Employee.Id))!.Allergies);
+    }
+
+    // The screens told HR that views of health data were logged, and nothing was: the
+    // client was expected to report its own views through an endpoint that did not
+    // exist. The read is what records it now, so there is nothing for a client to skip.
+    [SkippableFact]
+    public async Task OpeningAMedicalRecordIsLogged()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid id = (await Service(owned)
+            .CreateAsync(Request(departmentId, Bank(), Documents(), Medical()))).Employee!.Id;
+
+        await using MoteeDbContext read = fixture.CreateContext(tenantId);
+
+        int before = await read.AuditEntries
+            .CountAsync(entry => entry.Action == AuditAction.View);
+
+        Assert.NotNull(await Service(owned).GetMedicalAsync(id));
+
+        List<AuditEntry> views = await read.AuditEntries
+            .Where(entry => entry.Action == AuditAction.View)
+            .ToListAsync();
+
+        Assert.Equal(before + 1, views.Count);
+
+        AuditEntry entry = views[^1];
+
+        // employee.medical, not organization.employees: the entry has to be read under
+        // the same grant as the record it describes.
+        Assert.Equal("employee.medical", entry.Module);
+        Assert.Equal(id, entry.EntityId);
+
+        // Nothing clinical in the description. What was looked at is the fact; what it
+        // said is not, or the trail becomes a second copy of the record.
+        Assert.Equal("Medical record opened", entry.Description);
+    }
+
+    // A record that is not there is not a view, so it must not leave an entry saying
+    // somebody looked at one.
+    [SkippableFact]
+    public async Task ButAnEmptyOneIsNot()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (Guid tenantId, Guid departmentId, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        Guid id = (await Service(owned).CreateAsync(Request(departmentId))).Employee!.Id;
+
+        Assert.Null(await Service(owned).GetMedicalAsync(id));
+
+        await using MoteeDbContext read = fixture.CreateContext(tenantId);
+
+        Assert.DoesNotContain(
+            await read.AuditEntries.ToListAsync(),
+            entry => entry.Action == AuditAction.View);
     }
 
     // Health data must not ride along with the profile every Line Manager can open.

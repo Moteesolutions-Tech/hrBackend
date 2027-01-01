@@ -202,6 +202,17 @@ public interface IApprovalService
         string? reason = null,
         CancellationToken cancellationToken = default);
 
+    // Withdrawing a request the caller raised themselves.
+    //
+    // Cancelling needs the queue's Edit privilege, which an employee does not hold - so
+    // somebody could raise a request and then had no way to take it back, and the only
+    // route out was asking an approver to refuse it. Refused for anybody but the person
+    // who submitted it, which is what makes the narrower privilege safe.
+    Task<ApprovalResult> WithdrawMineAsync(
+        Guid id,
+        string? reason = null,
+        CancellationToken cancellationToken = default);
+
     // Asks every live chain that is waiting on this person to look again, and returns how
     // many it moved.
     //
@@ -280,6 +291,17 @@ public enum ApprovalOutcome
     // that the record can say who put their name to it, and an approval with the
     // signature quietly missing is the one case that makes the requirement worthless.
     SignatureRequired,
+
+    // The chain asks the person raising it to sign a declaration and none was given.
+    // Separate from SignatureRequired because the two are aimed at different people: one
+    // tells an approver they must sign to approve, this tells a submitter they must sign
+    // to submit, and a single message would be wrong for whichever of them read it.
+    SubmitterSignatureRequired,
+
+    // A signature file id that is not a signature belonging to this tenant. Refused
+    // rather than stored, for the same reason a stray attachment is: a declaration
+    // pointing at somebody else's file is worse than no declaration.
+    SignatureNotAllowed,
 }
 
 public sealed record ApprovalTemplateRequest
@@ -295,6 +317,8 @@ public sealed record ApprovalTemplateRequest
     public bool IsActive { get; init; } = true;
 
     public AttachmentRules Attachments { get; init; } = AttachmentRules.None;
+
+    public SignatureRules Signatures { get; init; } = SignatureRules.None;
 
     public required IReadOnlyList<ApprovalTemplateStepRequest> Steps { get; init; }
 
@@ -317,6 +341,19 @@ public sealed record ApprovalTemplateStepRequest
     public bool Required { get; init; } = true;
 
     public bool RequiresSignature { get; init; }
+
+    // What to do when whoever this lands on is on leave. Omitted means Wait, which is
+    // what every chain did before the rule existed — so a form that does not send one is
+    // still saved and still behaves as it did.
+    public UnavailableAction OnUnavailable { get; init; } = UnavailableAction.Wait;
+
+    // The level the step falls to. Required when OnUnavailable is ReassignToRole,
+    // ignored otherwise.
+    public Guid? FallbackRoleId { get; init; }
+
+    // The rungs to try, in order. Required when OnUnavailable is EscalateHierarchy,
+    // ignored otherwise.
+    public IReadOnlyList<EscalationRung> Escalation { get; init; } = [];
 }
 
 // What the register can be narrowed to. Every filter is optional, and the unfiltered
@@ -358,6 +395,11 @@ public sealed record RaisableTypeDto
     // Whether the chain takes evidence, and whether it insists on it. Sent so the form
     // can say what is expected before somebody submits rather than after it is refused.
     public required AttachmentRules Attachments { get; init; }
+
+    // And whether it asks the person raising it to sign, for the same reason: a
+    // declaration somebody is told about after their submission was refused is a
+    // declaration they have to make twice.
+    public required SignatureRules Signatures { get; init; }
 }
 
 public sealed record RaiseApprovalRequest
@@ -379,6 +421,10 @@ public sealed record RaiseApprovalRequest
 
     // Files already uploaded with purpose ApprovalAttachment.
     public IReadOnlyList<Guid> FileIds { get; init; } = [];
+
+    // The submitter's own signature, where the chain asks for one. Already uploaded with
+    // purpose ApprovalSignature, like a reviewer's.
+    public Guid? SignatureFileId { get; init; }
 
     // Omitted means the default chain for this type.
     public Guid? TemplateId { get; init; }
@@ -422,6 +468,14 @@ public sealed record StartApprovalRequest
     // upload has its own size and type checks, and a chain start should not also be a
     // multipart body.
     public IReadOnlyList<Guid> FileIds { get; init; } = [];
+
+    // The submitter's signature, where the chain asks for one.
+    //
+    // Optional on this request and not on RaiseApprovalRequest's validator, because a
+    // module-driven chain is started from code: a module whose own form collected no
+    // signature sends none, and the start is refused with SubmitterSignatureRequired so
+    // the gap shows up at the one moment somebody can still fix it.
+    public Guid? SignatureFileId { get; init; }
 }
 
 public sealed record ApprovalTemplateResult
@@ -478,6 +532,8 @@ public sealed record ApprovalTemplateDto
 
     public required AttachmentRules Attachments { get; init; }
 
+    public required SignatureRules Signatures { get; init; }
+
     public required IReadOnlyList<ApprovalTemplateStepDto> Steps { get; init; }
 
     // Counted, so a screen can warn before editing something with approvals running
@@ -514,6 +570,16 @@ public sealed record ApprovalTemplateStepDto
     public required bool Required { get; init; }
 
     public required bool RequiresSignature { get; init; }
+
+    public required UnavailableAction OnUnavailable { get; init; }
+
+    public Guid? FallbackRoleId { get; init; }
+
+    // The fallback level's name, for the same reason as RoleName above: a chain reads
+    // "falls to HR Admin" without the client holding its own copy of the role list.
+    public string? FallbackRoleName { get; init; }
+
+    public required IReadOnlyList<EscalationRung> Escalation { get; init; }
 }
 
 public sealed record ApprovalDto
@@ -582,6 +648,18 @@ public sealed record ApprovalDto
     // submits rather than after it is refused.
     public required AttachmentRules AttachmentRules { get; init; }
 
+    // Whether this run asked the submitter to sign, and what they signed with. The flag
+    // is the snapshot taken at submission rather than the template's rule as it stands
+    // now — a company turning the requirement on later must not make a request raised
+    // honestly without one read as incomplete.
+    public required bool RequiresSubmitterSignature { get; init; }
+
+    public Guid? SubmitterSignatureFileId { get; init; }
+
+    // Signed on read, like the reviewers' signatures and for the same reason: the bucket
+    // is private and a stored URL would be a broken image a week later.
+    public string? SubmitterSignatureUrl { get; init; }
+
     public required IReadOnlyList<ApprovalEventDto> History { get; init; }
 
     public DateTimeOffset? SubmittedAt { get; init; }
@@ -621,6 +699,15 @@ public sealed record ApprovalStepDto
     public string? ResolvedName { get; init; }
 
     public required ApprovalStepStatus Status { get; init; }
+
+    // Who actually answered, which is not who the step resolved to.
+    //
+    // A role step is a queue the engine resolves to an access level, so ResolvedUserId
+    // is null on it and anybody holding the level may decide. Every reader that wanted
+    // "approved by" was taking ResolvedUserId and getting nothing — the branch-moves
+    // register showed a decided move with no decider, and the seeded chains are all
+    // role steps, so that was every chain-decided move there is.
+    public Guid? DecidedByUserId { get; init; }
 
     public DateTimeOffset? DecidedAt { get; init; }
 

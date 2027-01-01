@@ -5,6 +5,7 @@ using Motee.Api.Contracts;
 using Motee.Application.Common;
 using Motee.Application.Documents;
 using Motee.Domain.Authorization;
+using Motee.Domain.Documents;
 
 namespace Motee.Api.Controllers;
 
@@ -156,8 +157,9 @@ public class DocumentsController(IDocumentService documents) : ApiControllerBase
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Reviews(
         [FromQuery] PagedQuery query,
+        [FromQuery] DocumentReviewStatus? status,
         CancellationToken cancellationToken) =>
-        Ok(await documents.ReviewsAsync(query, cancellationToken));
+        Ok(await documents.ReviewsAsync(query, status, cancellationToken));
 
     [HttpPost("reviews/{id:guid}/approve")]
     [ProducesResponseType<DocumentDto>(StatusCodes.Status200OK)]

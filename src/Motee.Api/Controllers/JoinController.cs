@@ -199,29 +199,12 @@ public class JoinController(
                     ? $"Still needed: {string.Join(", ", result.Outstanding)}."
                     : PackMessageFor(result.Outcome));
 
-    private static string PackStatusFor(JoinerPackOutcome outcome) => outcome switch
-    {
-        JoinerPackOutcome.NotFound => MoteeStatusCodes.NotFound,
+    // Shared with the signed-in route, so the same refusal reads the same either way.
+    private static string PackStatusFor(JoinerPackOutcome outcome) =>
+        JoinerPackResponses.StatusFor(outcome);
 
-        // Not an invalid request: the form is fine, the prerequisite is not met.
-        JoinerPackOutcome.ConsentMissing or JoinerPackOutcome.Incomplete =>
-            MoteeStatusCodes.Conflict,
-        _ => MoteeStatusCodes.InvalidRequest,
-    };
-
-    private static string PackMessageFor(JoinerPackOutcome outcome) => outcome switch
-    {
-        JoinerPackOutcome.NotFound => "Not found.",
-        JoinerPackOutcome.ConsentMissing =>
-            "Please accept the privacy notice before entering your details.",
-        JoinerPackOutcome.NotApplicable => "That is not asked for in this country.",
-        JoinerPackOutcome.UnknownFile => "That file could not be found.",
-        JoinerPackOutcome.Incomplete => "Some required details are still missing.",
-        JoinerPackOutcome.ContradictorySource =>
-            "Choose either a P45 or the Starter Checklist, and fill in the one you chose.",
-        JoinerPackOutcome.InvalidGuarantors => "Two guarantors are required.",
-        _ => "Could not save.",
-    };
+    private static string PackMessageFor(JoinerPackOutcome outcome) =>
+        JoinerPackResponses.MessageFor(outcome);
 
     [HttpGet("{token}")]
     [ProducesResponseType<InvitationPreview>(StatusCodes.Status200OK)]

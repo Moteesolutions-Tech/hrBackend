@@ -78,6 +78,15 @@ public sealed record EmployeeInviteEmail
 {
     public required string JoinUrl { get; init; }
 
+    // Whose invitation this is. Without it the mail said "you have been invited to join
+    // a company on Motee", which reads as a mailing list rather than as their employer
+    // writing to them - and somebody invited by two companies could not tell which one
+    // a link belonged to.
+    //
+    // Nullable only because the employee's tenant is read for it and a missing row
+    // should not stop the invitation going out; the wording falls back to what it was.
+    public string? CompanyName { get; init; }
+
     public required DateTimeOffset ExpiresAt { get; init; }
 
     public required InvitationPurpose Purpose { get; init; }

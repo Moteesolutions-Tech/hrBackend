@@ -26,14 +26,6 @@ internal sealed class WorkforceAnalyticsService(
     // become a problem.
     private const int StaleAfterDays = 61;
 
-    private static readonly EmployeeStatus[] InPost =
-    [
-        EmployeeStatus.Probation,
-        EmployeeStatus.Active,
-        EmployeeStatus.OnLeave,
-        EmployeeStatus.Offboarding,
-    ];
-
     private List<Person>? _people;
 
     private Dictionary<Guid, string>? _departments;
@@ -47,7 +39,7 @@ internal sealed class WorkforceAnalyticsService(
         List<Person> people = await PeopleAsync(cancellationToken);
 
         List<Person> inPost =
-            [.. people.Where(person => InPost.Contains(person.Status) && person.Spell.Start is not null)];
+            [.. people.Where(person => EmployeeLifecycle.InPost.Contains(person.Status) && person.Spell.Start is not null)];
 
         DateOnly yearAgo = today.AddYears(-1);
 

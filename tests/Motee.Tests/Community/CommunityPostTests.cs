@@ -173,12 +173,14 @@ public class CommunityPostTests
                 options: tooMany));
     }
 
-    // Two options with the same wording make a result nobody can read.
+    // Two options with the same wording make a result nobody can read. Folded for the
+    // comparison and kept as typed: this used to store the folded spelling, so a poll
+    // about Tuesday and Thursday came back asking about "tuesday" and "thursday".
     [Fact]
     public void FoldsPollOptionsThatDifferOnlyByCaseOrSpacing()
     {
         Assert.Equal(
-            ["tuesday", "thursday"],
+            ["Tuesday", "Thursday"],
             CommunityPosts.NormaliseOptions(["Tuesday", " tuesday ", "Thursday"]));
     }
 
@@ -186,7 +188,7 @@ public class CommunityPostTests
     public void DropsEmptyPollOptions()
     {
         Assert.Equal(
-            ["tuesday"],
+            ["Tuesday"],
             CommunityPosts.NormaliseOptions(["Tuesday", "", "   ", null!]));
     }
 

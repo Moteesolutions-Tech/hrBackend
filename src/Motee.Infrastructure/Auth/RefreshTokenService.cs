@@ -28,6 +28,7 @@ internal sealed class RefreshTokenService(
         Guid userId,
         Guid tenantId,
         string? createdByIp,
+        Guid? sessionId = null,
         CancellationToken cancellationToken = default)
     {
         DateTimeOffset now = timeProvider.GetUtcNow();
@@ -48,6 +49,10 @@ internal sealed class RefreshTokenService(
             CreatedAt = now,
             ExpiresAt = expiresAt,
             CreatedByIp = createdByIp,
+
+            // The sign-in this starts. Carried onto every replacement by RotateAsync,
+            // so it names the session for as long as the session lasts.
+            SessionId = sessionId ?? Guid.NewGuid(),
 
             // Read from the request rather than passed in, so the two callers
             // cannot disagree about it. Null for anything issued without a
@@ -169,6 +174,11 @@ internal sealed class RefreshTokenService(
                 now, await SessionMinutesAsync(tenantId, cancellationToken)),
             CreatedByIp = usedByIp,
             CreatedByUserAgent = Agent(),
+
+            // The same sign-in continues. Falling back to the expiring token's own id
+            // adopts a chain that started before the column existed, rather than
+            // leaving those sessions permanently unnameable.
+            SessionId = token.SessionId ?? token.Id,
         };
 
         dbContext.RefreshTokens.Add(replacement);
@@ -226,6 +236,10 @@ internal sealed class RefreshTokenService(
             Role = role ?? Roles.ToSlug(Role.ReadOnly),
             IsPlatformStaff = user.IsPlatformStaff,
             PlatformRole = user.PlatformRole,
+
+            // The session the refreshed token belongs to, so the device list keeps
+            // pointing at the same row after a rotation.
+            SessionId = replacement.SessionId,
         });
 
         return new RefreshResult

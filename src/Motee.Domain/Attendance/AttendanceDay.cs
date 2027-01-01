@@ -26,6 +26,25 @@ public enum AttendanceStatus
     NotClockedIn,
 }
 
+// Which statuses a count of "present" covers.
+//
+// Written down rather than left to each reader, because it was not: the dashboard
+// counted only Present, so a day somebody arrived on time and left at two was counted
+// nowhere at all — not in present, not in late, not in absent — while Total stayed the
+// row count, so the figures did not add up either.
+//
+// Late is deliberately not here. Somebody late did turn up, but the dashboard reports
+// them as their own figure beside this one, and folding them in would leave the screen
+// with no way to show the number it exists to show.
+public static class AttendanceCounts
+{
+    public static readonly IReadOnlyList<AttendanceStatus> TurnedUp =
+    [
+        AttendanceStatus.Present,
+        AttendanceStatus.EarlyDeparture,
+    ];
+}
+
 // What one day's punches amount to, against the schedule that day was meant to follow.
 //
 // A pure function over instants, like WorkingDays. Every figure here is derived on

@@ -52,12 +52,22 @@ internal sealed class AuditTrail(
             Endpoint = requestContext.Endpoint,
             HttpMethod = requestContext.HttpMethod,
             HttpStatus = httpStatus,
+
+            // How long the request had been running when this was written. The screen's
+            // only time figure, and it was null on every row ever recorded because
+            // nothing set it.
+            DurationMs = Milliseconds(requestContext.Elapsed),
             IpAddress = requestContext.IpAddress,
             UserAgent = requestContext.UserAgent,
             CorrelationId = requestContext.CorrelationId,
             CreatedAt = timeProvider.GetUtcNow(),
         });
     }
+
+    private static int? Milliseconds(TimeSpan? elapsed) =>
+        elapsed is TimeSpan span
+            ? (int)Math.Clamp(span.TotalMilliseconds, 0, int.MaxValue)
+            : null;
 
     public async Task<PagedResult<AuditEntryDto>> ListAsync(
         AuditQuery query,
@@ -96,11 +106,58 @@ internal sealed class AuditTrail(
 
         return new PagedResult<AuditEntryDto>
         {
-            Items = items,
+            Items = await NamedAsync(items, cancellationToken),
             Page = query.Page,
             PageSize = query.PageSize,
             TotalItems = total,
         };
+    }
+
+    // The actor's name, resolved from the user id rather than read off the stored
+    // ActorName column.
+    //
+    // That column was written with the signed-in user's email address, so the screen
+    // read "ada@acme.com created an employee". Deriving the name here rather than
+    // correcting the write also fixes every row already recorded, which a new write
+    // would not — and a person who changes their name should change on the trail too.
+    //
+    // The stored value stays as the fallback, which is exactly what it is for: an
+    // account deleted three years ago must not erase who did something, and the address
+    // is better than nothing. The column is still written, so the search below keeps
+    // matching on an address somebody remembers.
+    //
+    // Filtered by tenant explicitly: ApplicationUser is not ITenantScoped, so no query
+    // filter applies and an unfiltered read by id would reach another company's users.
+    private async Task<IReadOnlyList<AuditEntryDto>> NamedAsync(
+        List<AuditEntryDto> items,
+        CancellationToken cancellationToken)
+    {
+        List<Guid> actors =
+            [.. items.Select(entry => entry.ActorUserId).OfType<Guid>().Distinct()];
+
+        if (actors.Count == 0 || currentTenant.TenantId is not Guid tenantId)
+        {
+            return items;
+        }
+
+        Dictionary<Guid, string> names = await dbContext.Users
+            .AsNoTracking()
+            .Where(user => actors.Contains(user.Id)
+                && dbContext.TenantMemberships.Any(membership =>
+                    membership.UserId == user.Id && membership.TenantId == tenantId))
+            .ToDictionaryAsync(
+                user => user.Id,
+                user => (user.FirstName + " " + user.LastName).Trim(),
+                cancellationToken);
+
+        return
+        [
+            .. items.Select(entry => entry.ActorUserId is Guid actor
+                && names.TryGetValue(actor, out string? name)
+                && !string.IsNullOrWhiteSpace(name)
+                    ? entry with { ActorName = name }
+                    : entry),
+        ];
     }
 
     public async Task<AuditCatalogueDto> CatalogueAsync(

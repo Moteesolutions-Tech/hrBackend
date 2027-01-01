@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Motee.Domain.Diversity;
 
 namespace Motee.Application.Diversity;
@@ -68,9 +69,12 @@ public sealed record DiversityCategoryDto
 
 public sealed record DiversityRequest
 {
-    // Absent means "leave what I said before". Explicitly clearing an answer
-    // is done by sending "Prefer not to say", which is an answer rather than
-    // an absence.
+    // The whole form, every time. A question sent back blank is cleared, and every
+    // question blank withdraws the declaration altogether.
+    //
+    // "Prefer not to say" is still an answer and still recorded as one - declining to
+    // answer and taking an answer back are different acts, and the figures count them
+    // differently.
     public string? Ethnicity { get; init; }
 
     public string? Disability { get; init; }
@@ -80,6 +84,17 @@ public sealed record DiversityRequest
     public string? VeteranStatus { get; init; }
 
     public string? CaringResponsibilities { get; init; }
+
+    // Not part of the request body: a computed read of it, so the service does not
+    // repeat the list of fields a third time. JsonIgnore keeps it out of the published
+    // schema, where it would look like something a client is meant to send.
+    [JsonIgnore]
+    public bool Answered =>
+        Ethnicity is not null
+        || Disability is not null
+        || Religion is not null
+        || VeteranStatus is not null
+        || CaringResponsibilities is not null;
 }
 
 public sealed record DiversityReportQuery

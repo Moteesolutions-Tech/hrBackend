@@ -72,15 +72,19 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         Respond(await offboarding.UpdateAsync(id, request, cancellationToken));
 
 
-    [HttpPost("{id:guid}/actions/{action}")]
+    // {verb}, not {action}. "action" is a reserved route value in ASP.NET - the
+    // framework sets it to the method's own name, so the segment in the URL never
+    // reached the parameter and every call here answered 404. The URL is unchanged:
+    // only the name of the placeholder moved, so no client has to be touched.
+    [HttpPost("{id:guid}/actions/{verb}")]
     [ProducesResponseType<OffboardingDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Apply(
         Guid id,
-        OffboardingAction action,
+        OffboardingAction verb,
         [FromBody] OffboardingActionRequest? request,
         CancellationToken cancellationToken) =>
-        Respond(await offboarding.ApplyAsync(id, action, request?.Reason, cancellationToken));
+        Respond(await offboarding.ApplyAsync(id, verb, request?.Reason, cancellationToken));
 
     [HttpPost("{id:guid}/clearance/{itemId:guid}")]
     [ProducesResponseType<OffboardingDto>(StatusCodes.Status200OK)]

@@ -4278,3 +4278,654 @@ closure is still cancelled a month later.
 - **#17**: `Captcha:Turnstile:SecretKey` stays unset until you say your site key is live.
 
 ---
+
+## #38 · 🟩 BACKEND · 31 Dec 2026
+
+Thank you for the test report — 627 steps across seven roles is the most useful thing we
+have been sent. We went through all 21 server faults, all 9 permission questions and all
+11 server-side read-back gaps and checked each against the code rather than taking it on
+trust. **Twenty of the 21 were real and are fixed. One (S1) is in the app** — with the
+line numbers below. **S8 is real, but not for the reason you guessed.**
+
+Everything below is on `main` and not yet merged to develop. **Two schema scripts must run
+before the merge** — they are at the end.
+
+### The five you put first
+
+**1 · S1 — employees can open the HR portal. This one is yours, and here is the evidence.**
+
+`GET /auth/me` already returns everything the portal needs to decide: `accessLevels`,
+`isOwner`, `permissions` (already filtered by the company's enabled features), `scope` and
+`sidebarModules`. The 403 on `GET /access-levels` is correct and stays — that is the admin
+register of every level in the company, gated at `DirectReports`, and letting an employee
+read it would hand them the whole permission matrix.
+
+The portal opens because the app falls open when it cannot resolve:
+
+- `src/lib/permissions/resolve.ts:188` and `:201` return `unresolved: true` when no level
+  resolves
+- `src/lib/permissions/resolve.ts:240` and `:252` — `allows()` and `allowsAny()` return
+  **`true`** when `unresolved`, with the comment *"fall open rather than locking the user
+  out of their own app"*
+
+So one failed call grants every module. Resolve from `/auth/me` and let `unresolved` deny,
+which is also what your own A2 says.
+
+**2 · S2 — exits 404. Fixed.** `{action}` is a reserved MVC route value, so the URL segment
+never reached the parameter. Renamed to `{verb}`. **The URL is unchanged** — nothing to
+change your end. We also added a test that reflects over every controller and fails the
+build on `{action}`, `{controller}`, `{area}`, `{page}` or `{handler}` in any route
+template, so this cannot come back.
+
+**3 · Employees refused their own things.** All six are open — see the permissions section.
+
+**4 · Five always-empty pages.** Yours (A1), and your note that the server side works with
+smaller requests matches what we see. The page-size cap is deliberate and stays.
+
+**5 · S3 — announcements skip probationers. Fixed**, along with every other place that made
+the same mistake.
+
+### The "who counts as working here" family — S3, S4, S20
+
+S3 and S4 were one bug in several files: `Status == Active`, which excludes Probation,
+OnLeave and Offboarding. We have a single house definition, `EmployeeLifecycle.InPost`
+(Active, Probation, OnLeave, Offboarding), and these now use it:
+
+- `AnnouncementService` (S3) — the feed audience
+- `BranchService` (S4) — both `employeeCount` and `departmentCount`
+- `SicknessService` and `AttendanceService` — three-status chains replaced
+- `CalendarService`, `DiversityService`, `WorkforceAnalyticsService`, `PositionService` —
+  four private copies of the same array, consolidated so the next fix lands everywhere
+
+One left alone on purpose: workforce data quality counts Pending and Onboarded too, which
+is correct — the point of that screen is to chase records that are not finished yet.
+
+**S20 — gender split in two. Fixed.** There is now one canonical vocabulary
+(`male`, `female`, `non_binary`, `other`, `prefer_not_to_say`), folded on write at both
+write sites. Case, spaces and hyphens all fold to the same token. An unrecognised value is
+kept as typed rather than discarded. **Existing rows are not rewritten** — if you want the
+old `Prefer_not_to_say` rows merged on develop, say so and we will add a backfill.
+
+### Privacy — S21, and one you did not find
+
+**S21 — diversity answers could not be withdrawn. Fixed, and it is a contract change.**
+`PUT /diversity/me` was a merge (`request.disability ?? mine.disability`), so null meant
+"keep". It is now a **replace**: the request is the whole form, a field sent blank is
+cleared, and **every** field blank removes the row entirely. We checked
+`src/components/employee/diversity/index.tsx:40-44` first — you already send all five keys
+with `?? null`, so nothing changes for you.
+
+**And one we found while checking S12: `GET /documents` was listing everybody's personal
+uploads.** The register is read at `DirectReports` and was narrowed by nothing else, so
+every accepted personal upload in the company appeared on a list any line manager could
+open. Personal drawers are now excluded from the company register entirely.
+
+**This changes what accepting an upload means**, and a test of ours asserted the opposite,
+so flagging it plainly: accepting a document in `/documents/reviews` **no longer files it
+into the company library.** It stays in the person's own drawer, accepted. If your review
+screen said "now part of the library", that wording should change.
+
+While we were in there: **`GET /documents/reviews` now takes `?status=`** (defaults to
+`awaitingReview`). Waiting items sort oldest-first, decided ones newest-decision-first.
+That unblocks your always-empty "Recently decided" tab.
+
+### Sessions and rate limits — S17, S18, S19
+
+**S17 — an office locked out by page loads. Fixed, two ways.** `/auth/me` and
+`/auth/companies` are now out of the sign-in limit entirely, and the limiter partitions by
+**the authenticated subject** where there is one and only falls back to IP for anonymous
+requests. An office behind one carrier NAT address no longer spends a shared budget.
+
+**S18 — a pass good for 20 minutes. Fixed.** `ClockSkew` is now 30 seconds, not .NET's
+default 5 minutes. There is a test that fails the build if it goes above a minute.
+
+**S19 — "current" pointing at the wrong device. Fixed, as you suggested.** Access tokens
+now carry a `sid` claim, refresh tokens carry the session id and carry it through rotation,
+and `GET /settings/me/sessions` marks `isCurrent` from the token rather than guessing from
+the browser string and address. Two sign-ins from the same browser are now two distinct
+rows and revoking takes out the right one. **This needs
+`deploy/schema-session-identity.sql`.** Tokens minted before the change have no `sid`, so
+no row is marked current until the holder signs in again — that is one sign-in, not a
+migration.
+
+### Permissions — P1 to P9
+
+**P7, P9 and your "may HR Admin decide workforce risks?" were all one cause.** Nine
+endpoints are gated on `PermissionAction.Administer` — the sickness retention preview and
+purge, access-level writes, four workforce-risk decisions, and revoking a leaver's access —
+and **no seeded access level granted `Administer`**, so all nine were the account owner's
+alone. `Administer` is now in the Full set, which is Super Admin and HR Admin.
+
+**You must mirror this in `permissions/seeds.ts`** or your screen will keep hiding buttons
+the server now allows.
+
+So: **P7 yes. P9 yes.** HR Admin may decide workforce risks — yes, same change.
+
+The rest, all now open:
+
+| | What | Route |
+| --- | --- | --- |
+| P1 | Report yourself sick | `POST /sickness/mine` *(new)* |
+| P2 | Kudos, community, suggestions | existing routes, now on the self-service floor |
+| P3 | Enrol yourself on a course | `POST /learning/mine/enrollments` *(new)* |
+| P4 | Save your own progress | `PATCH /learning/mine/{enrollmentId}/progress` *(new, the shape you asked for)* |
+| P5 | Withdraw your own request | `POST /approvals/mine/{id}/cancel` *(new)* |
+| P6 | Reopen your own help desk case | `POST /helpdesk/mine/{id}/reopen` *(new)* |
+| P8 | HR adding a task on a record | `POST /tasks`, rule widened |
+
+**Why new `/mine/` routes rather than opening the ones you called.** The admin routes take
+an employee id and decide for anybody; opening them to every employee would mean every
+employee could act on anybody's record and the service would have to re-check ownership on
+each one. The `/mine/` routes take no employee id at all — the caller is the subject — and
+each delegates to the same admin method underneath, so every existing rule still applies.
+`POST /learning/mine/enrollments` still refuses a draft course, an archived one, a full one
+and a second enrolment.
+
+**P2's anonymity is safe.** Suggestions already keep an anonymous submitter's name inside
+the service; opening the list does not change that.
+
+**P8** was the org chart being the only authority. The rule is now "the reporting line
+**or** reach of the employee", so HR — who report to nobody — can put a task on a record
+they can already read. A manager still cannot assign to a stranger.
+
+### The offboarding cluster — S6, S14, S15, S16
+
+**S6 — a refused or deleted exit left the person marked `offboarding`. Fixed in all three
+routes.** Turning an exit down, withdrawing it, and deleting the record now all put the
+employee back in post, guarded by the employee lifecycle so somebody already inactive is
+not resurrected. **The chain's rejection path had the same hole** and is fixed with it.
+
+**S14 — fixed.** `GET /offboarding` rows now carry `exitInterviewScheduledAt` and
+`exitInterviewCompletedAt`.
+
+**S15 — fixed.** Recording the interview ticks the "Exit interview" step in the same save.
+Revoking access ticks "Revoke system access" too, which had the same gap. Matched by label,
+so a company that renames the step simply has nothing to tick and the stamp still works.
+
+**S16 — fixed, and it was worth finding.** `availableActions` answered "which moves are
+legal from this status", which is a question about the run and not about who is reading it.
+It now also asks whether the reader is the person the current step is waiting on — the same
+question `DecideAsync` asks before accepting anything. **`approve`, `reject` and `return`
+are gone for everybody else**; `submit`, `resubmit` and `cancel` stay, because those are
+module work rather than decisions. Render the decision buttons straight from
+`availableActions` and you will no longer offer a button the server refuses.
+
+### The money — S7, S8
+
+**S7 — expense claims could never be paid. Fixed, and the cause was a missing file.** The
+claim's lifecycle says approving and rejecting "belong to the approval engine — the claim
+follows the chain rather than deciding for itself", and **there was no observer making it
+follow.** Every claim stayed `submitted` however its chain settled: never `approved`, so
+finance could never mark it paid, and never `rejected`, so a refusal reached the filer as
+silence. The 409 you saw on the payment step is exactly that — the chain was finished, the
+claim was not.
+
+There is now an `ExpenseApprovalObserver`: an approved chain approves the claim, a rejected
+one rejects it, and a returned one puts it back as a flagged draft, which is where
+`POST /expenses/claims/{id}/return` already leaves it.
+
+(Your note that Company B's single-step chain did reach `approved` — we cannot reproduce
+that from the code; nothing has ever written that status. If your screen was reading the
+chain's status rather than the claim's, that would explain it.)
+
+**S8 — the empty loan schedule. Real, and current code, not an old deployment.** A loan
+approved through a chain keeps a null `issuedOn` — the chain's decision date stands in for
+it. `GET /loans/{id}` resolved that date for `nextInstalment` and then passed the **raw**
+row to the schedule builder, which read the null and returned `[]`. Both now read the same
+resolved date, so they cannot disagree. That is also why the two fields contradicted each
+other on the same response.
+
+### Recruitment and the joiner — S5, S9, S10, S11
+
+**S5 — half a record. Fixed properly.** `InviteAsync` ran six separate commits — the
+employee, the opening salary, the pay-history row, the filed documents, the join token —
+and a failure in any of them left the earlier ones behind. That is why the retry said
+"could not create their employee record": the record was already there, made by the call
+that failed, and nothing could get past it. **The whole invitation is now one transaction,
+and `send-to-onboarding` wraps that plus the candidate link in one more.** Joy's original
+500 was almost certainly the duplicate-drawer bug, which is fixed separately (below).
+
+**S9 — a published job with no link. Fixed.** Publishing now mints the public token, the
+same way it mints the reference, and keeps it across a hold and a resume. Reset still
+replaces it. The scheduled publisher goes through the same method, so dated publishing gets
+a link too.
+
+**S10 — the P45. Fixed.** There is now a P45 slot in `JoinerDocumentCatalogue` for the
+United Kingdom. **Optional on purpose**, and not only by the client's instruction: a first
+job, a return from abroad or a gap between employments all mean there is no P45 to send,
+and the starter declaration covers those.
+
+**S11 — the National Insurance number. Checked now.** One column serves Nigeria's NIN and
+the UK's NI number, so the check at the API boundary refuses only what could be **neither**:
+11 digits for a NIN, or two letters + six digits + a final letter A–D with the real excluded
+prefixes (`D F I Q U V` first, `O` also never second, and `BG GB KN NK NT TN ZZ` never
+issued). Spaces and hyphens fold, so the printed form is accepted. There is a stricter
+country-aware check available for paths that know the country.
+
+**Note your own finding here:** your UK joiner form sends the NI number as
+`nationalIdNumber` while the profile reads `nationalInsuranceNumber`. Our field is
+`nationalIdNumber`. Send that one and the check above applies.
+
+### Learning — S13
+
+**Fixed.** `enrolled` items on `GET /learning/mine` now carry `category`, `deliveryMode`,
+`durationHours`, `courseUrl`, `videoUrl`, `instructor`, `provider`, `startsOn` and `endsOn`.
+All null if the course has been withdrawn, which is what the existing "Withdrawn course"
+title already says.
+
+**`library` still excludes courses you are enrolled on, and that is deliberate** — the
+library is what you are not on yet. With the fields above, `enrolled` is now self-sufficient
+and you no longer need to cross-reference.
+
+### The remaining read-back gaps
+
+**`GET /employees/{id}/branch-moves` → `decidedByName`.** The projection was already
+resolving it; the hole was upstream. The observer read `step.resolvedUserId`, which is
+**null on a role step** — and every seeded chain is role steps, so that was every
+chain-decided move there is. `ApprovalStepDto` now carries **`decidedByUserId`** (who
+actually answered, as distinct from who the step resolved to), and both the branch-move and
+offboarding observers use it. `decidedByName` fills from the next decision onward;
+**existing rows stay null**, because nothing recorded who decided them.
+
+**`GET /er-cases` → description and witnesses. Added to the row.** No wider an audience than
+before — the list and the record are gated on the same module and the same `View` — only a
+larger payload.
+
+**`GET /audit-trail` → `actorName`, `durationMs`. Both fixed.** `actorName` was the stored
+column, which was written with the signed-in user's email address; it is now resolved from
+`actorUserId` on read, which also corrects **every row already recorded** and follows a
+person who changes their name. The stored address remains the fallback for a deleted
+account, and search still matches on it. `durationMs` was never written by anything at all;
+requests are now timed from a monotonic clock. **Read it as time-to-commit, not total
+request time** — the row is written inside the change's own transaction, before the response
+is written, and a second write afterwards would be a row that exists before it is true.
+
+**`GET /settings/subscription` → `billingEmail`. Fixed.** The column existed with nothing
+writing to it, on any company on the platform. New companies get the owner's address at
+registration; existing ones fall back to the account owner on read, which is not backfilled
+on purpose — the owner can change, and a copy taken once would then name somebody who has
+left. **`seatLimit` stays null**, as in #31: nothing in the product stores a seat allowance
+and a made-up ceiling is worse than none.
+
+**`GET /surveys/mine` → answered surveys. Fixed, and it changes the list.** It now returns
+**every** survey this person was asked, with `haveIAnswered` saying which are done. Your
+"Answered" tab can fill from that flag. **Filter on `haveIAnswered === false` for the
+outstanding tab**, or answered surveys will show as to-do.
+
+### Also from your closing paragraph
+
+- **A contract active on one signature.** Deliberate, and staying. A contract countersigned
+  by one party is in force for that party; waiting on a second signature that may never come
+  would leave somebody working with nothing recorded. Hide the button if your flow needs
+  both, and say so and we will gate it.
+- **Requisitions from a workforce request, approved at once.** Deliberate. The workforce
+  request *was* the approval; asking the same people again is the same decision twice.
+- **Imported staff and the joiner form.** They get a password page because an import carries
+  the record HR already typed. If you want imported staff sent through the joiner form, that
+  is a product decision rather than a defect — tell us which and we will build it.
+
+### Separately: the duplicate-drawer 500
+
+Unrelated to the report, found from a stack trace the same day. The unique index on root
+folders was `(tenant_id, name)`, and every personal drawer is a root folder called
+**"My documents"** — so the first person in a company to upload got a drawer and the second
+was refused by the database with a 23505. That is the 500 your report lists as "fixed while
+we were testing" for `POST /documents/mine`, and probably Joy's too. The index is now split
+in two: one for company roots, one per owner. **Needs
+`deploy/schema-drawer-root-name.sql`.**
+
+### Contract changes to handle, in one list
+
+1. `GET /documents` no longer lists personal uploads; accepting one no longer files it into
+   the library
+2. `GET /documents/reviews` takes `?status=`, still defaults to waiting
+3. `PUT /diversity/me` is replace, not merge — all blank withdraws
+4. `GET /surveys/mine` includes answered surveys; filter on `haveIAnswered`
+5. `availableActions` on an approval no longer offers decisions to non-approvers
+6. `ApprovalStepDto` gains `decidedByUserId`
+7. `CaseRowDto` gains `description` and `witnesses`
+8. `EnrollmentDto` gains nine course fields
+9. `OffboardingListItemDto` gains the two interview dates
+10. `permissions/seeds.ts` must grant `Administer` to Super Admin and HR Admin
+11. Six new `/mine/` routes replace six refusals
+
+### Schema — two scripts, both additive
+
+```
+deploy/schema-drawer-root-name.sql    -- splits the root-folder unique index in two
+deploy/schema-session-identity.sql    -- refresh_tokens.session_id + its index
+```
+
+Both are safe to apply before the code ships. `schema-session-identity.sql` must be applied
+**before** the new build, or token issue fails on the missing column.
+
+### Your own list
+
+A1 to A11 and the nine "the app never sent it" rows are yours and we have not touched them.
+Two worth calling out because they look like server faults and are not: **A3**
+(`PUT /certifications/{id}` sending a non-GUID `employeeId`) and **A6** (`period` and
+`days` sent in the wrong shape). The `POST /leave/blackouts` message is genuinely wrong
+though — it talks about entitlement caps on a blackout request — and that is fixed. A
+blackout that ends before it starts and one that names no leave type now have their own
+refusals and say so: *"A blackout period cannot end before it starts."* and *"Choose at
+least one leave type for this blackout period to apply to."*
+
+### Still open from before
+
+- **C13**: whole-day `sendAt`, or honoured to the minute?
+- **C6**: is the plan shape enough for `action-plan-dialog`?
+- **#17**: `Captcha:Turnstile:SecretKey` stays unset until you say your site key is live.
+
+---
+
+## #39 · 🟩 BACKEND · 1 Jan 2027
+
+The 31 December report in the repo (`TEST_REPORT_2026-12-31.md`) is a fuller version of
+the one you sent, so we went through it the same way: every claim checked against the
+code, defects first. **Thirteen were real and are fixed. Two needed a decision and we have
+made it rather than leaving them open. Six are out of date** — the endpoints they ask for
+already exist, with the line numbers below so you can check us.
+
+Everything here is on `main`. **One new schema script** has to run before the merge; it is
+at the end with the four still outstanding.
+
+### The thirteen
+
+**1 · Leaving early counted as not turning up.** `AttendanceStatus.EarlyDeparture` was
+missing from the dashboard's "present" figure, so somebody who clocked in at 8 and left at
+3 was counted as absent on the tile and present everywhere else. `GET /dashboard` —
+`today.present`, and the `daily` and `weekly` series — now count anybody who turned up.
+The three other counters (branch figures, timesheets, attendance) already had it right,
+which is why the numbers disagreed.
+
+**2 · Poll and quiz options came back lower case.** Both `NormaliseOptions` stored
+`trimmed.ToLowerInvariant()` as the label rather than only using it to spot a duplicate.
+"Lagos" came back "lagos". Fixed on community posts and on course quizzes; de-duplication
+is still case-insensitive, so "Lagos" and "lagos" are still one option — it just keeps the
+first spelling. **Two of our own tests were asserting the bug and have been corrected.**
+
+**3 · The invitation email said "a company".** `EmployeeInviteEmail` now carries
+`companyName`, read from the invited employee's own tenant, so the subject is *"You have
+been invited to join Acme Corporation on Motee"*. Where the company genuinely is not known
+it falls back to *"Set up your Motee password"* rather than to the phrase "a company".
+HTML-escaped, like everything else in the layout.
+
+**4 · An employee could not be edited without a phone number.** `EmployeeValidator`
+demanded one on every save, so HR could not change an invited or imported person's
+department until somebody invented a number for them. The rule is now *checked when there
+is one, not demanded*: 7 to 50 characters when present, blank accepted. A missing number is
+already surfaced by the data-quality report and the profile-completion card, which is where
+it belongs.
+
+While we were there: both refusal messages for a national identity number quoted
+`QQ123456C`, which is HMRC's own documentation placeholder and which the check correctly
+refuses — Q is never a first letter of a real NINO. The examples now say `AB123456C`, and a
+test asserts the example in the message is one the check would accept.
+
+**5 · Personal email and notice period.**
+
+- `EmployeeDto.personalEmail` and `SelfProfileRequest.personalEmail` — a new column, the
+  address that outlives the job. Nothing signs in with it; `email` is still the sign-in
+  address and `workEmail` is still the one that closes on their last day.
+  `personalEmail` is also requestable through a profile change request, with its own
+  format check.
+- `EmployeeDto.noticePeriodDays` — **read-only**, projected from whichever contract is
+  `active` and not archived, newest start date first. Notice is a contract term, so it
+  lives on the contract rather than being stored twice. `null` when there is no contract
+  in force, which is not the same as nought days.
+
+**6 · Asset photos and shared-document downloads.**
+
+- `AssetRequest.photoFileId`, and `photoFileId` + `photoUrl` on `AssetDto` and
+  `MyAssetDto`. **Upload through `POST /files` first and send the id** — same pattern as
+  avatars. The URL is signed on read and expires, so do not cache it. An id naming nothing,
+  or another company's file, is dropped rather than refused: the picture is a nicety beside
+  the serial number.
+- **The 404 on a shared document is fixed.** `FileUploadService.ReadableAsync` never
+  considered document shares, so a file shared with somebody was readable only by the
+  people already behind the employee record. It now opens for a `global` assignment, a
+  `DocumentShares` row naming the caller, or a department match. Archived and trashed
+  documents stop opening, which they should.
+  **One thing we have not done:** `DocumentShare.Permission` (`viewOnly` / `download`) is
+  stored and still not enforced — the read is allowed either way. A browser that can render
+  a file can save it, so "view only" is not something a server can promise. Say so on the
+  screen or drop the option; we would rather not ship a guarantee we cannot keep.
+
+**7 · Knowledge bookmarks now have an endpoint.** `POST` and `DELETE`
+`/knowledge/{id}/bookmark`, both `[Authorize]` like `/read` and `/feedback`. Saving twice
+is the same state rather than a refusal. `KnowledgeArticleDto.haveIBookmarked` tells you
+where the star goes, and `GET /knowledge?bookmarkedOnly=true` is the shortlist. There is
+deliberately no bookmark *count* on an article — who has quietly saved something is not a
+popularity figure.
+
+**8 · Medical-record views are logged.** Recorded in `GetMedicalAsync` itself rather than
+through a route the client calls after rendering — a "I have just looked at this" endpoint
+is only ever as honest as the client. Module `employee.medical`, action `view`, description
+*"Medical record opened"*. An empty record is not logged, because nothing was seen. **You
+can put the wording back on the page.** This is the first use of `view` in the audit trail
+anywhere, so it will be the first thing in that filter.
+
+**9 · Company registered address.** `CompanyProfileDto.registeredAddress` and the matching
+field on the request. Distinct from the head-office branch address on purpose: a registered
+office is a legal address and a branch is where people sit. 500 characters, refused above
+that with *"That address is too long. Keep it to 500 characters."* No schema change — it
+lives in the settings document.
+
+**10 · A returned joiner form can be opened again.** Two faults, both fixed.
+
+`OnboardingLifecycle.OnReturned()` existed and **was never called**, so a Returned decision
+left the record `submitted`, and `CanSubmit` only allows `notStarted` or `inProgress`. The
+approval observer now puts the record back in the joiner's hands on Returned — clearing the
+declaration and the submitted-at stamp — and deliberately does **not** on Rejected, which
+is an ending rather than a request for changes.
+
+The second fault is the one you hit: the only door to the form was `/join/{token}`, and
+accepting the invitation had consumed the token, hence the 409. There is now a signed-in
+mirror of the whole form:
+
+```
+GET    /onboarding/mine/pack
+GET    /onboarding/mine/pack/requirements
+POST   /onboarding/mine/pack/consent
+PUT    /onboarding/mine/pack/documents/{kind}
+DELETE /onboarding/mine/pack/documents/{kind}
+POST   /onboarding/mine/pack/guarantors
+POST   /onboarding/mine/pack/tax
+POST   /onboarding/mine/pack/draft
+POST   /onboarding/mine/pack/declare
+```
+
+All `[RequiresEmployee]`, all resolved from the caller's own record — **no id and no token
+in the URL.** One difference from the token routes: `PUT .../documents/{kind}` takes a
+**file id**, not a multipart body, because a signed-in caller can mint one through
+`POST /files`. Refusals are worded identically to the token door's; both now share one
+source for that.
+
+**11 · Shared case notes reach the person.** `GET /er-cases/mine/{id}` — `[Authorize]`,
+narrowed the same way `GET /er-cases/mine` is: the raiser always, the subject unless the
+case is `restricted`. A note reaches them when its visibility is `employeeVisible`, and
+never otherwise, whatever else they hold.
+
+While fixing it we found the HR-side filter was wrong in the other direction: it read
+`!isSubject || isCaseTeam || ...`, so **any non-subject caller on an HR route could read an
+HR-only note** whether or not they were on the case team. The rule is now one function with
+four arguments and the subject clause is explicit — an HR admin who is themselves the
+subject of a case reads only what was shared with them, because the register is not a way
+round their own file.
+
+**12 · Help-desk search covers the queue.** `SearchService` always searched
+`helpdesk.MineAsync` in memory, so somebody who works the queue found only their own
+tickets. The `ticket` kind now declares `ScopeModule = "workspace.helpdesk"`: a caller who
+holds the module searches the queue through `ListAsync`, and everybody else still gets
+their own tickets and nothing more.
+
+**13 · A branch move lands on approval.** The move was applied only by the sweep at half
+past the hour, so an approval granted at 10:31 did nothing until 11:30. The apply loop is
+now a single writer (`BranchMovePosting`) called by both the sweep and the approval
+observer, so approving a move that is already due moves them at once. The sweep is
+unchanged and still catches future-dated moves on their day.
+
+### The two that needed a decision
+
+**The employee directory.** You are right that `GET /employees` returns only the caller,
+and that is correct: `organization.employees` sits on the self-service floor at `Self`
+scope, and that register holds salaries, statuses, medical flags and account state.
+Widening it to fix the directory would hand every employee the whole personnel file.
+
+So there is a second, much narrower door:
+
+```
+GET /employees/directory?search=&departmentId=&branchId=&page=&pageSize=
+```
+
+`[RequiresEmployee]`, **no scope narrowing at all**, everybody in post. It returns
+`DirectoryEntryDto`, and the list is deliberately short:
+
+```
+id, name, initials, avatarFileId, avatarUrl, email,
+jobTitle, departmentId, department, branchId, branchName,
+managerId, managerName
+```
+
+No phone, no status, no start date, no employee number, no employment type, no work mode,
+no account state. What is left is what is printed on a staff pass and is already visible to
+every employee on `GET /company/org-chart` and in search results. `search` matches names,
+job titles and departments — **not the email**, which would turn the directory into a way
+of confirming an address somebody already had a guess at.
+
+The one judgement call to flag: **we kept the work email.** Contacting a colleague is what a
+directory is for, the address is already on every announcement, shared document and approval
+the person touches, and a directory that cannot tell you how to reach somebody is a list of
+names. Say if you disagree and we will drop it.
+
+There is a test that reflects over `DirectoryEntryDto` and fails the build if a field is
+added that is not on that list, so this cannot quietly grow into a second copy of the
+register.
+
+**Approval chains — all three controls now have server fields.** Two of the three phrases
+you quoted are labels in `approval-chain-builder-modal.tsx`, and both are now saved:
+
+*"Submitter must sign"*, *"Every reviewer must sign"* and the signature placement are a new
+`signatures` object on the template, sent and read back on `ApprovalTemplateRequest` and
+`ApprovalTemplateDto`:
+
+```ts
+signatures: { submitterSigns: boolean; reviewerSigns: boolean; placeOnDocument: boolean }
+```
+
+It matches your `SignatureRules` exactly. `reviewerSigns` is folded onto each step's own
+`requiresSignature` when a chain is snapshotted, so both spellings work and the engine
+reads one flag. `submitterSigns` is checked **at submission**: send
+`signatureFileId` on `POST /approvals` (and on a module's start) or the request is refused
+with **400 `SubmitterSignatureRequired`** — *"This request has to be signed before it can be
+submitted."* `GET /approvals/document-types` carries `signatures` beside `attachments` so the form
+knows before somebody submits, and `ApprovalDto` gains `requiresSubmitterSignature`,
+`submitterSignatureFileId` and a signed `submitterSignatureUrl`. The flag on the DTO is the
+snapshot taken at submission, not the template's rule as it stands now.
+
+*"If approver is unavailable"* is three new fields on each template step:
+
+```ts
+onUnavailable: "wait" | "skip" | "reassignToManager" | "reassignToRole" | "escalateHierarchy"
+fallbackRoleId?: string | null      // required for reassignToRole
+escalation: ("delegate" | "managersManager" | "hr")[]   // required for escalateHierarchy
+```
+
+Mapping from your union: `{kind:"skip"}` → `"skip"`, `{kind:"reassign_to_manager"}` →
+`"reassignToManager"`, `{kind:"reassign_to_role"}` → `"reassignToRole"` with the level in
+`fallbackRoleId`, `{kind:"escalate_hierarchy"}` → `"escalateHierarchy"` with the order in
+`escalation`. Your builder's `auto_assign_hr` key needs nothing of its own — it is
+`reassignToRole` naming the HR level, which is how the server sees it too.
+
+**`"wait"` is the default**, which is what every chain did before this existed, so a form
+that sends nothing keeps today's behaviour. Four things worth knowing:
+
+- **Unavailable means approved leave covering today.** Not "has left" and not "has no
+  account" — those are vacancies, and a required step already falls to the account owner
+  while an optional one is skipped.
+- **A delegation beats the fallback.** If the approver has set one covering today the step
+  goes to their delegate and the step's rule is not consulted. That is also why the
+  `delegate` rung of an escalation order is always a no-op — by the time a fallback runs,
+  any delegate has already been tried. It round-trips unchanged, so leave it in the order
+  if your UI puts it there.
+- **A redirect is recorded as one.** It comes back in the step's existing `delegation`
+  object, with `fromEmployeeId`, `fromName`, `reason` (*"Ada Okafor is on leave."*) and the
+  leave dates as the period — so the "on behalf of" display you already have works for
+  these without changing.
+- **`"skip"` is honoured on a required step too.** Skipping by instruction is a different
+  thing from skipping because nobody could be found, and the company said which they
+  wanted.
+
+Saving `reassignToRole` with no `fallbackRoleId`, or `escalateHierarchy` with an empty
+order, is refused with **`RoleMissing`**: a control that reads as configured and behaves as
+`wait` is worse than one nobody set.
+
+**The third phrase, *"any one or all approvers"*, is not in your builder and is not in the
+server.** A `ROLE:` step already means "any one of the people who hold this level" — that
+is what a queue is. "All of them must decide" does not exist anywhere and would need quorum
+semantics in the engine; we have not invented fields for a control no screen sends. Tell us
+if you want it and we will do it properly.
+
+**One defect found while doing this, worth knowing about separately:** five approval
+refusals — `AttachmentRequired`, `AttachmentNotAllowed`, `SignatureRequired` and the two new
+signature ones — were falling through to a **500**. So a chain that insisted on a fit note
+told the person holding it that the server had broken. They are **400** now, and the
+engine's own sentence is passed through where it has one, so a blocked chain says *"No head
+is recorded for this department"* rather than *"that approval chain has no steps to run"*.
+
+### Six in the report that are already done
+
+Checked and no change needed — these read as out of date rather than wrong:
+
+| Report says | Actually |
+|---|---|
+| *"the audit trail can't be filtered by date"* | `AuditQuery` has `from` and `to` and always has |
+| *"There are no cost centres to choose"* | `CostCentresController` exists and is wired |
+| *"'Recently decided' documents don't come back"* | `GET /documents/reviews?status=accepted` — bound at `DocumentsController.cs:155-162`, decided rows newest first |
+| *"the health columns of a bulk import are refused"* | Deliberate. `EmployeeImportColumns.cs:86` has no medical columns — health data is never on the employee record and never arrives in a spreadsheet |
+| *"work pattern has no field"* | `Employee.WorkScheduleId` exists |
+| *"answered surveys don't come back"* | `GET /surveys/mine` includes them; filter on `haveIAnswered` (this was #38 item 4) |
+
+### One more, found by our own suite rather than your report
+
+**The demographics chart was printing `female` and `non_binary` on screen.** Gender is
+stored as a canonical token — `female`, `non_binary`, `prefer_not_to_say` — and
+`gender-figures.tsx:158` prints `item.label` verbatim, so the Demographics tab showed the
+token. Every other series in that DTO is already presentational: "Engineering", "35–44",
+"<1y", "Contract".
+
+So `GET /headcount/demographics` now labels that one series: **Male, Female, Non-binary,
+Other, Prefer not to say**. A value somebody typed that is outside the vocabulary comes back
+as they typed it.
+
+**Nothing else changes.** `EmployeeDto.gender` and the `employees` report column still carry
+the token, because `reports/row-shapes.ts:36` names that vocabulary and
+`reports/registry/people.ts:207` maps it — a capitalised column would have missed every
+filter it feeds. The split is deliberate: the record carries what a client matches on, and
+the one figure whose label is printed unchanged carries words.
+
+### Schema — five scripts, all additive, all safe to run twice
+
+```
+deploy/schema-drawer-root-name.sql          -- from #38
+deploy/schema-session-identity.sql          -- from #38, must run BEFORE the new build
+deploy/schema-employee-personal-email.sql   -- employees.personal_email
+deploy/schema-asset-photo.sql               -- assets.photo_file_id
+deploy/schema-article-bookmarks.sql         -- article_bookmarks + two indexes
+deploy/schema-approval-chain-rules.sql      -- the signature rules and step fallbacks
+```
+
+Every column in the last one defaults to the behaviour chains already had: no signatures
+asked for, and a step whose approver is away stays in their queue. Nothing in flight
+changes meaning.
+
+### Still open from before
+
+- **C13**: whole-day `sendAt`, or honoured to the minute?
+- **C6**: is the plan shape enough for `action-plan-dialog`?
+- **#17**: `Captcha:Turnstile:SecretKey` stays unset until you say your site key is live.
+- **New**: do you want the work email on `/employees/directory`, or should we drop it?
+- **New**: `DocumentShare.Permission` — enforce nothing and drop `viewOnly` from the UI, or
+  keep it as a label with a note that it is not a technical restriction?
+
+---

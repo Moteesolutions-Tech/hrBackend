@@ -28,6 +28,22 @@ public interface IEmployeeService
         EmployeeQuery query,
         CancellationToken cancellationToken = default);
 
+    // The staff directory, for everybody signed in. No Viewer and no scope: this is the
+    // one read of the register that is deliberately company-wide, and what makes that
+    // safe is the shape of what comes back rather than who asked.
+    //
+    // organization.employees sits on the self-service floor at Self scope, so an
+    // ordinary employee's /employees returns themselves and nobody else. That is right
+    // for the register — salaries, statuses, medical flags and account state are behind
+    // it — and wrong for the thing a company needs every day: finding a colleague, or
+    // naming cover on an approval. Widening the register to fix the directory would hand
+    // every employee the whole personnel file. This route is the narrow alternative.
+    //
+    // Only people in post, because a directory is who works here now.
+    Task<PagedResult<DirectoryEntryDto>> DirectoryAsync(
+        DirectoryQuery query,
+        CancellationToken cancellationToken = default);
+
     Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
     // Whether this caller's grant reaches this one employee.
@@ -221,6 +237,60 @@ public sealed record EmployeeQuery : PagedQuery
     // "which of the two hundred we imported has still never signed in?" — is asked of
     // the whole company and answered with a list somebody then acts on.
     public AccountStatus? AccountStatus { get; init; }
+}
+
+// No Scope and no ViewerEmployeeId: the directory is not narrowed, so there is nothing
+// for them to narrow. Keeping them off the type is what stops a later change quietly
+// turning this into a second, unscoped copy of the register.
+public sealed record DirectoryQuery : PagedQuery
+{
+    public string? Search { get; init; }
+
+    public Guid? DepartmentId { get; init; }
+
+    public Guid? BranchId { get; init; }
+}
+
+// Pass-level facts about a colleague, and nothing else.
+//
+// Deliberately narrower than EmployeeListItemDto: no phone, no status, no start date,
+// no employee number, no employment type, no work mode, no account state. What is left
+// is what is printed on a staff pass and already visible to everybody on the org chart,
+// on every announcement and on every approval they are named in.
+//
+// Adding a field here is the way this route stops being safe, which is the same rule
+// SearchHitDto is held to. Anything beyond a pass belongs on the employee's own record,
+// behind organization.employees.
+public sealed record DirectoryEntryDto
+{
+    public required Guid Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public required string Initials { get; init; }
+
+    public Guid? AvatarFileId { get; init; }
+
+    public string? AvatarUrl { get; init; }
+
+    // Kept, because contacting a colleague is what a directory is for. The work address
+    // is already on every announcement, shared document and approval the person touches,
+    // and a directory that cannot tell you how to reach somebody is a list of names.
+    public required string Email { get; init; }
+
+    public string? JobTitle { get; init; }
+
+    public Guid? DepartmentId { get; init; }
+
+    public string? Department { get; init; }
+
+    public Guid? BranchId { get; init; }
+
+    public string? BranchName { get; init; }
+
+    public Guid? ManagerId { get; init; }
+
+    public string? ManagerName { get; init; }
 }
 
 // The manual wizard: everything a person can say about themselves, plus the
@@ -447,6 +517,14 @@ public sealed record EmployeeDto
     public required string Email { get; init; }
 
     public string? Phone { get; init; }
+
+    public string? PersonalEmail { get; init; }
+
+    // Read-only, from whichever contract is in force. Notice is a contract term, so it
+    // lives on the contract and is not stored a second time here: two columns meaning
+    // the same thing drift, and nothing says which one a termination should honour.
+    // Null where the person has no active contract in Motee.
+    public int? NoticePeriodDays { get; init; }
 
     public DateOnly? DateOfBirth { get; init; }
 

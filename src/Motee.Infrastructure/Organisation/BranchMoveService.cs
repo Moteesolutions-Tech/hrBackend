@@ -27,6 +27,7 @@ internal sealed class BranchMoveService(
     IRequestContext requestContext,
     Authorization.EmployeeReach reach,
     Common.TenantDay tenantDay,
+    BranchMovePosting posting,
     TimeProvider timeProvider) : IBranchMoveService
 {
     public async Task<IReadOnlyList<BranchMoveDto>?> ForAsync(
@@ -296,67 +297,12 @@ internal sealed class BranchMoveService(
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<int> ApplyDueAsync(
+    // Delegated to the one writer, which the approval observer also calls so that a
+    // move effective today lands when it is approved rather than at the next sweep.
+    public Task<int> ApplyDueAsync(
         DateOnly today,
-        CancellationToken cancellationToken = default)
-    {
-        List<BranchMove> due = await dbContext.BranchMoves
-            .Where(move => move.Status == BranchMoveStatus.Approved
-                && move.AppliedAt == null
-                && move.EffectiveDate <= today)
-            .OrderBy(move => move.EffectiveDate)
-            .ThenBy(move => move.CreatedAt)
-            .ToListAsync(cancellationToken);
-
-        if (due.Count == 0)
-        {
-            return 0;
-        }
-
-        Guid[] employeeIds = [.. due.Select(move => move.EmployeeId).Distinct()];
-
-        Dictionary<Guid, Employee> employees = await dbContext.Employees
-            .Where(employee => employeeIds.Contains(employee.Id))
-            .ToDictionaryAsync(employee => employee.Id, cancellationToken);
-
-        DateTimeOffset now = timeProvider.GetUtcNow();
-        int applied = 0;
-
-        // In date order, so two moves whose dates both passed while nothing ran leave the
-        // employee where the later one puts them rather than where the loop happened to
-        // finish.
-        foreach (BranchMove move in due)
-        {
-            move.AppliedAt = now;
-            move.UpdatedAt = now;
-
-            // A move for somebody since deleted still gets stamped. Leaving it unapplied
-            // would have the sweep pick it up again every hour for ever.
-            if (!employees.TryGetValue(move.EmployeeId, out Employee? employee))
-            {
-                continue;
-            }
-
-            employee.BranchId = move.ToBranchId;
-
-            if (move.ToJobTitle is string title)
-            {
-                employee.JobTitle = title;
-            }
-
-            if (move.ToManagerId is Guid manager)
-            {
-                employee.ManagerId = manager;
-            }
-
-            employee.UpdatedAt = now;
-            applied++;
-        }
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        return applied;
-    }
+        CancellationToken cancellationToken = default) =>
+        posting.ApplyDueAsync(today, cancellationToken);
 
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;

@@ -35,6 +35,24 @@ internal sealed class ApprovalTemplateConfiguration : IEntityTypeConfiguration<A
 
         builder.Navigation(template => template.Attachments).IsRequired();
 
+        // Likewise: three columns about who puts their name to a run of this chain.
+        builder.OwnsOne(template => template.Signatures, signatures =>
+        {
+            signatures.Property(rules => rules.SubmitterSigns)
+                .HasColumnName("submitter_signs")
+                .HasDefaultValue(false);
+
+            signatures.Property(rules => rules.ReviewerSigns)
+                .HasColumnName("reviewer_signs")
+                .HasDefaultValue(false);
+
+            signatures.Property(rules => rules.PlaceOnDocument)
+                .HasColumnName("place_signature_on_document")
+                .HasDefaultValue(false);
+        });
+
+        builder.Navigation(template => template.Signatures).IsRequired();
+
         builder.Property(template => template.DocumentType).HasMaxLength(60).IsRequired();
         builder.Property(template => template.Name).HasMaxLength(150).IsRequired();
         builder.Property(template => template.Description).HasMaxLength(500);
@@ -52,6 +70,54 @@ internal sealed class ApprovalTemplateConfiguration : IEntityTypeConfiguration<A
     }
 }
 
+// The step's answer to "what if the approver is away", mapped the same way on the
+// template step and on the snapshot of it, so the two can never drift.
+//
+// The escalation order is a short list of enum members — at most one of each rung — so
+// it is stored as their names joined by commas rather than as jsonb. Nothing queries
+// inside it; the only reader walks it in order.
+internal static class StepFallbacks
+{
+    public static void Map<T>(OwnedNavigationBuilder<T, StepFallback> fallback)
+        where T : class
+    {
+        fallback.Property(rules => rules.Action)
+            .HasColumnName("on_unavailable")
+            .HasConversion<string>()
+            .HasMaxLength(30)
+            .HasDefaultValue(UnavailableAction.Wait);
+
+        fallback.Property(rules => rules.RoleId).HasColumnName("fallback_role_id");
+
+        fallback.Property(rules => rules.Escalation)
+            .HasColumnName("escalation")
+            .HasMaxLength(120)
+            .HasConversion(
+                rungs => string.Join(',', rungs),
+                text => Parse(text),
+                new ValueComparer<IReadOnlyList<EscalationRung>>(
+                    (left, right) => left!.SequenceEqual(right!),
+                    rungs => rungs.Aggregate(0, (hash, rung) => HashCode.Combine(hash, rung)),
+                    rungs => Parse(string.Join(',', rungs))))
+            .HasDefaultValue(Array.Empty<EscalationRung>());
+    }
+
+    private static IReadOnlyList<EscalationRung> Parse(string? text) =>
+        string.IsNullOrWhiteSpace(text)
+            ? []
+            : [.. text
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(part => Enum.TryParse(part, ignoreCase: true, out EscalationRung rung)
+                    ? (EscalationRung?)rung
+                    : null)
+
+                // A rung nobody recognises is dropped rather than thrown on. This column
+                // is read on the resolution path of every approval, and a chain that
+                // cannot be read at all is worse than one that escalates one rung short.
+                .Where(rung => rung is not null)
+                .Select(rung => rung!.Value)];
+}
+
 internal sealed class ApprovalTemplateStepConfiguration
     : IEntityTypeConfiguration<ApprovalTemplateStep>
 {
@@ -61,6 +127,9 @@ internal sealed class ApprovalTemplateStepConfiguration
         builder.HasKey(step => step.Id);
 
         builder.Property(step => step.Label).HasMaxLength(200).IsRequired();
+
+        builder.OwnsOne(step => step.Fallback, StepFallbacks.Map);
+        builder.Navigation(step => step.Fallback).IsRequired();
 
         builder.Property(step => step.Approver)
             .HasConversion<string>().HasMaxLength(30).IsRequired();
@@ -116,6 +185,13 @@ internal sealed class ApprovalInstanceConfiguration : IEntityTypeConfiguration<A
         builder.Property(instance => instance.Status)
             .HasConversion<string>().HasMaxLength(20).IsRequired();
 
+        // Set null, like a step's signature: deleting the image must not delete the
+        // record that the request was made. The declaration outlives the picture.
+        builder.HasOne<StoredFile>()
+            .WithMany()
+            .HasForeignKey(instance => instance.SubmitterSignatureFileId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         // RESTRICT, deliberately. A template with approvals against it cannot be deleted
         // — those runs are the record of decisions people actually made, and cascading
         // them away with a tidy-up would erase it.
@@ -152,6 +228,9 @@ internal sealed class ApprovalStepInstanceConfiguration
             .WithMany()
             .HasForeignKey(step => step.SignatureFileId)
             .OnDelete(DeleteBehavior.SetNull);
+
+        builder.OwnsOne(step => step.Fallback, StepFallbacks.Map);
+        builder.Navigation(step => step.Fallback).IsRequired();
 
         builder.Property(step => step.Approver)
             .HasConversion<string>().HasMaxLength(30).IsRequired();

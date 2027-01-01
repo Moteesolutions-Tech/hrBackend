@@ -540,11 +540,13 @@ public static class Quizzes
                 continue;
             }
 
-            string folded = trimmed.ToLowerInvariant();
-
-            if (!kept.Contains(folded, StringComparer.Ordinal))
+            // Compared without case, kept as typed. Folding was only ever meant to stop
+            // "Tuesday" and " tuesday " becoming two options; it was storing the folded
+            // spelling as the label, so every option a person wrote came back lower case
+            // and the poll read as though nobody had capitalised anything.
+            if (!kept.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
             {
-                kept.Add(folded);
+                kept.Add(trimmed);
             }
         }
 

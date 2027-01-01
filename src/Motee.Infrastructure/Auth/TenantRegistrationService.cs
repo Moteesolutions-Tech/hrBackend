@@ -115,6 +115,13 @@ internal sealed class TenantRegistrationService(
                 Plan = "starter",
                 Status = "trial",
 
+                // Whoever signed the company up, until somebody changes it. The column
+                // existed with nothing writing to it, so the billing panel showed no
+                // contact for any company on the platform — and the owner's address is
+                // both the honest default and the one the invoices would have gone to
+                // anyway.
+                BillingEmail = request.Email.Trim(),
+
                 // Set from the country at birth. Attendance decides which calendar day
                 // a punch belongs to with it, and an empty zone has no safe fallback.
                 Settings = new TenantSettings

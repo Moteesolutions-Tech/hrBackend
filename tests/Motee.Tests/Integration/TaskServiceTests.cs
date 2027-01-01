@@ -163,11 +163,13 @@ public class TaskServiceTests(PostgresFixture fixture)
             DueOn = dueOn,
         };
 
-    private static async Task<TaskItemDto> AddedAsync(
+    private async Task<TaskItemDto> AddedAsync(
         ServiceProvider provider,
-        TaskItemRequest request)
+        TaskItemRequest request,
+        Viewer? viewer = null)
     {
-        TaskResult result = await Tasks(provider).CreateAsync(request);
+        TaskResult result = await Tasks(provider)
+            .CreateAsync(request, viewer ?? Viewer.Themselves(_managerId));
 
         Assert.True(result.Succeeded, $"{result.Outcome} / {result.Refusal}");
 
@@ -213,7 +215,8 @@ public class TaskServiceTests(PostgresFixture fixture)
 
         Assert.Equal(
             TaskRefusal.TitleRequired,
-            (await Tasks(provider).CreateAsync(Asking(title: " "))).Refusal);
+            (await Tasks(provider).CreateAsync(
+                Asking(title: " "), Viewer.Themselves(_managerId))).Refusal);
     }
 
     // ── giving work to somebody else ────────────────────────────────────────
@@ -245,9 +248,28 @@ public class TaskServiceTests(PostgresFixture fixture)
 
         await using ServiceProvider provider = await ArrangeAsync();
 
-        TaskResult result = await Tasks(provider).CreateAsync(Asking(assignee: _strangerId));
+        TaskResult result = await Tasks(provider).CreateAsync(
+            Asking(assignee: _strangerId), Viewer.Themselves(_managerId));
 
         Assert.Equal(TaskRefusal.NotYoursToAssign, result.Refusal);
+    }
+
+    // The org chart is not the only authority. HR reports to nobody, so the
+    // reporting line alone refused them work they are plainly entitled to put
+    // on anybody's record; whoever the company lets read an employee may also
+    // give that employee a task.
+    [SkippableFact]
+    public async Task SomebodyWhoCanSeeTheWholeCompanyMayAssignToAnyone()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        TaskItemDto task = await AddedAsync(
+            provider, Asking(assignee: _strangerId), Viewer.Everything);
+
+        Assert.Equal(_strangerId, task.AssigneeEmployeeId);
+        Assert.Equal(_managerId, task.CreatedByEmployeeId);
     }
 
     [SkippableFact]
@@ -259,7 +281,8 @@ public class TaskServiceTests(PostgresFixture fixture)
 
         Assert.Equal(
             TaskOutcome.EmployeeNotFound,
-            (await Tasks(provider).CreateAsync(Asking(assignee: Guid.NewGuid()))).Outcome);
+            (await Tasks(provider).CreateAsync(
+                Asking(assignee: Guid.NewGuid()), Viewer.Themselves(_managerId))).Outcome);
     }
 
     // The same row, read by the person who has to do it.
@@ -670,7 +693,7 @@ public class TaskServiceTests(PostgresFixture fixture)
 
         Assert.Equal(
             TaskOutcome.NoEmployeeRecord,
-            (await Tasks(provider).CreateAsync(Asking())).Outcome);
+            (await Tasks(provider).CreateAsync(Asking(), Viewer.Nobody)).Outcome);
     }
 
     // ── deleting ────────────────────────────────────────────────────────────

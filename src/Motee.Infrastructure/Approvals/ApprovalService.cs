@@ -67,6 +67,18 @@ internal sealed class ApprovalService(
             return ApprovalResult.Failed(problem, template.Attachments.Note);
         }
 
+        // And the declaration, for the same reason and at the same moment.
+        if (await SignatureProblemAsync(
+                template.Signatures, request.SignatureFileId, cancellationToken)
+            is ApprovalOutcome signatureProblem)
+        {
+            return ApprovalResult.Failed(
+                signatureProblem,
+                signatureProblem == ApprovalOutcome.SubmitterSignatureRequired
+                    ? "This request has to be signed before it can be submitted."
+                    : null);
+        }
+
         DateTimeOffset now = timeProvider.GetUtcNow();
 
         ApprovalInstance instance = new()
@@ -89,6 +101,11 @@ internal sealed class ApprovalService(
             IntakeValues = request.IntakeValues,
             Status = ApprovalStatus.InProgress,
             SubmittedByUserId = CurrentUser(),
+
+            // Snapshotted like the steps: a company turning the requirement on next month
+            // must not make a request raised honestly without one read as incomplete.
+            RequiresSubmitterSignature = template.Signatures.SubmitterSigns,
+            SubmitterSignatureFileId = request.SignatureFileId,
             SubmittedAt = now,
             CreatedAt = now,
             UpdatedAt = now,
@@ -104,7 +121,7 @@ internal sealed class ApprovalService(
 
         dbContext.ApprovalInstances.Add(instance);
 
-        await BuildStepsAsync(instance, steps, cancellationToken);
+        await BuildStepsAsync(instance, steps, template.Signatures, cancellationToken);
 
         // A chain with nobody behind any of its pending steps can never move. Letting it
         // start would produce an approval that sits for ever with nobody able to act,
@@ -838,6 +855,7 @@ internal sealed class ApprovalService(
                     Label = Humanise(group.Key),
                     Fields = ApprovalIntake.FieldsFor(group.Key),
                     Attachments = group.First().Attachments,
+                    Signatures = group.First().Signatures,
                 })
                 .OrderBy(type => type.Label, StringComparer.OrdinalIgnoreCase),
         ];
@@ -912,6 +930,7 @@ internal sealed class ApprovalService(
                 IntakeValues = Tidy(documentType, request.Fields),
                 TemplateId = request.TemplateId,
                 FileIds = request.FileIds,
+                SignatureFileId = request.SignatureFileId,
             },
             cancellationToken);
     }
@@ -1083,6 +1102,7 @@ internal sealed class ApprovalService(
                 instance.SubjectEmployeeId,
                 step.RoleId,
                 step.Required,
+                step.Fallback,
                 cancellationToken);
 
             Apply(step, resolved);
@@ -1145,6 +1165,30 @@ internal sealed class ApprovalService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return ApprovalResult.Ok((await GetAsync(id, Viewer.Everything, cancellationToken))!);
+    }
+
+    public async Task<ApprovalResult> WithdrawMineAsync(
+        Guid id,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (CurrentUser() is not Guid userId)
+        {
+            return ApprovalResult.Failed(ApprovalOutcome.NotFound);
+        }
+
+        // Theirs to withdraw, or nothing. NotFound rather than a refusal for somebody
+        // else's request, so a stranger's id tells the caller nothing about whether it
+        // exists - the same answer MineAsync would give.
+        bool theirs = await dbContext.ApprovalInstances
+            .AsNoTracking()
+            .AnyAsync(
+                instance => instance.Id == id && instance.SubmittedByUserId == userId,
+                cancellationToken);
+
+        return theirs
+            ? await CancelAsync(id, reason, cancellationToken)
+            : ApprovalResult.Failed(ApprovalOutcome.NotFound);
     }
 
     public async Task<ApprovalResult> CancelAsync(
@@ -1251,6 +1295,30 @@ internal sealed class ApprovalService(
         return fileIds.Count > 0 && !rules.Permits
             ? ApprovalOutcome.AttachmentNotAllowed
             : null;
+    }
+
+    // The submitter's declaration, checked the same way and at the same moment.
+    //
+    // A signature sent to a chain that does not ask for one is kept rather than refused,
+    // unlike a stray attachment. The difference is what each is: an attachment nobody
+    // asked for is evidence appearing on a record that did not request it, while somebody
+    // signing a request they did not have to sign has only said something true about
+    // themselves. Refusing it would mean a form that collects a signature for its own
+    // reasons cannot submit at all.
+    private async Task<ApprovalOutcome?> SignatureProblemAsync(
+        SignatureRules rules,
+        Guid? signatureFileId,
+        CancellationToken cancellationToken)
+    {
+        if (rules.SubmitterSigns && signatureFileId is null)
+        {
+            return ApprovalOutcome.SubmitterSignatureRequired;
+        }
+
+        return signatureFileId is Guid signature
+            && !await IsSignatureAsync(signature, cancellationToken)
+                ? ApprovalOutcome.SignatureNotAllowed
+                : null;
     }
 
     // Links files already uploaded through the files module. False when any id is not an
@@ -1475,6 +1543,11 @@ internal sealed class ApprovalService(
                 instance.SubjectEmployeeId,
                 step.RoleId,
                 step.Required,
+
+                // The snapshot, not the template's rule as it stands now. A step being
+                // asked again months later is asked under the rule it was submitted
+                // under, which is the whole reason the snapshot exists.
+                step.Fallback,
                 cancellationToken);
 
             if (!resolved.Found)
@@ -1508,6 +1581,7 @@ internal sealed class ApprovalService(
     private async Task BuildStepsAsync(
         ApprovalInstance instance,
         IReadOnlyList<ApprovalTemplateStep> steps,
+        SignatureRules signatures,
         CancellationToken cancellationToken)
     {
         foreach (ApprovalTemplateStep template in steps)
@@ -1517,6 +1591,7 @@ internal sealed class ApprovalService(
                 instance.SubjectEmployeeId,
                 template.RoleId,
                 template.Required,
+                template.Fallback,
                 cancellationToken);
 
             ApprovalStepInstance step = new()
@@ -1532,7 +1607,13 @@ internal sealed class ApprovalService(
                 Approver = template.Approver,
                 RoleId = template.RoleId,
                 Required = template.Required,
-                RequiresSignature = template.RequiresSignature,
+
+                // The two spellings folded into one. A chain whose rules say every
+                // reviewer signs arrives here as true on each step, so the decision path
+                // reads a single flag rather than reconciling a template rule with a step
+                // rule every time somebody approves.
+                RequiresSignature = template.RequiresSignature || signatures.ReviewerSigns,
+                Fallback = template.Fallback,
                 Status = ApprovalStepStatus.Pending,
             };
 
@@ -1683,6 +1764,7 @@ internal sealed class ApprovalService(
                             .FirstOrDefault(),
                 ResolvedRoleId = step.ResolvedRoleId,
                 Status = step.Status,
+                DecidedByUserId = step.DecidedByUserId,
                 DecidedAt = step.DecidedAt,
                 Note = step.Note,
                 SignatureFileId = step.SignatureFileId,
@@ -1695,12 +1777,19 @@ internal sealed class ApprovalService(
             })
             .ToListAsync(cancellationToken);
 
-        // Signature links, for the steps that carry one. One call for the whole chain
-        // rather than one per step, and skipped entirely when nobody signed — which is
-        // most chains.
+        // Signature links, for the steps that carry one and for the submitter's
+        // declaration. One call for the whole chain rather than one per signature, and
+        // skipped entirely when nobody signed — which is most chains.
         List<Guid> signatures =
             [.. steps.Where(step => step.SignatureFileId is not null)
                 .Select(step => step.SignatureFileId!.Value)];
+
+        if (instance.SubmitterSignatureFileId is Guid declaration)
+        {
+            signatures.Add(declaration);
+        }
+
+        string? submitterSignatureUrl = null;
 
         if (signatures.Count > 0)
         {
@@ -1714,6 +1803,11 @@ internal sealed class ApprovalService(
                         ? step with { SignatureUrl = url }
                         : step),
             ];
+
+            if (instance.SubmitterSignatureFileId is Guid signedBySubmitter)
+            {
+                submitterSignatureUrl = signed.GetValueOrDefault(signedBySubmitter);
+            }
         }
 
         List<ApprovalEvent> entries = await dbContext.ApprovalEvents
@@ -1880,6 +1974,28 @@ internal sealed class ApprovalService(
                 .FirstOrDefaultAsync(cancellationToken)
             : null;
 
+        ApprovalStepDto? current = instance.Status == ApprovalStatus.InProgress
+            ? steps.FirstOrDefault(step => step.Status == ApprovalStepStatus.Pending)
+            : null;
+
+        // The decisions, only for the person the chain is actually waiting on.
+        //
+        // AvailableFrom answers "which moves are legal from this status", which is a
+        // question about the run and not about whoever is reading it: HR and the account
+        // owner were offered approve, reject and return on a step sitting with the line
+        // manager, and pressing one earned a refusal from DecideAsync. The rest stay —
+        // submitting, resubmitting and cancelling are the module's own work, open to
+        // anybody holding the permission.
+        IReadOnlyList<ApprovalAction> available = ApprovalLifecycle.AvailableFrom(instance.Status);
+
+        if (!await DecidableAsync(instance, current, cancellationToken))
+        {
+            available = [.. available.Where(action =>
+                action is not (ApprovalAction.Approve
+                    or ApprovalAction.Reject
+                    or ApprovalAction.Return))];
+        }
+
         return new ApprovalDto
         {
             Id = instance.Id,
@@ -1900,9 +2016,7 @@ internal sealed class ApprovalService(
             Status = instance.Status,
             Round = instance.Round,
             Steps = steps,
-            CurrentStep = instance.Status == ApprovalStatus.InProgress
-                ? steps.FirstOrDefault(step => step.Status == ApprovalStepStatus.Pending)
-                : null,
+            CurrentStep = current,
 
             // Live, and the step it is waiting on has nobody behind it. Derived rather
             // than stored: the thing that fixes it — appointing a head, assigning a level
@@ -1911,11 +2025,46 @@ internal sealed class ApprovalService(
             BlockedReason = blocked?.SkippedReason,
             Attachments = attachments,
             AttachmentRules = rules,
-            AvailableActions = ApprovalLifecycle.AvailableFrom(instance.Status),
+            RequiresSubmitterSignature = instance.RequiresSubmitterSignature,
+            SubmitterSignatureFileId = instance.SubmitterSignatureFileId,
+            SubmitterSignatureUrl = submitterSignatureUrl,
+            AvailableActions = available,
             History = history,
             SubmittedAt = instance.SubmittedAt,
             DecidedAt = instance.DecidedAt,
         };
+    }
+
+    // Whether the reader is the person this step is waiting on — the same question
+    // DecideAsync asks before it accepts anything, asked of a projection instead of a
+    // decision, so what a screen offers and what the service allows cannot disagree.
+    private async Task<bool> DecidableAsync(
+        ApprovalInstance instance,
+        ApprovalStepDto? current,
+        CancellationToken cancellationToken)
+    {
+        if (current is null || CurrentUser() is not Guid actor)
+        {
+            return false;
+        }
+
+        // Nobody decides a request about themselves, except an owner who is the last
+        // resort — a one-person company has no second pair of eyes anywhere.
+        bool ownRequest = instance.SubjectEmployeeId is Guid subject
+            ? await currentEmployee.IdAsync(cancellationToken) == subject
+            : instance.SubmittedByUserId == actor;
+
+        if (ownRequest
+            && !await resolution.IsLastResortAsync(
+                actor, current.ResolvedRoleId, cancellationToken))
+        {
+            return false;
+        }
+
+        return current.ResolvedRoleId is Guid roleId
+            ? await resolution.HoldsRoleAsync(
+                actor, roleId, instance.SubjectEmployeeId, cancellationToken)
+            : current.ResolvedUserId == actor;
     }
 
     // An image uploaded for this purpose and nothing else. The purpose is the check:

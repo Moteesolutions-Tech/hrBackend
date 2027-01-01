@@ -330,6 +330,66 @@ internal sealed class KnowledgeService(
         return KnowledgeResult.Ok((await DescribeAsync([article], cancellationToken))[0]);
     }
 
+    public async Task<KnowledgeResult> BookmarkAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        (KnowledgeArticle? article, Guid me, KnowledgeOutcome outcome) =
+            await ReadableOrRefusedAsync(id, cancellationToken);
+
+        if (article is null)
+        {
+            return KnowledgeResult.Failed(outcome);
+        }
+
+        // Saving what is already saved is the same state, not a refusal: a second tap
+        // from a slow connection must not come back as an error.
+        bool already = await dbContext.ArticleBookmarks.AnyAsync(
+            row => row.ArticleId == id && row.EmployeeId == me, cancellationToken);
+
+        if (!already)
+        {
+            dbContext.ArticleBookmarks.Add(new ArticleBookmark
+            {
+                Id = Guid.NewGuid(),
+                TenantId = article.TenantId,
+                ArticleId = id,
+                EmployeeId = me,
+                CreatedAt = timeProvider.GetUtcNow(),
+            });
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        return KnowledgeResult.Ok((await DescribeAsync([article], cancellationToken))[0]);
+    }
+
+    public async Task<KnowledgeResult> ClearBookmarkAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        (KnowledgeArticle? article, Guid me, KnowledgeOutcome outcome) =
+            await ReadableOrRefusedAsync(id, cancellationToken);
+
+        if (article is null)
+        {
+            return KnowledgeResult.Failed(outcome);
+        }
+
+        ArticleBookmark? existing = await dbContext.ArticleBookmarks
+            .FirstOrDefaultAsync(
+                row => row.ArticleId == id && row.EmployeeId == me, cancellationToken);
+
+        if (existing is not null)
+        {
+            dbContext.ArticleBookmarks.Remove(existing);
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        return KnowledgeResult.Ok((await DescribeAsync([article], cancellationToken))[0]);
+    }
+
     // ── shared ──────────────────────────────────────────────────────────────
 
     private Task<KnowledgeArticle?> FindAsync(Guid id, CancellationToken cancellationToken) =>
@@ -378,6 +438,17 @@ internal sealed class KnowledgeService(
         if (query.FeaturedOnly == true)
         {
             articles = articles.Where(article => article.IsFeatured);
+        }
+
+        if (query.BookmarkedOnly == true)
+        {
+            // An account with no employee record has no shortlist, and Guid.Empty would
+            // otherwise match nothing in a way that reads as "you saved nothing" rather
+            // than "there is nobody here to have saved anything".
+            Guid me = await currentEmployee.IdAsync(cancellationToken) ?? Guid.Empty;
+
+            articles = articles.Where(article => dbContext.ArticleBookmarks.Any(
+                row => row.ArticleId == article.Id && row.EmployeeId == me));
         }
 
         if (!string.IsNullOrWhiteSpace(query.Search))
@@ -471,6 +542,14 @@ internal sealed class KnowledgeService(
             .Where(row => ids.Contains(row.ArticleId))
             .ToListAsync(cancellationToken);
 
+        // Only the caller's own, unlike the reads and the votes: those are counted and
+        // reported, a shortlist is not.
+        List<Guid> bookmarked = await dbContext.ArticleBookmarks
+            .AsNoTracking()
+            .Where(row => ids.Contains(row.ArticleId) && row.EmployeeId == me)
+            .Select(row => row.ArticleId)
+            .ToListAsync(cancellationToken);
+
         List<Guid> authorIds = [.. articles.Select(article => article.AuthorEmployeeId).Distinct()];
 
         Dictionary<Guid, string> authors = await dbContext.Employees
@@ -516,6 +595,7 @@ internal sealed class KnowledgeService(
                     NotHelpfulVotes = notHelpful,
                     HelpfulPercent = KnowledgeArticles.HelpfulPercent(helpful, notHelpful),
                     MyVote = mine?.Vote,
+                    HaveIBookmarked = bookmarked.Contains(article.Id),
                     CreatedAt = article.CreatedAt,
                     UpdatedAt = article.UpdatedAt,
                 };

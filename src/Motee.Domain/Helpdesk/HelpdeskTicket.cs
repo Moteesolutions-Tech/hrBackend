@@ -121,6 +121,10 @@ public enum TicketRefusal
 
     // Someone who is neither the submitter nor an agent.
     NotYours,
+
+    // Reopening a ticket that was never settled. There is nothing to reopen, and
+    // saying so is better than quietly setting Open on an open ticket.
+    NotSettled,
 }
 
 public static class TicketCategories

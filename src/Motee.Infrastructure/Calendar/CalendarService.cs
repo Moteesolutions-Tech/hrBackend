@@ -36,17 +36,6 @@ internal sealed class CalendarService(
     ICurrentEmployee currentEmployee,
     TimeProvider timeProvider) : ICalendarService
 {
-    // Who the calendar is about this week. Somebody serving notice is included
-    // where the dashboard's headcount would leave them out — a calendar answers
-    // "who is here", not "who counts".
-    private static readonly EmployeeStatus[] Here =
-    [
-        EmployeeStatus.Probation,
-        EmployeeStatus.Active,
-        EmployeeStatus.OnLeave,
-        EmployeeStatus.Offboarding,
-    ];
-
     private static readonly LeaveRequestStatus[] Happening =
     [
         LeaveRequestStatus.Pending,
@@ -699,7 +688,9 @@ internal sealed class CalendarService(
                 });
             }
 
-            if (!Here.Contains(person.Status))
+            // Who the calendar is about this week: whoever is in post, somebody serving
+            // notice included - they are still at their desk and still on the rota.
+            if (!EmployeeLifecycle.InPost.Contains(person.Status))
             {
                 continue;
             }

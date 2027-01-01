@@ -75,12 +75,26 @@ internal sealed class OffboardingApprovalObserver(
 
         // Who actually answered, not whoever happened to be making the request that
         // settled the chain — on a role step those are different people.
-        record.DecidedByUserId = Decider(approval)?.ResolvedUserId;
+        record.DecidedByUserId =
+            Decider(approval) is ApprovalStepDto decider
+                ? decider.DecidedByUserId ?? decider.ResolvedUserId
+                : null;
 
         // The approver's own words, which is what the leaver is entitled to be told. On
         // an approval there is usually nothing to say, and an empty reason is better than
         // one invented here.
         record.DecisionReason = Trimmed(Decider(approval)?.Note);
+
+        // A chain that turns an exit down leaves the person in post, and their own row
+        // has to say so — the module's own disapprove path does the same. Access is
+        // never cut while a chain is still deciding, so there is nothing to reopen.
+        if (action == OffboardingAction.Disapprove)
+        {
+            OffboardingLifecycle.BackInPost(
+                await dbContext.Employees.FirstOrDefaultAsync(
+                    candidate => candidate.Id == record.EmployeeId, cancellationToken),
+                record.UpdatedAt);
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
 

@@ -19,14 +19,6 @@ internal sealed class PositionService(
     ICurrentTenant currentTenant,
     TimeProvider timeProvider) : IPositionService
 {
-    private static readonly EmployeeStatus[] InPost =
-    [
-        EmployeeStatus.Probation,
-        EmployeeStatus.Active,
-        EmployeeStatus.OnLeave,
-        EmployeeStatus.Offboarding,
-    ];
-
     public async Task<IReadOnlyList<PositionDto>> ListAsync(
         PositionQuery query,
         CancellationToken cancellationToken = default)
@@ -84,7 +76,7 @@ internal sealed class PositionService(
         List<PositionDto> live = [.. all.Where(position => position.IsActive)];
 
         int unassigned = await dbContext.Employees.CountAsync(
-            employee => employee.PositionId == null && InPost.Contains(employee.Status),
+            employee => employee.PositionId == null && EmployeeLifecycle.InPost.Contains(employee.Status),
             cancellationToken);
 
         return new PositionSummaryDto
@@ -315,7 +307,7 @@ internal sealed class PositionService(
 
     private Task<int> AssignedCountAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.Employees.CountAsync(
-            employee => employee.PositionId == id && InPost.Contains(employee.Status),
+            employee => employee.PositionId == id && EmployeeLifecycle.InPost.Contains(employee.Status),
             cancellationToken);
 
     private async Task<bool> MissingDepartmentAsync(
@@ -381,7 +373,7 @@ internal sealed class PositionService(
             .AsNoTracking()
             .Where(employee => employee.PositionId != null
                 && ids.Contains(employee.PositionId.Value)
-                && InPost.Contains(employee.Status))
+                && EmployeeLifecycle.InPost.Contains(employee.Status))
             .Select(employee => new Holder(
                 employee.PositionId!.Value,
                 employee.Id,

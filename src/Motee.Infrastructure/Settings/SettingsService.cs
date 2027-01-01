@@ -276,7 +276,10 @@ internal sealed class SettingsService(
             PlanLabel = Label(tenant.Plan),
             Status = tenant.Status,
             TrialEndsAt = tenant.TrialEndsAt,
-            BillingEmail = tenant.BillingEmail,
+            // Falling back to the account owner, for every company registered before the
+            // column had a writer. Not backfilled into the column: the owner can change,
+            // and a copy taken once would then name somebody who has left.
+            BillingEmail = tenant.BillingEmail ?? await OwnerEmailAsync(tenant.Id, cancellationToken),
             UsedSeats = seats,
 
             // Counted rather than asserted. This was a hard-coded false with a comment
@@ -286,6 +289,20 @@ internal sealed class SettingsService(
                 .AnyAsync(cancellationToken),
         };
     }
+
+    // The company's account owner, by the membership that says so. Read rather than
+    // stored for the reason above, and tenant-filtered explicitly because
+    // ApplicationUser is not ITenantScoped and no query filter applies to it.
+    private Task<string?> OwnerEmailAsync(Guid tenantId, CancellationToken cancellationToken) =>
+        dbContext.TenantMemberships
+            .AsNoTracking()
+            .Where(membership => membership.TenantId == tenantId && membership.IsOwner)
+            .Join(
+                dbContext.Users.AsNoTracking(),
+                membership => membership.UserId,
+                user => user.Id,
+                (_, user) => user.Email)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<IReadOnlyList<SubscriptionInvoiceDto>> InvoicesAsync(
         CancellationToken cancellationToken = default)

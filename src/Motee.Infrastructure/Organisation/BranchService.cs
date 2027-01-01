@@ -178,14 +178,17 @@ internal sealed class BranchService(MoteeDbContext dbContext, TimeProvider timeP
                 .Select(employee => employee.FirstName + " " + employee.LastName)
                 .FirstOrDefault(),
 
-            // Active only. A headcount that counted leavers would overstate every site,
-            // and it is the number the target reads against.
+            // In post, not Active. A headcount that counted leavers would overstate every
+            // site and it is the number the target reads against - but Active alone
+            // undercounted it, and worst at a new site, where for the first months
+            // everybody there is on probation and the figure read zero.
             EmployeeCount = dbContext.Employees.Count(employee =>
-                employee.BranchId == branch.Id && employee.Status == EmployeeStatus.Active),
+                employee.BranchId == branch.Id
+                    && EmployeeLifecycle.InPost.Contains(employee.Status)),
 
             DepartmentCount = dbContext.Employees
                 .Where(employee => employee.BranchId == branch.Id
-                    && employee.Status == EmployeeStatus.Active
+                    && EmployeeLifecycle.InPost.Contains(employee.Status)
                     && employee.DepartmentId != null)
                 .Select(employee => employee.DepartmentId)
                 .Distinct()

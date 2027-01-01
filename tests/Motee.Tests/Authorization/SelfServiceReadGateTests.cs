@@ -152,6 +152,28 @@ public class SelfServiceReadGateTests
         ["WorkSchedulesController.List"] =
             "The shift patterns the company defines, not who is on them.",
         ["WorkSchedulesController.Get"] = "One of those patterns.",
+
+        // The three places the staff talk to each other, which are company-wide by
+        // design: a kudos wall only some people can read is a wall facing the wrong
+        // way. Nothing here is narrowed because narrowing it would break what it is
+        // for - these are the one kind of read on the floor that is meant to show
+        // everybody's, and writing to them is still Create, and moderating them still
+        // Edit.
+        ["KudosController.Wall"] = "Public praise. Everybody's, on purpose.",
+        ["KudosController.Get"] = "One of those, by id.",
+        ["KudosController.Summary"] = "Counts over the wall above.",
+        ["KudosController.Leaderboard"] = "Who has been thanked most; the point of a wall.",
+        ["KudosController.Reactors"] = "Who reacted to a public post.",
+        ["CommunityController.Feed"] = "The staff noticeboard. Company-wide by design.",
+        ["CommunityController.Summary"] = "Counts over that noticeboard.",
+
+        // Anonymity is kept inside the service rather than by this gate: an anonymous
+        // suggestion's submitter never leaves SuggestionService except to its own
+        // author. So opening the list to staff discloses nothing a reader should not
+        // see, and a suggestion box only management can open is not a suggestion box.
+        ["SuggestionsController.List"] = "The suggestion box, which the staff fill.",
+        ["SuggestionsController.Get"] = "One suggestion; the submitter is hidden in the service.",
+        ["SuggestionsController.Summary"] = "Counts over those suggestions.",
     };
 
     // Reads the floor can reach, as the API declares them today.

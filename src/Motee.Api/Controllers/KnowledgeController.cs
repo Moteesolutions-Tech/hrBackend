@@ -150,6 +150,21 @@ public class KnowledgeController(
     public async Task<IActionResult> ClearVote(Guid id, CancellationToken cancellationToken) =>
         Respond(await knowledge.ClearVoteAsync(id, cancellationToken), "Feedback withdrawn.");
 
+    // Authorize rather than a permission, like the read and the vote: keeping an
+    // article to hand is part of reading it, and the shortlist is the caller's own.
+    // Which articles are readable at all is still the service's rule.
+    [HttpPost("{id:guid}/bookmark")]
+    [Authorize]
+    [ProducesResponseType<KnowledgeArticleDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Bookmark(Guid id, CancellationToken cancellationToken) =>
+        Respond(await knowledge.BookmarkAsync(id, cancellationToken), "Saved.");
+
+    [HttpDelete("{id:guid}/bookmark")]
+    [Authorize]
+    [ProducesResponseType<KnowledgeArticleDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ClearBookmark(Guid id, CancellationToken cancellationToken) =>
+        Respond(await knowledge.ClearBookmarkAsync(id, cancellationToken), "Removed.");
+
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Delete)]

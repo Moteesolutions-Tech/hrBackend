@@ -1,5 +1,6 @@
 using System.Net.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Motee.Application.Common;
 using Motee.Application.Employees;
 using Motee.Application.Recruitment;
@@ -718,6 +719,14 @@ internal sealed class CandidateService(
             documents.Add(new InviteDocument { FileId = signed, Name = "Offer letter" });
         }
 
+        // The invitation and the candidate's link to it commit together. InviteAsync
+        // is atomic in itself, and a failure between it returning and the line below
+        // would still leave an employee nothing points at — a hired candidate the board
+        // offers to send to onboarding again, and an employee record already holding
+        // their email.
+        await using IDbContextTransaction transaction =
+            await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
         // Creates the employee, issues the join token and ensures the
         // onboarding record, in that order and in one call. Nothing here
         // rebuilds any of that: a second path to creating an employee is a
@@ -748,6 +757,8 @@ internal sealed class CandidateService(
 
         if (!invited.Succeeded)
         {
+            await transaction.RollbackAsync(cancellationToken);
+
             return CandidateResult.Failed(CandidateOutcome.CouldNotCreateEmployee);
         }
 
@@ -755,6 +766,7 @@ internal sealed class CandidateService(
         candidate.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return CandidateResult.Ok((await DescribeAsync([candidate], cancellationToken))[0]);
     }

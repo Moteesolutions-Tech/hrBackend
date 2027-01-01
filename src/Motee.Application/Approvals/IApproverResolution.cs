@@ -15,11 +15,15 @@ public interface IApproverResolution
     // skipped. Handing an optional step to the owner was how a new company ended up with
     // the owner approving every holiday — the step was marked skippable and never got
     // skipped.
+    // fallback is the step's answer to "what if whoever this lands on is away", which is
+    // asked only of a step that landed on a named person: a role step lands on a queue,
+    // and a queue does not go on holiday.
     Task<ResolvedApprover> ResolveAsync(
         ApproverResolver resolver,
         Guid? subjectEmployeeId,
         Guid? roleId = null,
         bool required = true,
+        StepFallback? fallback = null,
         CancellationToken cancellationToken = default);
 
     // Whether this user may act on a step answered by a role. Asked at decision time

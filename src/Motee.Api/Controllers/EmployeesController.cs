@@ -122,6 +122,39 @@ public class EmployeesController(
             Query(filters) with { Page = page, PageSize = pageSize },
             cancellationToken));
 
+    // The staff directory, open to everybody signed in.
+    //
+    // /employees above is the register, and it is narrowed by the caller's scope —
+    // which for an ordinary employee is Self, so it returns them and nobody else. That
+    // is the right answer for a file holding salaries, statuses and account state, and
+    // the wrong one for "who is our finance lead?" or "who can cover this approval?".
+    //
+    // So rather than widening organization.employees, this is a second, much narrower
+    // door: pass-level fields only, everybody in post, no salary, no phone, no status.
+    // The precedent is already here — /company/org-chart shows the whole reporting line
+    // to every employee, and search returns colleagues' names and job titles — and this
+    // route carries no more than either of them.
+    [HttpGet("directory")]
+    [ProducesResponseType<PagedResult<DirectoryEntryDto>>(StatusCodes.Status200OK)]
+    [RequiresEmployee]
+    public async Task<IActionResult> Directory(
+        [FromQuery] string? search = null,
+        [FromQuery] Guid? departmentId = null,
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = PagedQuery.DefaultPageSize,
+        CancellationToken cancellationToken = default) =>
+        Ok(await employees.DirectoryAsync(
+            new DirectoryQuery
+            {
+                Search = search,
+                DepartmentId = departmentId,
+                BranchId = branchId,
+                Page = page,
+                PageSize = pageSize,
+            },
+            cancellationToken));
+
     // The stat cards and the tab counts. Same filters as the list, minus the status
     // it is counting, so a card and the rows it drills into show the same number.
     // Headcount figures for the whole company, so more than your own records — an

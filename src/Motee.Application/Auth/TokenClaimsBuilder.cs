@@ -26,6 +26,11 @@ public static class TokenClaimsBuilder
             claims.Add(new Claim(MoteeClaimTypes.EmployeeId, employeeId.ToString()));
         }
 
+        if (subject.SessionId is Guid sessionId)
+        {
+            claims.Add(new Claim(MoteeClaimTypes.SessionId, sessionId.ToString()));
+        }
+
         if (subject.IsPlatformStaff)
         {
             claims.Add(new Claim(MoteeClaimTypes.IsPlatformStaff, "true"));

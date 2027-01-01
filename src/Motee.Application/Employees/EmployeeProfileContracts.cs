@@ -20,6 +20,9 @@ public record SelfProfileRequest
 
     public string? Phone { get; init; }
 
+    // Not the sign-in address. See Employee.PersonalEmail.
+    public string? PersonalEmail { get; init; }
+
     public DateOnly? DateOfBirth { get; init; }
 
     public string? Gender { get; init; }

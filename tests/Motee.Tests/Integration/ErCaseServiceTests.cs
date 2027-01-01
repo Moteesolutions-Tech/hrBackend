@@ -545,6 +545,62 @@ public class ErCaseServiceTests(PostgresFixture fixture)
         Assert.Equal(2, theirs!.Notes.Count);
     }
 
+    // The whole point of marking a note employee-visible, and it reached nobody: the
+    // rows came back on /er-cases/mine and the detail sat behind the module grant, which
+    // the person a case is about does not hold. They could see that a case existed and
+    // nothing in it.
+    [SkippableFact]
+    public async Task ASharedNoteReachesThePersonThroughTheirOwnRoute()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        CaseResult raised = await Cases(provider).RaiseAsync(
+            Raising(subject: _bolaId) with { CaseOwnerEmployeeId = _chidiId });
+
+        Guid id = raised.Case!.Case.Id;
+
+        await Cases(provider).AddNoteAsync(
+            id,
+            new NoteRequest
+            {
+                Content = "Previous warning on file.",
+                Visibility = NoteVisibility.HrOnly,
+            });
+
+        await Cases(provider).AddNoteAsync(
+            id,
+            new NoteRequest
+            {
+                Content = "Hearing is on the 20th.",
+                Visibility = NoteVisibility.EmployeeVisible,
+            });
+
+        ActAs(provider, await UserForAsync(_bolaId));
+
+        CaseDto? theirs = await Cases(provider).MineByIdAsync(id);
+
+        Assert.NotNull(theirs);
+        Assert.Equal(
+            ["Hearing is on the 20th."], theirs.Notes.Select(note => note.Content));
+    }
+
+    // And somebody else's case is not theirs, whatever id they put in the URL.
+    [SkippableFact]
+    public async Task ButAStrangersCaseIsNotReachableThatWay()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await Cases(provider).RaiseAsync(Raising(subject: _bolaId))).Case!.Case.Id;
+
+        ActAs(provider, await UserForAsync(_chidiId));
+
+        Assert.Null(await Cases(provider).MineByIdAsync(id));
+    }
+
     [SkippableFact]
     public async Task RemovesANote()
     {

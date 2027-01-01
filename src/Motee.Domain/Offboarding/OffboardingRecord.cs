@@ -144,14 +144,20 @@ public class OffboardingClearanceItem : ITenantScoped
 // configurable checklist nobody has configured is an empty one.
 public static class DefaultClearance
 {
+    // Named because two of them are also stamps on the record. Recording the interview
+    // and ticking its step are one fact, and the service matches the step by this label.
+    public const string ExitInterview = "Exit interview";
+
+    public const string RevokeSystemAccess = "Revoke system access";
+
     public static readonly IReadOnlyList<(string Label, string Department)> Items =
     [
         ("Acknowledge resignation", "HR"),
         ("Handover document", "Employee"),
         ("Knowledge transfer meeting", "Manager"),
         ("Return company laptop & badge", "Employee"),
-        ("Revoke system access", "IT"),
-        ("Exit interview", "HR"),
+        (RevokeSystemAccess, "IT"),
+        (ExitInterview, "HR"),
         ("Final-pay processed", "Finance"),
     ];
 }

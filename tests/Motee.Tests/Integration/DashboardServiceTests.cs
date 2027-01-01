@@ -376,6 +376,46 @@ public class DashboardServiceTests(PostgresFixture fixture)
         Assert.Equal(2, today.Total);
     }
 
+    // Somebody who arrived on time and left at two did turn up, and a dashboard that
+    // drops them counts the day emptier than it was. The service always said so in a
+    // comment; the comment sat above the wrong line and nothing counted them at all —
+    // not today, not the daily series, not the weekly average. The totals did not even
+    // add up, because Total is the row count.
+    [SkippableFact]
+    public async Task LeavingEarlyStillCountsAsTurningUp()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await LogAsync(provider, _caraId, Today, 8, 17);
+        await LogAsync(provider, _bolaId, Today, 8, 14);
+
+        AttendanceTodayDto today = (await AttendanceAsync(provider)).Today;
+
+        Assert.Equal(2, today.Present);
+        Assert.Equal(0, today.Late);
+        Assert.Equal(0, today.Absent);
+        Assert.Equal(2, today.Total);
+    }
+
+    // And in the series, which is the same figure drawn over time. A chart that
+    // disagrees with the tile above it is worse than either being wrong alone.
+    [SkippableFact]
+    public async Task AndInTheDailyAndWeeklySeriesToo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await LogAsync(provider, _caraId, Today.AddDays(-3), 8, 14);
+
+        AttendanceDashboardDto dashboard = await AttendanceAsync(provider);
+
+        Assert.Equal(
+            1, dashboard.Daily.Single(point => point.Date == Today.AddDays(-3)).Present);
+
+        Assert.Contains(dashboard.Weekly, point => point.Present > 0);
+    }
+
     [SkippableFact]
     public async Task TheLateListNamesPeopleRatherThanCountingThem()
     {

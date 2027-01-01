@@ -23,14 +23,6 @@ internal sealed class DiversityService(
     ICurrentEmployee currentEmployee,
     TimeProvider timeProvider) : IDiversityService
 {
-    private static readonly EmployeeStatus[] Eligible =
-    [
-        EmployeeStatus.Probation,
-        EmployeeStatus.Active,
-        EmployeeStatus.OnLeave,
-        EmployeeStatus.Offboarding,
-    ];
-
     public async Task<DiversityFormDto> MineAsync(CancellationToken cancellationToken = default)
     {
         CountryCode country = await CountryAsync(cancellationToken);
@@ -83,6 +75,24 @@ internal sealed class DiversityService(
         DiversityDeclaration? mine = await dbContext.DiversityDeclarations
             .FirstOrDefaultAsync(row => row.EmployeeId == employeeId, cancellationToken);
 
+        // Nothing answered at all is a withdrawal, and withdrawal removes the row.
+        //
+        // "Prefer not to say" is an answer and stays one. This is the other thing: the
+        // person taking back what they told the company, which somebody who answered a
+        // question about their disability or their religion has to be able to do. Left
+        // as a row of nulls it would still read as a declaration, and would still be
+        // their record held on file.
+        if (!request.Answered)
+        {
+            if (mine is not null)
+            {
+                dbContext.DiversityDeclarations.Remove(mine);
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+
+            return DiversityResult.Ok(Describe(country, null));
+        }
+
         if (mine is null)
         {
             mine = new DiversityDeclaration
@@ -96,14 +106,17 @@ internal sealed class DiversityService(
             dbContext.DiversityDeclarations.Add(mine);
         }
 
-        // Absent leaves what they said before. Clearing an answer is done by
-        // choosing "prefer not to say", which is an answer.
-        mine.Ethnicity = request.Ethnicity ?? mine.Ethnicity;
-        mine.Disability = request.Disability ?? mine.Disability;
-        mine.Religion = request.Religion ?? mine.Religion;
-        mine.VeteranStatus = request.VeteranStatus ?? mine.VeteranStatus;
-        mine.CaringResponsibilities =
-            request.CaringResponsibilities ?? mine.CaringResponsibilities;
+        // The request is the whole form, so a question sent back blank is cleared.
+        //
+        // This was a merge, where absent left the previous answer in place. It made
+        // changing one answer convenient and taking one back impossible: the screen
+        // posts every question every time, so the only way to clear a single answer was
+        // a request the merge could not express.
+        mine.Ethnicity = request.Ethnicity;
+        mine.Disability = request.Disability;
+        mine.Religion = request.Religion;
+        mine.VeteranStatus = request.VeteranStatus;
+        mine.CaringResponsibilities = request.CaringResponsibilities;
 
         mine.Jurisdiction = country;
         mine.UpdatedAt = now;
@@ -121,7 +134,7 @@ internal sealed class DiversityService(
 
         IQueryable<Employee> people = dbContext.Employees
             .AsNoTracking()
-            .Where(employee => Eligible.Contains(employee.Status));
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status));
 
         if (query.DepartmentId is Guid departmentId)
         {

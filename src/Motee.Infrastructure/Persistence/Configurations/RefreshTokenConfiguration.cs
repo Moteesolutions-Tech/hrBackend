@@ -28,5 +28,11 @@ internal sealed class RefreshTokenConfiguration : IEntityTypeConfiguration<Refre
             .IsUnique();
 
         builder.HasIndex(token => token.UserId).HasDatabaseName("ix_refresh_tokens_user");
+
+        // The device list reads a person's live sessions and matches one of them
+        // against the caller's own sid. Not unique: a rotation chain shares the value,
+        // and the revoked rows of a long session stay in the table.
+        builder.HasIndex(token => new { token.UserId, token.SessionId })
+            .HasDatabaseName("ix_refresh_tokens_session");
     }
 }

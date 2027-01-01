@@ -17,6 +17,18 @@ public sealed record AccessLevelDefinition
 // edit them or add its own from the access-levels screen.
 public static class DefaultAccessLevels
 {
+    // Every action, Administer included.
+    //
+    // It was left out, and because no other template grants it either, every endpoint
+    // behind Administer was reachable by the account owner and by nobody else - nine of
+    // them, across cutting a leaver's access, purging medical records once their
+    // retention is up, deciding a workforce risk and configuring access levels. Each is
+    // ordinary HR work that the screens offer a button for, and each answered 403 for
+    // the HR Admin pressing it.
+    //
+    // "Full unrestricted access to every module and action" is what this level says it
+    // is. A company that disagrees edits it on the access-levels screen, which is what
+    // the screen is for.
     private static readonly PermissionAction[] Full =
     [
         PermissionAction.View,
@@ -25,6 +37,7 @@ public static class DefaultAccessLevels
         PermissionAction.Delete,
         PermissionAction.Export,
         PermissionAction.Approve,
+        PermissionAction.Administer,
     ];
 
     private static readonly PermissionAction[] Management =

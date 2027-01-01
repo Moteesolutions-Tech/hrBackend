@@ -27,6 +27,12 @@ public static class JoinerDocumentCatalogue
 {
     // Only the Nigerian guarantor IDs are required.
     //
+    // The P45 is optional on purpose and not only by the client's instruction: a first
+    // job, a return from abroad or a gap between employments all mean there is no P45 to
+    // send, and the starter declaration on the tax record is what covers those. The slot
+    // exists because without it the upload route refused one outright — "that is not
+    // asked for in this country" — to every UK joiner who had one.
+    //
     // Passport, Right to Work and Proof of Address are deliberately optional. That is the
     // client's stated instruction, and it is worth recording because it is surprising:
     // right to work is a statutory pre-employment check in the UK, so leaving it optional
@@ -62,6 +68,14 @@ public static class JoinerDocumentCatalogue
             Kind = JoinerDocumentKind.Visa,
             Label = "Visa",
             Hint = "Only if your right to work depends on one",
+            Required = false,
+            Country = CountryCode.UnitedKingdom,
+        },
+        new()
+        {
+            Kind = JoinerDocumentKind.P45,
+            Label = "P45",
+            Hint = "Parts 2 and 3 from your last employer, if you have one",
             Required = false,
             Country = CountryCode.UnitedKingdom,
         },

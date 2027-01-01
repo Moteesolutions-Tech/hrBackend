@@ -104,6 +104,18 @@ public class HelpdeskController(
             : Failure<TicketDto>(StatusFor(result), MessageFor(result));
     }
 
+    // The person who raised it saying it is not resolved after all.
+    //
+    // Behind Authorize rather than the help desk's Edit privilege, which is an agent's:
+    // the service refuses anything the caller did not raise, and refuses a ticket that
+    // was never settled. Without it somebody whose case was closed too early had to
+    // raise a second one, which loses the history of the first.
+    [HttpPost("mine/{id:guid}/reopen")]
+    [RequiresEmployee]
+    [ProducesResponseType<TicketDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ReopenMine(Guid id, CancellationToken cancellationToken) =>
+        Respond(await helpdesk.ReopenMineAsync(id, cancellationToken), "Ticket reopened.");
+
     [HttpPost("{id:guid}/status")]
     [ProducesResponseType<TicketDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
@@ -304,7 +316,8 @@ public class HelpdeskController(
         TicketOutcome.Forbidden or TicketOutcome.NoEmployeeRecord => MoteeStatusCodes.Forbidden,
 
         TicketOutcome.Refused when result.Refusal
-            is TicketRefusal.AlreadyClosed => MoteeStatusCodes.Conflict,
+            is TicketRefusal.AlreadyClosed or TicketRefusal.NotSettled =>
+            MoteeStatusCodes.Conflict,
 
         TicketOutcome.Refused when result.Refusal
             is TicketRefusal.NotYours => MoteeStatusCodes.Forbidden,
@@ -339,6 +352,8 @@ public class HelpdeskController(
         TicketRefusal.AlreadyClosed =>
             "This ticket is closed. Raise a new one and quote the old reference.",
         TicketRefusal.NotYours => "This ticket is not yours.",
+        TicketRefusal.NotSettled =>
+            "This ticket is still open, so there is nothing to reopen.",
         _ => "Could not save the ticket.",
     };
 }

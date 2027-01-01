@@ -328,6 +328,50 @@ internal sealed class HelpdeskService(
         return TicketResult.Ok((await DescribeAsync([ticket], asAgent, cancellationToken))[0]);
     }
 
+    public async Task<TicketResult> ReopenMineAsync(
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return TicketResult.Failed(TicketOutcome.NotFound);
+        }
+
+        HelpdeskTicket? ticket = await FindAsync(id, cancellationToken);
+
+        // Theirs, or nothing: NotFound rather than a refusal, so an id that is not
+        // theirs says nothing about whether it exists.
+        if (ticket is null || ticket.SubmitterEmployeeId != me)
+        {
+            return TicketResult.Failed(TicketOutcome.NotFound);
+        }
+
+        // Only from settled, and only back to Open.
+        //
+        // The one state change the person who raised a ticket makes, and the reason
+        // they need it: a case marked resolved that is not resolved had no way back
+        // except raising a second one, which loses the history of the first. Anything
+        // else about a ticket - its priority, who is on it, whether it is pending - is
+        // the agents' to judge.
+        if (ticket.Status is not (TicketStatus.Resolved or TicketStatus.Closed))
+        {
+            return TicketResult.Refused(TicketRefusal.NotSettled);
+        }
+
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
+        ticket.Status = TicketStatus.Open;
+        ticket.ResolvedAt = null;
+        ticket.UpdatedAt = now;
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        // asAgent: false — this is the employee's own view of their ticket, which
+        // leaves out the internal notes.
+        return TicketResult.Ok(
+            (await DescribeAsync([ticket], asAgent: false, cancellationToken))[0]);
+    }
+
     public async Task<TicketResult> SetStatusAsync(
         Guid id,
         TicketStatus status,

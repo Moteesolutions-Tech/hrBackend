@@ -78,6 +78,8 @@ internal sealed class OffboardingService(
                     .Select(instance => (ApprovalStatus?)instance.Status)
                     .FirstOrDefault(),
                 ExitInterviewWouldRecommend = record.ExitInterviewWouldRecommend,
+                ExitInterviewScheduledAt = record.ExitInterviewScheduledAt,
+                ExitInterviewCompletedAt = record.ExitInterviewCompletedAt,
                 RehireEligible = record.RehireEligible,
                 InitiatedAt = record.InitiatedAt,
                 RowVersion = EF.Property<uint>(record, "xmin").ToString(),
@@ -477,10 +479,27 @@ internal sealed class OffboardingService(
         switch (action)
         {
             case OffboardingAction.Approve:
+                record.DecidedByUserId = CurrentUser();
+                record.DecidedAt = now;
+                record.DecisionReason = Trimmed(reason);
+                break;
+
             case OffboardingAction.Disapprove:
                 record.DecidedByUserId = CurrentUser();
                 record.DecidedAt = now;
                 record.DecisionReason = Trimmed(reason);
+
+                // Turning an exit down means the person stays, so their row has to say
+                // so. Without this they sat at Offboarding for good: on the leavers
+                // list, out of the headcount, and shown as going by every screen that
+                // reads the status rather than the exit record.
+                OffboardingLifecycle.BackInPost(employee, now);
+
+                // Idempotent, and cheap insurance: access is only cut from Approved or
+                // InProgress, but a refusal recorded after a reinstated record was cut
+                // must not leave somebody employed and locked out.
+                await accounts.ReopenAsync(record.EmployeeId, cancellationToken);
+
                 break;
 
             case OffboardingAction.Complete:
@@ -511,12 +530,7 @@ internal sealed class OffboardingService(
 
                 // They are staying. Back to Active from Offboarding, which the employee
                 // lifecycle permits precisely because notice can be withdrawn.
-                if (employee is not null
-                    && EmployeeLifecycle.CanMove(employee.Status, EmployeeStatus.Active))
-                {
-                    employee.Status = EmployeeStatus.Active;
-                    employee.UpdatedAt = now;
-                }
+                OffboardingLifecycle.BackInPost(employee, now);
 
                 // If access was already cut, it comes back — otherwise withdrawing a
                 // resignation leaves somebody employed and locked out.
@@ -693,6 +707,10 @@ internal sealed class OffboardingService(
         record.SystemAccessRevokedAt = revokedAt;
         record.UpdatedAt = record.SystemAccessRevokedAt.Value;
 
+        Tick(
+            await StepAsync(id, DefaultClearance.RevokeSystemAccess, cancellationToken),
+            revokedAt);
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return OffboardingResult.Ok((await GetAsync(id, cancellationToken))!);
@@ -719,12 +737,19 @@ internal sealed class OffboardingService(
             },
             cancellationToken);
 
-    public Task<OffboardingResult> CompleteExitInterviewAsync(
+    public async Task<OffboardingResult> CompleteExitInterviewAsync(
         Guid id,
         string? notes,
         bool? wouldRecommend = null,
-        CancellationToken cancellationToken = default) =>
-        StampAsync(
+        CancellationToken cancellationToken = default)
+    {
+        // Loaded tracked and before the stamp, so the tick and the record go down in
+        // the one save: an interview recorded with its step left outstanding is the
+        // state HR then has to chase.
+        OffboardingClearanceItem? step = await StepAsync(
+            id, DefaultClearance.ExitInterview, cancellationToken);
+
+        return await StampAsync(
             id,
             record =>
             {
@@ -738,8 +763,11 @@ internal sealed class OffboardingService(
                 {
                     record.ExitInterviewWouldRecommend = answer;
                 }
+
+                Tick(step, record.ExitInterviewCompletedAt.Value);
             },
             cancellationToken);
+    }
 
     public Task<OffboardingResult> GenerateExitDocumentsAsync(
         Guid id,
@@ -817,6 +845,19 @@ internal sealed class OffboardingService(
         // Before the row goes, or the chain is left pointing at a record that no longer
         // exists and its approvers keep an exit in their queue that nobody can open.
         await CancelChainAsync(record, "The exit record was deleted.", cancellationToken);
+
+        // And the employee comes back off notice. Deleting the only thing that said they
+        // were leaving, while leaving their row at Offboarding, left a status nothing in
+        // the system could explain and no screen could undo.
+        if (OffboardingLifecycle.IsOpen(record.Status))
+        {
+            OffboardingLifecycle.BackInPost(
+                await dbContext.Employees.FirstOrDefaultAsync(
+                    candidate => candidate.Id == record.EmployeeId, cancellationToken),
+                timeProvider.GetUtcNow());
+
+            await accounts.ReopenAsync(record.EmployeeId, cancellationToken);
+        }
 
         dbContext.OffboardingClearance.RemoveRange(
             dbContext.OffboardingClearance.Where(item => item.OffboardingRecordId == id));
@@ -1136,6 +1177,32 @@ internal sealed class OffboardingService(
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return OffboardingResult.Ok((await GetAsync(id, cancellationToken))!);
+    }
+
+    // A checklist step a stamp is about to satisfy, or null when this tenant has no
+    // such step: the list is meant to become tenant-editable, so a renamed or deleted
+    // step must leave the stamp itself working.
+    private Task<OffboardingClearanceItem?> StepAsync(
+        Guid recordId,
+        string label,
+        CancellationToken cancellationToken) =>
+        dbContext.OffboardingClearance
+            .FirstOrDefaultAsync(
+                candidate => candidate.OffboardingRecordId == recordId
+                    && candidate.Label == label
+                    && !candidate.Completed,
+                cancellationToken);
+
+    private void Tick(OffboardingClearanceItem? step, DateTimeOffset at)
+    {
+        if (step is null)
+        {
+            return;
+        }
+
+        step.Completed = true;
+        step.CompletedAt = at;
+        step.CompletedByUserId = CurrentUser();
     }
 
     private Task<OffboardingRecord?> FindAsync(Guid id, CancellationToken cancellationToken) =>

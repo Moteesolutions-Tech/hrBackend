@@ -13,7 +13,9 @@ namespace Motee.Api.Controllers;
 [ApiController]
 [ApiVersion("1.0")]
 [Route("api/v{version:apiVersion}/onboarding")]
-public class OnboardingController(IOnboardingService onboarding) : ApiControllerBase
+public class OnboardingController(
+    IOnboardingService onboarding,
+    IJoinerPackService pack) : ApiControllerBase
 {
     private const string Module = "talent.onboarding";
 
@@ -54,6 +56,142 @@ public class OnboardingController(IOnboardingService onboarding) : ApiController
             ? Failure<OnboardingDto>(MoteeStatusCodes.NotFound, "No onboarding record found.")
             : Ok(record);
     }
+
+    // ── the joiner form, signed in ───────────────────────────────────────────
+    //
+    // The same form as /join/{token}, reached by somebody who already has an account.
+    //
+    // The invitation token is one-use by design: accepting it sets a password and
+    // consumes it. But HR can send a submitted form back for correction, and at that
+    // point the only route to the form was the spent link - so a returned form came
+    // back 409 "This invitation has already been used" and the joiner could do nothing
+    // but ring HR. Their own account is the right credential once they have one.
+    //
+    // Keyed on the caller's own record, never on an id in the URL, so this cannot be
+    // pointed at anybody else's form.
+
+    [HttpGet("mine/pack")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    public Task<IActionResult> MyPack(CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+            Ok(await pack.GetAsync(recordId, cancellationToken)));
+
+    [HttpGet("mine/pack/requirements")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackRequirementsDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> MyRequirements(CancellationToken cancellationToken) =>
+        Ok(await pack.RequirementsAsync(cancellationToken));
+
+    [HttpPost("mine/pack/consent")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    public Task<IActionResult> MyConsent(CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+            PackResponse(await pack.AcceptPrivacyNoticeAsync(recordId, cancellationToken)));
+
+    // A file id, not the bytes. Unlike the token route, somebody signed in can mint one
+    // through POST /files, so there is no reason to take the upload twice.
+    [HttpPut("mine/pack/documents/{kind}")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    public Task<IActionResult> AttachMyDocument(
+        JoinerDocumentKind kind,
+        AttachJoinerDocumentRequest request,
+        CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+            PackResponse(await pack.AttachDocumentAsync(
+                recordId, kind, request.FileId, cancellationToken)));
+
+    [HttpDelete("mine/pack/documents/{kind}")]
+    [RequiresEmployee]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> RemoveMyDocument(
+        JoinerDocumentKind kind,
+        CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+        {
+            JoinerPackOutcome outcome = await pack.RemoveDocumentAsync(
+                recordId, kind, cancellationToken);
+
+            return outcome == JoinerPackOutcome.Succeeded
+                ? Ok<object?>(null, "Document removed.")
+                : Failure<object?>(
+                    JoinerPackResponses.StatusFor(outcome),
+                    JoinerPackResponses.MessageFor(outcome));
+        });
+
+    [HttpPost("mine/pack/guarantors")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    public Task<IActionResult> SaveMyGuarantors(
+        SaveGuarantorsRequest request,
+        CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+            PackResponse(await pack.SaveGuarantorsAsync(
+                recordId, request.Guarantors, cancellationToken)));
+
+    [HttpPost("mine/pack/tax")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    public Task<IActionResult> SaveMyStarterTax(
+        StarterTaxRequest request,
+        CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+            PackResponse(await pack.SaveStarterTaxAsync(recordId, request, cancellationToken)));
+
+    [HttpPost("mine/pack/draft")]
+    [RequiresEmployee]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> SaveMyDraft(
+        SaveJoinerDraftRequest request,
+        CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+        {
+            JoinerPackOutcome outcome = await pack.SaveDraftAsync(
+                recordId, request.DraftJson, request.Step, cancellationToken);
+
+            return outcome == JoinerPackOutcome.Succeeded
+                ? Ok<object?>(null, "Progress saved.")
+                : Failure<object?>(
+                    JoinerPackResponses.StatusFor(outcome),
+                    JoinerPackResponses.MessageFor(outcome));
+        });
+
+    // Submitting it again after a correction. DeclareAsync is what puts the submission
+    // back in front of HR, and OnboardingLifecycle already allows the round trip.
+    [HttpPost("mine/pack/declare")]
+    [RequiresEmployee]
+    [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]
+    public Task<IActionResult> DeclareMyPack(
+        DeclareJoinerPackRequest request,
+        CancellationToken cancellationToken) =>
+        WithMyRecord(cancellationToken, async recordId =>
+            PackResponse(await pack.DeclareAsync(
+                recordId, request.SignedName, cancellationToken)));
+
+    // The caller's own onboarding record, or a 404 that says so. The whole point of
+    // this family is that the record is resolved from the session rather than named by
+    // the caller.
+    private async Task<IActionResult> WithMyRecord(
+        CancellationToken cancellationToken,
+        Func<Guid, Task<IActionResult>> action)
+    {
+        OnboardingDto? record = await onboarding.MineAsync(cancellationToken);
+
+        return record is null
+            ? Failure<object?>(MoteeStatusCodes.NotFound, "No onboarding record found.")
+            : await action(record.Id);
+    }
+
+    private IActionResult PackResponse(JoinerPackResult result) =>
+        result.Succeeded
+            ? Ok(result.Pack!, "Saved.")
+            : Failure<JoinerPackDto>(
+                JoinerPackResponses.StatusFor(result.Outcome),
+                result.Outstanding.Count > 0
+                    ? $"Still needed: {string.Join(", ", result.Outstanding)}."
+                    : JoinerPackResponses.MessageFor(result.Outcome));
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType<OnboardingDto>(StatusCodes.Status200OK)]

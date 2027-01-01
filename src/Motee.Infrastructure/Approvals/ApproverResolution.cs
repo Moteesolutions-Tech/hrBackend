@@ -16,6 +16,7 @@ internal sealed class ApproverResolution(
         Guid? subjectEmployeeId,
         Guid? roleId = null,
         bool required = true,
+        StepFallback? fallback = null,
         CancellationToken cancellationToken = default)
     {
         // A role needs no subject to resolve against — "someone in Finance" means the
@@ -49,7 +50,7 @@ internal sealed class ApproverResolution(
                 cancellationToken);
         }
 
-        return resolver switch
+        ResolvedApprover resolved = resolver switch
         {
             ApproverResolver.LineManager =>
                 await LineManagerAsync(employeeId, required, cancellationToken),
@@ -57,6 +58,11 @@ internal sealed class ApproverResolution(
                 await DepartmentHeadAsync(employeeId, required, cancellationToken),
             _ => ResolvedApprover.Nobody($"Unsupported approver rule '{resolver}'."),
         };
+
+        // Asked last, of whoever the positional rule landed on. A role step answered
+        // above never reaches here, which is right: a queue is not away, and "any one of
+        // the people who hold HR Admin" is already the answer to somebody being out.
+        return await OrAwayAsync(resolved, employeeId, required, fallback, cancellationToken);
     }
 
     public async Task<bool> HoldsRoleAsync(
@@ -418,6 +424,175 @@ internal sealed class ApproverResolution(
         return resolved.Found
             ? resolved
             : await StandInAsync(resolved.Reason!, required, cancellationToken);
+    }
+
+    // The step's configured answer to "the approver is away", applied to whoever the
+    // positional rule landed on.
+    //
+    // Unavailable here means approved leave covering today — not "has left" and not "has
+    // no account", which are vacancies that OrVacancyAsync already answers. This is about
+    // somebody who holds the job and is not at their desk, which until now left the
+    // request sitting in their queue until they came back.
+    private async Task<ResolvedApprover> OrAwayAsync(
+        ResolvedApprover resolved,
+        Guid subjectEmployeeId,
+        bool required,
+        StepFallback? fallback,
+        CancellationToken cancellationToken)
+    {
+        // Wait is the default and is what every chain did before this existed. A step
+        // that found nobody, or landed on an account with no employee record — the owner
+        // standing in — has nothing to redirect.
+        if (fallback is null
+            || fallback.Action == UnavailableAction.Wait
+            || !resolved.Found
+            || resolved.EmployeeId is not Guid approver)
+        {
+            return resolved;
+        }
+
+        // A live delegation already moved this, which is the company's own arrangement
+        // for the person being away and beats anything configured on the step. It is also
+        // why the Delegate rung of an escalation order is always a no-op: by the time a
+        // fallback runs, any delegate has already been tried.
+        if (resolved.Delegation is not null)
+        {
+            return resolved;
+        }
+
+        if (await AwayAsync(approver, cancellationToken) is not (DateOnly from, DateOnly to))
+        {
+            return resolved;
+        }
+
+        string away = $"{resolved.Name} is on leave.";
+
+        if (fallback.Action == UnavailableAction.Skip)
+        {
+            // Honoured even on a required step. Skipping by instruction is a different
+            // thing from skipping because nobody could be found, and the company said
+            // which it wanted — so this does not go through StandInAsync.
+            return ResolvedApprover.Nobody(away);
+        }
+
+        ResolvedApprover moved = fallback.Action switch
+        {
+            UnavailableAction.ReassignToManager =>
+                await LineManagerAsync(approver, required: false, cancellationToken),
+            UnavailableAction.ReassignToRole =>
+                await RoleAsync(fallback.RoleId, subjectEmployeeId, required: false, cancellationToken),
+            UnavailableAction.EscalateHierarchy =>
+                await EscalateAsync(
+                    fallback.Escalation, approver, subjectEmployeeId, cancellationToken),
+            _ => ResolvedApprover.Nobody(away),
+        };
+
+        // Nobody to move it to, so it stays where it was. A queue somebody will read when
+        // they are back beats no queue at all — and the alternative, handing it to the
+        // owner, is what StandInAsync already does for a step with a genuine vacancy.
+        if (!moved.Found || moved.EmployeeId == approver)
+        {
+            return resolved;
+        }
+
+        // Recorded as a redirect, which is what it is. Reusing StepDelegation rather than
+        // adding a second shape means a screen that can already say "approved by Cara on
+        // behalf of Ada" says the same thing here without changing — and the period is
+        // the leave that caused it, which is the useful thing to show.
+        //
+        // This overwrites any delegation the person it moved *to* had applied. The step
+        // records the hop that explains the most, and that is the one away from the
+        // approver the chain originally named.
+        return moved with
+        {
+            Delegation = new StepDelegation
+            {
+                FromEmployeeId = approver,
+                FromName = resolved.Name!,
+                Reason = away,
+                PeriodStart = from,
+                PeriodEnd = to,
+            },
+        };
+    }
+
+    // Each rung in turn until one answers.
+    //
+    // required is deliberately not threaded through: a rung that finds nobody has to fall
+    // to the next rung, and StandInAsync would hand it to the owner instead and stop the
+    // walk at the first empty position.
+    private async Task<ResolvedApprover> EscalateAsync(
+        IReadOnlyList<EscalationRung> rungs,
+        Guid approverEmployeeId,
+        Guid subjectEmployeeId,
+        CancellationToken cancellationToken)
+    {
+        foreach (EscalationRung rung in rungs)
+        {
+            ResolvedApprover tried = rung switch
+            {
+                // Already applied before this method could run — see OrAwayAsync. Kept in
+                // the enum so an order saved from the builder round-trips unchanged.
+                EscalationRung.Delegate => ResolvedApprover.Nobody("Already tried."),
+
+                EscalationRung.ManagersManager =>
+                    await LineManagerAsync(approverEmployeeId, required: false, cancellationToken),
+
+                EscalationRung.Hr =>
+                    await RoleAsync(
+                        await HrLevelAsync(cancellationToken),
+                        subjectEmployeeId,
+                        required: false,
+                        cancellationToken),
+
+                _ => ResolvedApprover.Nobody($"Unsupported escalation rung '{rung}'."),
+            };
+
+            if (tried.Found)
+            {
+                return tried;
+            }
+        }
+
+        return ResolvedApprover.Nobody("No rung of the escalation order found anybody.");
+    }
+
+    // The level seeded as HR Admin, matched on its template slug rather than its name:
+    // a company that renamed theirs to "People Ops" still has the level this means.
+    private Task<Guid?> HrLevelAsync(CancellationToken cancellationToken)
+    {
+        string slug = Domain.Identity.Roles.ToSlug(Domain.Identity.Role.HrAdmin);
+
+        return dbContext.AccessLevels
+            .AsNoTracking()
+            .Where(level => level.TemplateSlug == slug
+                && level.Status == AccessLevelStatus.Active)
+            .Select(level => (Guid?)level.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    // Approved leave covering today, or null when they are at work.
+    //
+    // Today from the clock rather than the tenant's calendar, matching DelegatedAsync
+    // below — the two answer the same question about the same person and must not
+    // disagree across a midnight.
+    private async Task<(DateOnly From, DateOnly To)?> AwayAsync(
+        Guid employeeId,
+        CancellationToken cancellationToken)
+    {
+        DateOnly today = DateOnly.FromDateTime(timeProvider.GetUtcNow().UtcDateTime);
+
+        var span = await dbContext.LeaveRequests
+            .AsNoTracking()
+            .Where(request => request.EmployeeId == employeeId
+                && request.Status == Domain.Leave.LeaveRequestStatus.Approved
+                && request.StartDate <= today
+                && request.EndDate >= today)
+            .OrderBy(request => request.StartDate)
+            .Select(request => new { request.StartDate, request.EndDate })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return span is null ? null : (span.StartDate, span.EndDate);
     }
 
     // Resolves a person, then applies any delegation they have set.

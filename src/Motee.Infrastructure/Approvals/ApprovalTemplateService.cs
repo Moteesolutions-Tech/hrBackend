@@ -77,7 +77,8 @@ internal sealed class ApprovalTemplateService(
             return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.NoSteps);
         }
 
-        if (!await RolesExistAsync(request.Steps, cancellationToken))
+        if (!FallbacksAnswerable(request.Steps)
+            || !await RolesExistAsync(request.Steps, cancellationToken))
         {
             return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.RoleMissing);
         }
@@ -99,6 +100,7 @@ internal sealed class ApprovalTemplateService(
             IsSystem = false,
             IsActive = request.IsActive,
             Attachments = request.Attachments,
+            Signatures = request.Signatures,
             CreatedAt = now,
             UpdatedAt = now,
             UpdatedByUserId = CurrentUser(),
@@ -149,7 +151,8 @@ internal sealed class ApprovalTemplateService(
             return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.NoSteps);
         }
 
-        if (!await RolesExistAsync(request.Steps, cancellationToken))
+        if (!FallbacksAnswerable(request.Steps)
+            || !await RolesExistAsync(request.Steps, cancellationToken))
         {
             return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.RoleMissing);
         }
@@ -170,6 +173,7 @@ internal sealed class ApprovalTemplateService(
         template.IsDefault = request.IsDefault;
         template.IsActive = request.IsActive;
         template.Attachments = request.Attachments;
+        template.Signatures = request.Signatures;
         template.UpdatedAt = timeProvider.GetUtcNow();
         template.UpdatedByUserId = CurrentUser();
 
@@ -252,6 +256,18 @@ internal sealed class ApprovalTemplateService(
     // Every Role step has to name a level that exists in this tenant. The tenant filter
     // does that second half on its own: an id from another company simply is not found,
     // which is the same answer as an id that is nonsense.
+    // Whether a fallback is answerable. A step that says "reassign to a role" and names
+    // none, or says "escalate" and gives no rungs, is a control somebody set that would
+    // do nothing — refused at save rather than left to present, months later, as an
+    // approval that mysteriously sat in the queue of somebody on holiday.
+    private static bool FallbacksAnswerable(IReadOnlyList<ApprovalTemplateStepRequest> steps) =>
+        steps.All(step => step.OnUnavailable switch
+        {
+            UnavailableAction.ReassignToRole => step.FallbackRoleId is not null,
+            UnavailableAction.EscalateHierarchy => step.Escalation.Count > 0,
+            _ => true,
+        });
+
     private async Task<bool> RolesExistAsync(
         IReadOnlyList<ApprovalTemplateStepRequest> steps,
         CancellationToken cancellationToken)
@@ -261,6 +277,12 @@ internal sealed class ApprovalTemplateService(
             .. steps
                 .Where(step => step.Approver == ApproverResolver.Role)
                 .Select(step => step.RoleId ?? Guid.Empty),
+
+            // The fallback level is held to the same rule as the step's own: a chain
+            // falling to a level that does not exist here falls to nobody.
+            .. steps
+                .Where(step => step.OnUnavailable == UnavailableAction.ReassignToRole)
+                .Select(step => step.FallbackRoleId ?? Guid.Empty),
         ];
 
         if (named.Count == 0)
@@ -299,9 +321,28 @@ internal sealed class ApprovalTemplateService(
                     : null,
                 Required = steps[index].Required,
                 RequiresSignature = steps[index].RequiresSignature,
+                Fallback = FallbackOf(steps[index]),
             });
         }
     }
+
+    // Kept only where each part means something, for the same reason RoleId is: a role id
+    // left on a step switched to "skip", or an escalation order on a step that reassigns
+    // to one named level, would sit there looking authoritative and be read by nothing.
+    //
+    // The order is de-duplicated with its first occurrence kept. A rung listed twice is
+    // tried once — the second attempt asks the same question of the same person — and
+    // dropping it here means the chain that is stored is the chain that runs.
+    private static StepFallback FallbackOf(ApprovalTemplateStepRequest step) => new()
+    {
+        Action = step.OnUnavailable,
+        RoleId = step.OnUnavailable == UnavailableAction.ReassignToRole
+            ? step.FallbackRoleId
+            : null,
+        Escalation = step.OnUnavailable == UnavailableAction.EscalateHierarchy
+            ? [.. step.Escalation.Distinct()]
+            : [],
+    };
 
     // One default per document type, and the unique index enforces it — so the old one
     // has to be cleared in the same save, or the insert fails on a constraint the caller
@@ -361,6 +402,13 @@ internal sealed class ApprovalTemplateService(
                     .FirstOrDefault(),
                 Required = step.Required,
                 RequiresSignature = step.RequiresSignature,
+                OnUnavailable = step.Fallback.Action,
+                FallbackRoleId = step.Fallback.RoleId,
+                FallbackRoleName = dbContext.AccessLevels
+                    .Where(level => level.Id == step.Fallback.RoleId)
+                    .Select(level => level.Name)
+                    .FirstOrDefault(),
+                Escalation = step.Fallback.Escalation,
             })
             .ToListAsync(cancellationToken);
 
@@ -382,6 +430,7 @@ internal sealed class ApprovalTemplateService(
             IsSystem = template.IsSystem,
             IsActive = template.IsActive,
             Attachments = template.Attachments,
+            Signatures = template.Signatures,
             Steps = steps,
             RunningInstances = running,
             UpdatedAt = template.UpdatedAt,

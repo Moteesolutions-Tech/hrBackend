@@ -123,8 +123,15 @@ internal sealed class LoanService(
         return new LoanDetailDto
         {
             Loan = described,
+            // Off the resolved issue date, not the stored one.
+            //
+            // A loan approved through a chain keeps a null issued_on — the chain's
+            // decision date stands in for it, and DescribeAsync has already resolved it
+            // onto the DTO. Passing the raw row here read that null and returned an
+            // empty schedule beside a next instalment the same loan had just reported:
+            // the detail page showed a live loan with no repayments to show.
             Schedule = EmployeeLoans.Schedule(
-                loan,
+                loan.IssuedOn is null ? Copy(loan, described.IssuedOn) : loan,
                 described.Status,
                 described.AmountRepaid,
                 await TodayAsync(cancellationToken)),
