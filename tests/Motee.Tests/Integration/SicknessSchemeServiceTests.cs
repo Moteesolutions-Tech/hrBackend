@@ -710,6 +710,136 @@ public class SicknessSchemeServiceTests(PostgresFixture fixture)
         Assert.Null(after.EffectiveTo);
     }
 
+    // The correction everybody makes within a minute of the mistake: put somebody on one
+    // scheme, notice it was the wrong one, put them on the right one the same day.
+    //
+    // This returned a 500 from develop. The enrolment being replaced was closed the day
+    // before the new one starts — which, for one that started the same day, is the day
+    // before it began, and the database checks that an end date is not before its start.
+    [SkippableFact]
+    public async Task MovingSomebodyTheSameDayTheyWereEnrolledIsACorrectionNotACrash()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        ISicknessSchemeService schemes = Resolve<ISicknessSchemeService>(provider);
+
+        Guid wrong = (await schemes.CreateAsync(Enhanced())).Scheme!.Id;
+        Guid right = (await schemes.CreateAsync(
+            Enhanced(name: "Senior Sick Pay", fullPayDays: 60))).Scheme!.Id;
+
+        DateOnly day = new(2026, 3, 2);
+
+        Assert.True((await schemes.AssignAsync(new AssignSicknessSchemeRequest
+        {
+            EmployeeId = _employeeId,
+            SchemeId = wrong,
+            EffectiveFrom = day,
+        })).Succeeded);
+
+        Assert.True((await schemes.AssignAsync(new AssignSicknessSchemeRequest
+        {
+            EmployeeId = _employeeId,
+            SchemeId = right,
+            EffectiveFrom = day,
+        })).Succeeded);
+
+        EmployeeSicknessSchemeDto? held = await Resolve<ISicknessSchemeService>(provider)
+            .ForEmployeeAsync(Viewer.Everything, _employeeId, day);
+
+        // The right one, open-ended, and no trace of a day spent on the wrong one —
+        // because they never spent one on it.
+        Assert.Equal(right, held!.Scheme!.Id);
+        Assert.Equal(day, held.EffectiveFrom);
+        Assert.Null(held.EffectiveTo);
+
+        await using MoteeDbContext check = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(
+            1,
+            await check.SicknessSchemeEnrolments.CountAsync(
+                enrolment => enrolment.EmployeeId == _employeeId));
+    }
+
+    // The other way the same check fails: a change is dated ahead, and a second
+    // assignment is backdated behind it. Closing the future one "the day before" would
+    // end it before it begins.
+    [SkippableFact]
+    public async Task BackdatingBehindAChangeAlreadyDatedAheadLeavesBothStanding()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        ISicknessSchemeService schemes = Resolve<ISicknessSchemeService>(provider);
+
+        Guid later = (await schemes.CreateAsync(Enhanced())).Scheme!.Id;
+        Guid earlier = (await schemes.CreateAsync(
+            Enhanced(name: "Senior Sick Pay", fullPayDays: 60))).Scheme!.Id;
+
+        // Agreed in advance: they move to the new scheme in July.
+        Assert.True((await schemes.AssignAsync(new AssignSicknessSchemeRequest
+        {
+            EmployeeId = _employeeId,
+            SchemeId = later,
+            EffectiveFrom = new DateOnly(2026, 7, 1),
+        })).Succeeded);
+
+        // And then somebody records what they were on before that, from January.
+        Assert.True((await schemes.AssignAsync(new AssignSicknessSchemeRequest
+        {
+            EmployeeId = _employeeId,
+            SchemeId = earlier,
+            EffectiveFrom = new DateOnly(2026, 1, 1),
+        })).Succeeded);
+
+        ISicknessSchemeService read = Resolve<ISicknessSchemeService>(provider);
+
+        EmployeeSicknessSchemeDto? spring = await read.ForEmployeeAsync(
+            Viewer.Everything, _employeeId, new DateOnly(2026, 4, 1));
+
+        EmployeeSicknessSchemeDto? autumn = await read.ForEmployeeAsync(
+            Viewer.Everything, _employeeId, new DateOnly(2026, 9, 1));
+
+        // The backdated one runs up to the day before the change already on the books,
+        // rather than through it: the July decision is somebody's, not ours to discard.
+        Assert.Equal(earlier, spring!.Scheme!.Id);
+        Assert.Equal(new DateOnly(2026, 6, 30), spring.EffectiveTo);
+
+        Assert.Equal(later, autumn!.Scheme!.Id);
+        Assert.Null(autumn.EffectiveTo);
+    }
+
+    // Unchanged behaviour, asserted because the fix above rewrote the loop around it.
+    [SkippableFact]
+    public async Task AssigningTheSameSchemeFromTheSameDayChangesNothing()
+    {
+        ServiceProvider provider = await ArrangeAsync();
+
+        ISicknessSchemeService schemes = Resolve<ISicknessSchemeService>(provider);
+
+        Guid id = (await schemes.CreateAsync(Enhanced())).Scheme!.Id;
+
+        DateOnly day = new(2026, 3, 2);
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.True((await schemes.AssignAsync(new AssignSicknessSchemeRequest
+            {
+                EmployeeId = _employeeId,
+                SchemeId = id,
+                EffectiveFrom = day,
+            })).Succeeded);
+        }
+
+        await using MoteeDbContext check = fixture.CreateContext(_tenantId);
+
+        // One enrolment, still open. Closing and reopening it would leave a one-day gap
+        // in their own history.
+        SicknessSchemeEnrolment only = await check.SicknessSchemeEnrolments.SingleAsync(
+            enrolment => enrolment.EmployeeId == _employeeId);
+
+        Assert.Equal(day, only.EffectiveFrom);
+        Assert.Null(only.EffectiveTo);
+    }
+
     [SkippableFact]
     public async Task EnrollingSomebodyWhoDoesNotExistIsRefused()
     {

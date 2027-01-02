@@ -71,6 +71,51 @@ public class ReportsController(IReportService reports) : ApiControllerBase
         };
     }
 
+    // The same report's figures, added up per department and for the company.
+    //
+    // One endpoint taking the dataset rather than one per breakdown. The frontend said
+    // either suited them, and this is the one that does not need a new route for every
+    // figure they ask for next: the part that is hard is not the arithmetic but
+    // establishing which dataset, whether the caller may read it, whether its filters
+    // hold and how much of it they reach — and that is shared with the run.
+    //
+    // POST for the same reason the run is a POST: it carries the report's filter map,
+    // whose values are somebody's search terms, and a URL is the one part of a request
+    // that ends up in logs and browser history.
+    [HttpPost("summary")]
+    [ProducesResponseType<ReportSummaryDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Summary(
+        ReportSummaryRequest request,
+        CancellationToken cancellationToken)
+    {
+        ReportSummaryResult result = await reports.SummariseAsync(request, cancellationToken);
+
+        if (result.Succeeded)
+        {
+            return Ok(result.Summary!);
+        }
+
+        return result.Outcome switch
+        {
+            ReportOutcome.UnknownDataset => Failure<ReportSummaryDto>(
+                MoteeStatusCodes.NotFound, "There is no report by that name."),
+
+            // Said plainly rather than as a 404: the report exists and its rows are
+            // readable, so telling them it does not would send somebody hunting for a
+            // typo in a name that is correct.
+            ReportOutcome.NotSummarised => Failure<ReportSummaryDto>(
+                MoteeStatusCodes.InvalidRequest,
+                "This report does not have totals. GET /reports/datasets says which do."),
+
+            ReportOutcome.NotFilterable => Failure<ReportSummaryDto>(
+                MoteeStatusCodes.InvalidRequest,
+                $"This report cannot be filtered by '{result.Column}'."),
+
+            _ => Failure<ReportSummaryDto>(
+                MoteeStatusCodes.InvalidRequest, "Those totals could not be worked out."),
+        };
+    }
+
     // The same report as a file.
     //
     // The answer is a queued job, not a spreadsheet: the caller polls GET /exports/{id}

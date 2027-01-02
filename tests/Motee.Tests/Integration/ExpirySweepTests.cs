@@ -109,6 +109,7 @@ public class ExpirySweepTests(PostgresFixture fixture)
         new(
             scope.ServiceProvider.GetRequiredService<MoteeDbContext>(),
             scope.ServiceProvider.GetRequiredService<Application.Notifications.INotificationService>(),
+            scope.ServiceProvider.GetRequiredService<Application.Relations.ICaseOverdueSweep>(),
             scope.ServiceProvider.GetRequiredService<TimeProvider>(),
             scope.ServiceProvider
                 .GetRequiredService<ILoggerFactory>()

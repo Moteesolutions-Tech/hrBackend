@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Motee.Application.Approvals;
 using Motee.Application.Common;
 using Motee.Domain.Approvals;
@@ -106,6 +107,15 @@ internal sealed class ApprovalTemplateService(
             UpdatedByUserId = CurrentUser(),
         };
 
+        // Clearing the old default and inserting the new one commit together, for the
+        // reason set out above ClearDefaultAsync: the clear is now its own statement, and
+        // without a transaction a failure on the insert would leave the document type
+        // with no default at all.
+        await using IDbContextTransaction? transaction =
+            dbContext.Database.CurrentTransaction is null
+                ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+
         if (request.IsDefault)
         {
             await ClearDefaultAsync(template.DocumentType, null, cancellationToken);
@@ -116,6 +126,11 @@ internal sealed class ApprovalTemplateService(
         WriteSteps(template.Id, request.Steps);
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         return ApprovalTemplateResult.Ok((await GetAsync(template.Id, cancellationToken))!);
     }
@@ -162,7 +177,28 @@ internal sealed class ApprovalTemplateService(
             return ApprovalTemplateResult.Failed(ApprovalTemplateOutcome.DuplicateName);
         }
 
-        if (request.IsDefault && !template.IsDefault)
+        // Opened only when nobody above us has one, matching EmployeeInvitationService:
+        // a second Begin on the same connection is refused.
+        // await using, so a throw anywhere below rolls it back rather than leaving the
+        // old default cleared and no new one set. A null disposes harmlessly.
+        await using IDbContextTransaction? transaction =
+            dbContext.Database.CurrentTransaction is null
+                ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+
+        // Cleared whenever this template ends up as the default, not only when it was
+        // not one before.
+        //
+        // The old test was `request.IsDefault && !template.IsDefault`, which reads
+        // sensibly and is wrong, because the uniqueness is per document type and the
+        // document type can change in the same update. A template that was already the
+        // default for "leave" and is moved to "expense" passed that test as false —
+        // nothing was cleared, and it landed on a type that had its own default, which
+        // is the duplicate key this endpoint was returning a 500 for.
+        //
+        // Clearing unconditionally is safe: ClearDefaultAsync excludes this template, so
+        // where it is already the default for the same type it matches nothing.
+        if (request.IsDefault)
         {
             await ClearDefaultAsync(request.DocumentType.Trim(), id, cancellationToken);
         }
@@ -186,6 +222,11 @@ internal sealed class ApprovalTemplateService(
         WriteSteps(id, request.Steps);
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         return ApprovalTemplateResult.Ok((await GetAsync(id, cancellationToken))!);
     }
@@ -344,25 +385,32 @@ internal sealed class ApprovalTemplateService(
             : [],
     };
 
-    // One default per document type, and the unique index enforces it — so the old one
-    // has to be cleared in the same save, or the insert fails on a constraint the caller
-    // cannot interpret.
+    // Takes the default off whoever holds it for this document type.
+    //
+    // Run as its own statement rather than through the change tracker.
+    //
+    // The index behind this is a partial unique one — (tenant_id, document_type) WHERE
+    // is_default — and Postgres enforces a unique index per statement, with no way to
+    // defer it to the end of the transaction. So there is exactly one safe order: the
+    // old default has to be cleared before the new one is set. Marking both and letting
+    // SaveChanges write them leaves that order to EF's batching, which sorts on index
+    // *key* columns and has no reason to know that is_default decides whether a row is
+    // in this index at all. Clearing in a statement of its own does not depend on
+    // guessing how EF orders the batch.
+    //
+    // Both callers wrap this and their own save in a transaction, so a failure between
+    // the two cannot leave a document type with no default at all.
     private async Task ClearDefaultAsync(
         string documentType,
         Guid? excludingId,
-        CancellationToken cancellationToken)
-    {
-        List<ApprovalTemplate> existing = await dbContext.ApprovalTemplates
+        CancellationToken cancellationToken) =>
+        await dbContext.ApprovalTemplates
             .Where(template => template.DocumentType == documentType
                 && template.IsDefault
-                && template.Id != excludingId)
-            .ToListAsync(cancellationToken);
-
-        foreach (ApprovalTemplate template in existing)
-        {
-            template.IsDefault = false;
-        }
-    }
+                && (excludingId == null || template.Id != excludingId.Value))
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(template => template.IsDefault, false),
+                cancellationToken);
 
     private async Task<bool> NameTakenAsync(
         string documentType,

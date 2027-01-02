@@ -333,4 +333,103 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
             (await Templates(owned).UpdateAsync(seeded.Id, Chain("Our onboarding")))
                 .Succeeded);
     }
+
+    // ── one default per document type ──
+
+    // Making a second chain the default takes it off the first.
+    //
+    // A partial unique index enforces this and cannot be deferred, so the statement
+    // clearing the old default has to reach the database before the one setting the new
+    // one — see ClearDefaultAsync.
+    [SkippableFact]
+    public async Task MakingASecondChainTheDefaultTakesItOffTheFirst()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto seeded = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding));
+
+        Assert.True(seeded.IsDefault);
+
+        ApprovalTemplateResult second = await Templates(owned).CreateAsync(
+            Chain("Second onboarding chain"));
+
+        Assert.True(second.Succeeded, second.Outcome.ToString());
+        Assert.True(second.Template!.IsDefault);
+
+        // Exactly one, and it is the new one.
+        IReadOnlyList<ApprovalTemplateDto> listed =
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding);
+
+        ApprovalTemplateDto only = Assert.Single(
+            listed.Where(template => template.IsDefault));
+
+        Assert.Equal(second.Template.Id, only.Id);
+    }
+
+    // The 500 from develop, and the reason the old guard was wrong rather than merely
+    // racy. It cleared the previous default only when the template being saved was not
+    // already one — but the uniqueness is per document type, and the document type can
+    // change in the same save. A chain that was the default for onboarding, moved to
+    // leave, passed that test as false and landed on a type that had its own default.
+    [SkippableFact]
+    public async Task MovingADefaultChainToAnotherDocumentTypeTakesTheDefaultThere()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto onboarding = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding));
+
+        ApprovalTemplateDto leave = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.LeaveRequest));
+
+        // Both are their type's default to begin with.
+        Assert.True(onboarding.IsDefault);
+        Assert.True(leave.IsDefault);
+
+        ApprovalTemplateResult moved = await Templates(owned).UpdateAsync(
+            onboarding.Id,
+            Chain("Moved to leave") with { DocumentType = ApprovalDocumentTypes.LeaveRequest });
+
+        Assert.True(moved.Succeeded, moved.Outcome.ToString());
+
+        // Leave now has two chains and one default, which is the one that moved in.
+        IReadOnlyList<ApprovalTemplateDto> onLeave =
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.LeaveRequest);
+
+        Assert.Equal(2, onLeave.Count);
+
+        Assert.Equal(
+            onboarding.Id,
+            Assert.Single(onLeave.Where(template => template.IsDefault)).Id);
+
+        // And onboarding has none, which is the honest answer: its only chain left.
+        Assert.DoesNotContain(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding),
+            template => template.IsDefault);
+    }
+
+    // Saving the default again, unchanged, is not a duplicate of itself.
+    [SkippableFact]
+    public async Task SavingTheDefaultChainAgainLeavesItTheDefault()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        (_, ServiceProvider provider) = await ArrangeAsync();
+        await using ServiceProvider owned = provider;
+
+        ApprovalTemplateDto seeded = Assert.Single(
+            await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding));
+
+        Assert.True(
+            (await Templates(owned).UpdateAsync(seeded.Id, Chain("Our onboarding")))
+                .Succeeded);
+
+        Assert.True(
+            Assert.Single(await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding))
+                .IsDefault);
+    }
 }

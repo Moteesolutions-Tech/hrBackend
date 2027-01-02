@@ -33,6 +33,10 @@ public class ClientRouteTests
         ClientRoutes.MyTraining,
         ClientRoutes.MyTasks,
         ClientRoutes.MyCommunity,
+        ClientRoutes.Helpdesk,
+        ClientRoutes.Expenses,
+        ClientRoutes.MyHelpdesk,
+        ClientRoutes.MyExpenses,
     ];
 
     [Theory]
@@ -65,6 +69,10 @@ public class ClientRouteTests
         Assert.Equal("/growth/training", ClientRoutes.MyTraining);
         Assert.Equal("/employee/tasks", ClientRoutes.MyTasks);
         Assert.Equal("/company/community", ClientRoutes.MyCommunity);
+        Assert.Equal("/workspace/helpdesk", ClientRoutes.Helpdesk);
+        Assert.Equal("/time-payroll/expenses", ClientRoutes.Expenses);
+        Assert.Equal("/company/helpdesk", ClientRoutes.MyHelpdesk);
+        Assert.Equal("/employee/expenses", ClientRoutes.MyExpenses);
     }
 
     // What an employee is sent to has to be a screen an employee can open. The
@@ -76,6 +84,8 @@ public class ClientRouteTests
     [InlineData(nameof(ClientRoutes.MyTraining))]
     [InlineData(nameof(ClientRoutes.MyTasks))]
     [InlineData(nameof(ClientRoutes.MyCommunity))]
+    [InlineData(nameof(ClientRoutes.MyHelpdesk))]
+    [InlineData(nameof(ClientRoutes.MyExpenses))]
     public void AnEmployeesOwnRoutesStayOutOfTheHrConsole(string name)
     {
         string route = name switch
@@ -84,6 +94,8 @@ public class ClientRouteTests
             nameof(ClientRoutes.MyLeave) => ClientRoutes.MyLeave,
             nameof(ClientRoutes.MyTasks) => ClientRoutes.MyTasks,
             nameof(ClientRoutes.MyCommunity) => ClientRoutes.MyCommunity,
+            nameof(ClientRoutes.MyHelpdesk) => ClientRoutes.MyHelpdesk,
+            nameof(ClientRoutes.MyExpenses) => ClientRoutes.MyExpenses,
             _ => ClientRoutes.MyTraining,
         };
 
@@ -99,6 +111,9 @@ public class ClientRouteTests
 
         Assert.Equal($"/organization/employees/{id}", ClientRoutes.Employee(id));
         Assert.Equal($"/time-payroll/sickness/records/{id}", ClientRoutes.SicknessRecord(id));
+        Assert.Equal($"/admin/grievance/{id}", ClientRoutes.Case(id));
+        Assert.Equal($"/time-payroll/expenses/{id}", ClientRoutes.Claim(id));
+        Assert.Equal($"/employee/expenses/{id}", ClientRoutes.MyClaim(id));
     }
 
     // A risk id is a rule id and a subject glued together with a colon, which a path

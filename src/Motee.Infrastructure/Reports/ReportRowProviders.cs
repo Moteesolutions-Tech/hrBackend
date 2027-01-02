@@ -40,7 +40,8 @@ internal sealed class ReportRowProviders(
     IOffboardingService offboarding,
     ICandidateService candidates,
     IErCaseService cases,
-    Authorization.EmployeeReach reach)
+    Authorization.EmployeeReach reach,
+    ReportLookups lookups)
 {
 
     public async Task<PagedResult<IReadOnlyDictionary<string, string?>>> RowsAsync(
@@ -122,6 +123,23 @@ internal sealed class ReportRowProviders(
             return Empty(page);
         }
 
+        // Declared filterable in the catalogue and read by nobody until now, so a report
+        // filtered by start date came back as the whole roster — the same fault the
+        // grade and gender columns had, and the reason the note below exists. Found
+        // building the summary, which honours it: a total that narrowed on a date its
+        // own rows ignored would be a figure contradicting the table under it.
+        //
+        // An exact day, not a range. One value cannot express two bounds, and the
+        // dataset's contract is a contains for text and an exact match for everything
+        // else. The leave dataset's own startDate is a lower bound because its column is
+        // headed "From" and means one; this one is headed "Start Date" and means a day.
+        DateOnly? startedOn = Date(Filter(filters, "startDate"));
+
+        if (Filter(filters, "startDate") is not null && startedOn is null)
+        {
+            return Empty(page);
+        }
+
         // Unpaged from the service, then paged here. ExportAsync is the unpaged read —
         // the same one the CSV export uses — because a report's filters narrow after
         // the scope does, and paging before that would give short pages.
@@ -134,13 +152,24 @@ internal sealed class ReportRowProviders(
                 Scope = scope,
                 ViewerEmployeeId = viewerEmployeeId,
 
-                // Name and job title share the service's one search box, which matches
-                // across both. Narrower than the column implies, and the alternative is
-                // filtering in memory over the whole roster.
+                // Name and job title are both fed to the service's one search box.
+                //
+                // Which does not search job titles: it matches first name, last name,
+                // email and department name. So a jobTitle filter finds only the
+                // coincidences — "Engineer" matching an Engineering department — and
+                // little else. Left as it is rather than quietly widened, because
+                // changing what the search covers changes every screen that uses it;
+                // raised with the frontend instead. The comment that used to sit here
+                // claimed it matched across both, which is how this went unnoticed.
                 Search = Filter(filters, "fullName") ?? Filter(filters, "jobTitle"),
                 DepartmentId = departmentId,
                 Status = status,
                 EmploymentType = employmentType,
+
+                // Both ends, which the query treats as inclusive — so one date asks for
+                // that one day.
+                StartedFrom = startedOn,
+                StartedTo = startedOn,
             },
             cancellationToken);
 
@@ -1341,98 +1370,23 @@ internal sealed class ReportRowProviders(
             row.GetValueOrDefault(pair.Key), pair.Value, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string? Filter(IReadOnlyDictionary<string, string?>? filters, string key)
-    {
-        if (filters is null)
-        {
-            return null;
-        }
+    // These four delegate to ReportFilterReading rather than holding their own copy.
+    // There are now two readers of the same filter map — the rows and the totals — and a
+    // summary that resolved "department = Engineering" differently from the grid beneath
+    // it would put a figure above a table that contradicts it.
+    private static string? Filter(IReadOnlyDictionary<string, string?>? filters, string key) =>
+        ReportFilterReading.Value(filters, key);
 
-        string? value = filters.FirstOrDefault(pair =>
-            string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+    private static bool TryParse<T>(string? value, out T? parsed) where T : struct, Enum =>
+        ReportFilterReading.TryParse(value, out parsed);
 
-        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-    }
+    private static DateOnly? Date(string? value) => ReportFilterReading.Day(value);
 
-    // False when a value was sent and does not parse, which the caller turns into no
-    // rows. Asking for status "Purple" and getting the whole table back would be the
-    // worst of the available answers.
-    private static bool TryParse<T>(string? value, out T? parsed) where T : struct, Enum
-    {
-        parsed = null;
+    private Task<Guid?> DepartmentIdAsync(string? name, CancellationToken cancellationToken) =>
+        lookups.DepartmentIdAsync(name, cancellationToken);
 
-        if (value is null)
-        {
-            return true;
-        }
-
-        if (!Enum.TryParse(value, ignoreCase: true, out T result))
-        {
-            return false;
-        }
-
-        parsed = result;
-
-        return true;
-    }
-
-    private static DateOnly? Date(string? value) =>
-        DateOnly.TryParseExact(
-            value,
-            "yyyy-MM-dd",
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.None,
-            out DateOnly parsed)
-            ? parsed
-            : null;
-
-    // Resolved by name, because that is what a report filter carries and what somebody
-    // typed. Exact and case-insensitive: a contains would make "Engineering" ambiguous
-    // in a company with "Engineering" and "Engineering Support".
-    private async Task<Guid?> DepartmentIdAsync(string? name, CancellationToken cancellationToken)
-    {
-        if (name is null)
-        {
-            return null;
-        }
-
-        // ILike with no wildcards: a case-insensitive exact match, which is what
-        // Postgres gives and what the rest of this codebase uses for the same job. The
-        // escape stops a name containing % or _ from becoming a pattern.
-        List<Guid> matches = await dbContext.Departments
-            .AsNoTracking()
-            .Where(department => EF.Functions.ILike(department.Name, Escaped(name), "\\"))
-            .Select(department => department.Id)
-            .ToListAsync(cancellationToken);
-
-        // Exactly one, or nothing. Two departments matching one name is a company where
-        // the filter is ambiguous, and picking the first would answer a question nobody
-        // asked.
-        return matches.Count == 1 ? matches[0] : null;
-    }
-
-    private async Task<Guid?> LeaveTypeIdAsync(string? name, CancellationToken cancellationToken)
-    {
-        if (name is null)
-        {
-            return null;
-        }
-
-        List<Guid> matches = await dbContext.LeaveTypes
-            .AsNoTracking()
-            .Where(type => EF.Functions.ILike(type.Name, Escaped(name), "\\"))
-            .Select(type => type.Id)
-            .ToListAsync(cancellationToken);
-
-        return matches.Count == 1 ? matches[0] : null;
-    }
-
-    // A literal, not a pattern. Without this a department called "R_D" would match
-    // "RAD" and "R&D" alike, because _ is a single-character wildcard.
-    private static string Escaped(string value) =>
-        value.Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("%", "\\%", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal);
+    private Task<Guid?> LeaveTypeIdAsync(string? name, CancellationToken cancellationToken) =>
+        lookups.LeaveTypeIdAsync(name, cancellationToken);
 
     private static string Day(DateOnly? value) =>
         value?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty;

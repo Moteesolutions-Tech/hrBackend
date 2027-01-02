@@ -149,8 +149,14 @@ internal sealed class NotificationService(
             UserId = request.UserId,
             Kind = request.Kind,
             Severity = request.Severity,
-            Title = request.Title.Trim(),
-            Body = request.Body.Trim(),
+            // Cut to the column rather than trusting the caller. Notices quote text
+            // people typed, and a title that overflows throws an insert which the
+            // notice-raising callers deliberately swallow — so the failure mode is
+            // somebody silently never being told. See Notifications.Fit.
+            Title = Domain.Notifications.Notifications.Fit(
+                request.Title, Domain.Notifications.Notifications.LongestTitle),
+            Body = Domain.Notifications.Notifications.Fit(
+                request.Body, Domain.Notifications.Notifications.LongestBody),
             Href = request.Href,
             SubjectType = request.SubjectType,
             SubjectId = request.SubjectId,

@@ -25,6 +25,7 @@ namespace Motee.Api.Jobs;
 public sealed class ExpirySweepJob(
     MoteeDbContext dbContext,
     INotificationService notifications,
+    Motee.Application.Relations.ICaseOverdueSweep cases,
     TimeProvider timeProvider,
     ILogger<ExpirySweepJob> logger)
 {
@@ -228,6 +229,14 @@ public sealed class ExpirySweepJob(
 
             await dbContext.SaveChangesAsync(cancellationToken);
         }
+
+        // ── employee relations cases past their date ────────────────────────
+
+        // Delegated rather than written out here, because the wording of a case notice
+        // belongs with the other case notices and "is this overdue" belongs to CaseSla.
+        // This job's contribution is the thing only it has: a run at a time when nobody
+        // is looking at the screen.
+        raised += await cases.SweepAsync(tenantId, cancellationToken);
 
         return raised;
     }
