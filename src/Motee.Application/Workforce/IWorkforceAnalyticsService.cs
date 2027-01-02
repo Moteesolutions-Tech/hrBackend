@@ -1,3 +1,4 @@
+using Motee.Domain.Authorization;
 using Motee.Domain.Workforce;
 
 namespace Motee.Application.Workforce;
@@ -14,20 +15,29 @@ namespace Motee.Application.Workforce;
 // is invented rows. It becomes possible once employees carry skills; until
 // then an endpoint returning something would be an endpoint returning
 // fiction.
+// Every answer here is narrowed to what the caller reaches, and the "company" row each one
+// reports is that caller's own total rather than the company's. All three went out
+// unnarrowed at first — a manager over one department was handed the whole company's
+// headcount, leavers and vacancies — which is the thing these figures are most likely to be
+// read as authoritative about.
 public interface IWorkforceAnalyticsService
 {
     // The four figures across the top of the screen.
-    Task<WorkforceOverviewDto> OverviewAsync(CancellationToken cancellationToken = default);
+    Task<WorkforceOverviewDto> OverviewAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Leavers per period, split by whether they chose to go. One row per
     // period per department, plus a company row per period.
     Task<IReadOnlyList<TurnoverRowDto>> TurnoverAsync(
         TurnoverQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // How hiring is going, per department.
     Task<IReadOnlyList<HiringRowDto>> HiringAsync(
         HiringQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 }
 

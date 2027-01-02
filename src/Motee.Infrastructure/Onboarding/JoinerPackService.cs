@@ -12,6 +12,7 @@ namespace Motee.Infrastructure.Onboarding;
 internal sealed class JoinerPackService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
+    IOnboardingCompletion completion,
     IRequestContext requestContext,
     TimeProvider timeProvider) : IJoinerPackService
 {
@@ -452,16 +453,45 @@ internal sealed class JoinerPackService(
             return JoinerPackResult.Failed(JoinerPackOutcome.Incomplete, outstanding);
         }
 
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
         record.Declaration = new JoinerDeclaration
         {
             SignedName = signedName.Trim(),
-            SignedAt = timeProvider.GetUtcNow(),
+            SignedAt = now,
             IpAddress = requestContext.IpAddress,
         };
 
-        record.UpdatedAt = timeProvider.GetUtcNow();
+        // Declaring a pack that has already been reviewed once hands it back in.
+        //
+        // This was the whole of the returned-pack dead end. HR sends a pack back, the
+        // observer puts the submission to InProgress and clears the declaration, and the
+        // joiner corrects it and signs again - and nothing moved the submission forward,
+        // so the record sat at InProgress for ever with every gate but that one passed
+        // and no route anywhere to pass it. Onboarding could never be completed.
+        //
+        // Only where a chain already exists. On the first pass accepting the invitation
+        // is what commits the record, and it is also what starts the review - so marking
+        // it here would make CanSubmit refuse that call and the pack would never get a
+        // reviewer at all. The second time round the chain is there and the joiner
+        // resubmits it themselves, which is why nothing here starts another one: a
+        // correction should go back to the same approvers, not open a fresh review.
+        if (record.ApprovalInstanceId is not null
+            && OnboardingLifecycle.CanSubmit(record.Submission))
+        {
+            record.Submission = OnboardingSubmission.Submitted;
+            record.SubmittedAt = now;
+        }
+
+        record.UpdatedAt = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Handing it back in can be the last thing the record was waiting for. The
+        // approver may have already decided - the observer fires completion when the
+        // chain settles, and a pack that was still InProgress then failed its gate and
+        // nothing retried it. Idempotent, and silent when anything is still open.
+        await completion.TryCompleteAsync(record.Id, cancellationToken);
 
         return JoinerPackResult.Ok(await DescribeAsync(record, cancellationToken));
     }

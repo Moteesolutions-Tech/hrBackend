@@ -26,7 +26,13 @@ public interface ILearningService
         CancellationToken cancellationToken = default);
 
     // Where the company is on the training it has made compulsory.
-    Task<MandatoryTally> ComplianceAsync(CancellationToken cancellationToken = default);
+    //
+    // Narrowed the same way as the summary beside it, and for the same reason: this one
+    // names people. It went out unnarrowed for a while, so a manager over one department
+    // was told who across the whole company was overdue on their fire training.
+    Task<MandatoryTally> ComplianceAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     Task<CourseResult> CreateAsync(
         CourseRequest request,

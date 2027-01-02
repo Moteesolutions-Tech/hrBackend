@@ -1,5 +1,6 @@
 using Motee.Application.Common;
 using Motee.Domain.Approvals;
+using Motee.Domain.Authorization;
 using Motee.Domain.Loans;
 
 namespace Motee.Application.Loans;
@@ -15,19 +16,36 @@ namespace Motee.Application.Loans;
 // particular comes from its approval chain, so the register cannot read
 // "pending" after Finance approved it or "defaulted" after the debt was
 // settled.
+// Every route but MineAsync takes the caller's reach, and none of them used to. The whole
+// register — names, amounts, what people still owe — came back to anybody holding
+// finance.loans:View, whatever their scope said, and GetAsync answered for any loan in the
+// company to anybody with its id.
 public interface ILoanService
 {
     Task<PagedResult<LoanDto>> ListAsync(
         LoanQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // The loan, its repayment schedule, its repayment history and where its
     // approval stands — everything the detail page draws.
-    Task<LoanDetailDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
+    //
+    // Null for a loan out of reach, the same as for one that does not exist. A refusal
+    // would confirm that somebody here holds a loan with that id.
+    Task<LoanDetailDto?> GetAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // The register's headline figures, the book by product and by department,
     // and the largest balances outstanding.
-    Task<LoanBookDto> SummaryAsync(CancellationToken cancellationToken = default);
+    //
+    // The caller's own book, not the company's. A department-scoped reader comparing their
+    // figure against a company total they were never meant to have is the quiet version of
+    // this leak: no names, and still an answer about everybody.
+    Task<LoanBookDto> SummaryAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Raised by the employee or by HR on their behalf, and sent down the
     // loan_request chain. Approving it there is what issues the money.
@@ -37,24 +55,40 @@ public interface ILoanService
 
     // A direct decision, for a loan with no chain behind it — an imported one,
     // or where the company does not route loans for approval at all.
+    //
+    // The decisions below all take the caller's reach as well, and all answer NotFound for
+    // a loan outside it. Being unable to read a loan and being able to approve, default or
+    // write a repayment against it is not a state worth having: a rule that holds on the
+    // read and not the write has not been applied, it has been decorated.
     Task<LoanResult> ApproveAsync(
         Guid id,
-        DateOnly? issuedOn = null,
+        DateOnly? issuedOn,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
-    Task<LoanResult> RejectAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<LoanResult> RejectAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Written off. Repayments can still be recorded against it, and settling
     // the balance closes it.
-    Task<LoanResult> MarkDefaultedAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<LoanResult> MarkDefaultedAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     // Undoes a default somebody marked by mistake. Not on the frontend, which
     // offers no way back from a one-click irreversible label.
-    Task<LoanResult> ReinstateAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<LoanResult> ReinstateAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
 
     Task<LoanResult> RecordRepaymentAsync(
         Guid id,
         LoanRepaymentRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // Reverses one ledger row. A duplicated repayment is visible and
@@ -63,12 +97,17 @@ public interface ILoanService
     Task<LoanResult> ReverseRepaymentAsync(
         Guid id,
         Guid repaymentId,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // One person's loans. Used by their own self-service page and by the
     // employee record's Loans section.
+    //
+    // Empty for somebody out of reach, for the reason GetAsync answers null: the shape of
+    // the answer must not say whether there was anything to withhold.
     Task<IReadOnlyList<LoanDto>> ForEmployeeAsync(
         Guid employeeId,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // The signed-in employee's own, resolved from the request context so no
@@ -216,6 +255,11 @@ public sealed record LoanRequest
     // Files already uploaded through the files module, carried onto the
     // approval chain — a signed repayment undertaking, usually.
     public IReadOnlyList<Guid> FileIds { get; init; } = [];
+
+    // The borrower's own signature, where the chain asks for one. An uploaded
+    // ApprovalSignature file, as POST /approvals takes, and required only by
+    // the chain rather than by this request.
+    public Guid? SignatureFileId { get; init; }
 }
 
 public sealed record LoanRepaymentRequest

@@ -228,6 +228,124 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
             await Notes(provider).ForAsync(_adaId, includePrivate: false, Viewer.Everything));
     }
 
+    // ── sharing one with the person it is about ─────────────────────────────
+    //
+    // A manager could write up a one-to-one and the person it was held with could never
+    // read a word of it. "We agreed you would do X" that the other person cannot see is
+    // not an agreement anybody made — so agreed actions had nowhere to live, and managers
+    // were keeping them somewhere else entirely.
+    //
+    // Off by default and off for every existing note: the audience starts at HrOnly and
+    // sharing is something somebody chooses, because a note written without thinking
+    // about the setting is the one most likely to need protecting.
+
+    [SkippableFact]
+    public async Task ANoteSharedWithTheEmployeeIsReadableByThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(
+            _adaId,
+            OneToOne(Today) with
+            {
+                Body = "Agreed: Ada leads the migration, review in four weeks.",
+                Audience = NoteAudience.EmployeeVisible,
+            },
+            Viewer.Everything);
+
+        await ActAsAsync(provider, _adaId);
+
+        EmployeeNoteDto note = Assert.Single(await Notes(provider).SharedWithMeAsync());
+
+        Assert.Equal("Agreed: Ada leads the migration, review in four weeks.", note.Body);
+        Assert.Equal(NoteAudience.EmployeeVisible, note.Audience);
+        Assert.Equal(NoteKind.OneToOne, note.Kind);
+    }
+
+    // The middle setting is the one that matters. A note marked for managers and HR is
+    // not a note for the employee, and a reading of "anything but HrOnly" would hand
+    // somebody every frank thing their manager has written about them.
+    [SkippableFact]
+    public async Task ButOneKeptToHrOrTheManagerIsNot()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(_adaId, Writing(), Viewer.Everything);
+
+        await Notes(provider).AddAsync(
+            _adaId,
+            Writing("Spoke to their manager about the lateness.", NoteAudience.ManagerAndHr),
+            Viewer.Everything);
+
+        await ActAsAsync(provider, _adaId);
+
+        Assert.Empty(await Notes(provider).SharedWithMeAsync());
+    }
+
+    // Shared with one person is not shared with the next. The read resolves the employee
+    // from the session, so there is no id anybody could put in a URL — this pins that the
+    // resolution is doing the narrowing and not just the route shape.
+    [SkippableFact]
+    public async Task AndANoteSharedWithSomebodyElseIsNotTheirs()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(
+            _adaId,
+            Writing("Agreed actions from today.", NoteAudience.EmployeeVisible),
+            Viewer.Everything);
+
+        await ActAsAsync(provider, _boluId);
+
+        Assert.Empty(await Notes(provider).SharedWithMeAsync());
+    }
+
+    // A manager who can write something the employee will read has to be able to see it
+    // themselves. The alternative is worse than no sharing at all.
+    [SkippableFact]
+    public async Task ASharedNoteIsReadableByTheManagerToo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(
+            _adaId,
+            Writing("Agreed actions from today.", NoteAudience.EmployeeVisible),
+            Viewer.Everything);
+
+        EmployeeNoteDto note = Assert.Single(
+            await Notes(provider).ForAsync(_adaId, includePrivate: false, Viewer.Everything));
+
+        Assert.Equal(NoteAudience.EmployeeVisible, note.Audience);
+    }
+
+    // An account with no employee record behind it — one that has not joined a company.
+    // Empty rather than an error: there is nothing about them to share.
+    [SkippableFact]
+    public async Task SomebodyWithNoEmployeeRecordGetsNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Notes(provider).AddAsync(
+            _adaId,
+            Writing("Agreed actions from today.", NoteAudience.EmployeeVisible),
+            Viewer.Everything);
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            Guid.NewGuid().ToString();
+
+        Assert.Empty(await Notes(provider).SharedWithMeAsync());
+    }
+
     // A meeting date is not a reminder date. Without this the nightly sweep would treat
     // every one-to-one as due and tell somebody about a conversation they had already had.
     [SkippableFact]
@@ -752,6 +870,44 @@ public class NotesAndShiftsServiceTests(PostgresFixture fixture)
 
     private static IShiftService Shifts(ServiceProvider provider) =>
         Resolve<IShiftService>(provider);
+
+    // Gives an employee a login and makes the rest of the test run as them.
+    // The shared-notes read takes no employee id - it resolves the caller from
+    // the session - so without a membership carrying EmployeeId there is nobody
+    // asking, which is its own test below.
+    private async Task ActAsAsync(ServiceProvider provider, Guid employeeId)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid userId = Guid.NewGuid();
+        string handle = employeeId.ToString("N")[..8];
+
+        seed.Users.Add(new Infrastructure.Identity.ApplicationUser
+        {
+            Id = userId,
+            FirstName = "Login",
+            LastName = "Okafor",
+            Email = $"{handle}@acme.com",
+            NormalizedEmail = $"{handle.ToUpperInvariant()}@ACME.COM",
+            EmailConfirmed = true,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        seed.TenantMemberships.Add(new Domain.Tenants.TenantMembership
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Status = Domain.Tenants.MembershipStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
+    }
 
     private static EmployeeNoteRequest Writing(
         string body = "Third late start this month — worth asking if something is going on.",

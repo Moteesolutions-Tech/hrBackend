@@ -4,6 +4,7 @@ using Motee.Application.Auth;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Application.Workforce;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Offboarding;
 using Motee.Domain.Organisation;
@@ -145,7 +146,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await HireAsync(provider, "Cara", startDate: new DateOnly(2022, 11, 3));
         await HireAsync(provider, "Bola", startDate: new DateOnly(2024, 11, 2));
 
-        WorkforceOverviewDto overview = await Workforce(provider).OverviewAsync();
+        WorkforceOverviewDto overview = await Workforce(provider).OverviewAsync(Viewer.Everything);
 
         Assert.Equal(Today, overview.AsOf);
         Assert.Equal(2, overview.Headcount);
@@ -166,7 +167,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
 
         await LeftAsync(dele, new DateOnly(2026, 6, 30), ExitReason.Resignation);
 
-        WorkforceOverviewDto overview = await Workforce(provider).OverviewAsync();
+        WorkforceOverviewDto overview = await Workforce(provider).OverviewAsync(Viewer.Everything);
 
         Assert.Equal(1, overview.LeaversLastTwelveMonths);
 
@@ -186,7 +187,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
 
         await LeftAsync(dele, new DateOnly(2025, 6, 30), ExitReason.Resignation);
 
-        Assert.Equal(0, (await Workforce(provider).OverviewAsync()).LeaversLastTwelveMonths);
+        Assert.Equal(0, (await Workforce(provider).OverviewAsync(Viewer.Everything)).LeaversLastTwelveMonths);
     }
 
     [SkippableFact]
@@ -202,7 +203,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         // is not recruiting at all.
         await VacancyAsync(VacancyStatus.Draft, openings: 9);
 
-        Assert.Equal(5, (await Workforce(provider).OverviewAsync()).OpenVacancies);
+        Assert.Equal(5, (await Workforce(provider).OverviewAsync(Viewer.Everything)).OpenVacancies);
     }
 
     // ── turnover ────────────────────────────────────────────────────────────
@@ -228,7 +229,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await LeftAsync(ngozi, new DateOnly(2026, 8, 25), null);
 
         TurnoverRowDto row = CompanyRow(
-            await Workforce(provider).TurnoverAsync(new TurnoverQuery()), "Q3 2026");
+            await Workforce(provider).TurnoverAsync(new TurnoverQuery(), Viewer.Everything), "Q3 2026");
 
         Assert.Equal(3, row.Leavers);
         Assert.Equal(1, row.Voluntary);
@@ -249,7 +250,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await LeftAsync(bola, new DateOnly(2026, 8, 14), ExitReason.Resignation);
 
         IReadOnlyList<TurnoverRowDto> rows =
-            await Workforce(provider).TurnoverAsync(new TurnoverQuery());
+            await Workforce(provider).TurnoverAsync(new TurnoverQuery(), Viewer.Everything);
 
         Assert.Equal(1, CompanyRow(rows, "Q3 2026").Leavers);
         Assert.Equal(1, DepartmentRow(rows, "Q3 2026", _engineeringId).Leavers);
@@ -265,7 +266,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await HireAsync(provider, "Dele", _salesId);
 
         IReadOnlyList<TurnoverRowDto> rows = await Workforce(provider).TurnoverAsync(
-            new TurnoverQuery { DepartmentId = _salesId });
+            new TurnoverQuery { DepartmentId = _salesId }, Viewer.Everything);
 
         Assert.All(rows, row => Assert.Equal(_salesId, row.DepartmentId));
         Assert.DoesNotContain(rows, row => row.DepartmentId is null);
@@ -285,7 +286,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await LeftAsync(bola, new DateOnly(2026, 10, 20), ExitReason.Resignation);
 
         TurnoverRowDto row = CompanyRow(
-            await Workforce(provider).TurnoverAsync(new TurnoverQuery()), "Q4 2026");
+            await Workforce(provider).TurnoverAsync(new TurnoverQuery(), Viewer.Everything), "Q4 2026");
 
         Assert.Equal(1, row.Leavers);
 
@@ -303,7 +304,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
 
         Assert.Null(
             DepartmentRow(
-                await Workforce(provider).TurnoverAsync(new TurnoverQuery()),
+                await Workforce(provider).TurnoverAsync(new TurnoverQuery(), Viewer.Everything),
                 "Q1 2026",
                 _salesId)
             .RatePercent);
@@ -316,7 +317,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         IReadOnlyList<TurnoverRowDto> rows = await Workforce(provider).TurnoverAsync(
-            new TurnoverQuery { Year = 2025 });
+            new TurnoverQuery { Year = 2025 }, Viewer.Everything);
 
         Assert.Equal(
             ["Q1 2025", "Q2 2025", "Q3 2025", "Q4 2025"],
@@ -415,7 +416,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
             new DateOnly(2026, 10, 16));
 
         HiringRowDto row = HiringFor(
-            await Workforce(provider).HiringAsync(new HiringQuery()), _engineeringId);
+            await Workforce(provider).HiringAsync(new HiringQuery(), Viewer.Everything), _engineeringId);
 
         Assert.Equal(45m, row.AverageDaysToFill);
         Assert.Equal(1, row.OffersExtended);
@@ -435,7 +436,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 9, 1));
 
         HiringRowDto row = HiringFor(
-            await Workforce(provider).HiringAsync(new HiringQuery()), _engineeringId);
+            await Workforce(provider).HiringAsync(new HiringQuery(), Viewer.Everything), _engineeringId);
 
         Assert.Null(row.AverageDaysToFill);
         Assert.Null(row.AcceptanceRatePercent);
@@ -459,7 +460,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
             vacancy, OfferStatus.Rejected, new DateOnly(2026, 9, 22), new DateOnly(2026, 10, 3));
 
         HiringRowDto row = HiringFor(
-            await Workforce(provider).HiringAsync(new HiringQuery()), _engineeringId);
+            await Workforce(provider).HiringAsync(new HiringQuery(), Viewer.Everything), _engineeringId);
 
         Assert.Equal(3, row.OffersExtended);
         Assert.Equal(1, row.OffersAccepted);
@@ -477,7 +478,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 10, 25));
 
         HiringRowDto row = HiringFor(
-            await Workforce(provider).HiringAsync(new HiringQuery()), _engineeringId);
+            await Workforce(provider).HiringAsync(new HiringQuery(), Viewer.Everything), _engineeringId);
 
         Assert.Equal(1, row.StaleVacancies);
         Assert.Equal(186, row.LongestOpenDays);
@@ -494,7 +495,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
             VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
 
         IReadOnlyList<HiringRowDto> rows =
-            await Workforce(provider).HiringAsync(new HiringQuery());
+            await Workforce(provider).HiringAsync(new HiringQuery(), Viewer.Everything);
 
         // A row per department, which now includes the General one registration seeds so
         // a new company can hire at all — reported with nothing open rather than left
@@ -518,8 +519,115 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
         Assert.Equal(
             _salesId,
             Assert.Single(await Workforce(provider).HiringAsync(
-                new HiringQuery { DepartmentId = _salesId })).DepartmentId);
+                new HiringQuery { DepartmentId = _salesId },
+                Viewer.Everything)).DepartmentId);
     }
+
+    // ── what the caller reaches ─────────────────────────────────────────────
+    //
+    // All three answers went out unnarrowed. A manager over one department was handed the
+    // whole company's headcount, its leavers and every vacancy it was recruiting for —
+    // figures of the kind that get read as authoritative and quoted onward.
+
+    [SkippableFact]
+    public async Task HiringCoversOnlyTheDepartmentsTheCallerReaches()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await VacancyAsync(VacancyStatus.Open, publishedOn: new DateOnly(2026, 10, 1));
+        await VacancyAsync(
+            VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
+
+        HiringRowDto row = Assert.Single(await Workforce(provider).HiringAsync(
+            new HiringQuery(), Engineering()));
+
+        Assert.Equal(_engineeringId, row.DepartmentId);
+        Assert.Equal(1, row.OpenVacancies);
+    }
+
+    // Narrowed by department rather than by employee, because a vacancy is a post with
+    // nobody in it — there is no person to reach it through, and a department recruiting
+    // for a role it has nobody in yet is the one somebody is most likely to be looking at.
+    [SkippableFact]
+    public async Task IncludingADepartmentWithNobodyInItYet()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // Nobody is hired into Sales at all, and it is recruiting.
+        await VacancyAsync(
+            VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
+
+        HiringRowDto row = Assert.Single(await Workforce(provider).HiringAsync(
+            new HiringQuery(), Viewer.Of(DataScope.Departments(_salesId), null)));
+
+        Assert.Equal(_salesId, row.DepartmentId);
+        Assert.Equal(1, row.OpenVacancies);
+    }
+
+    // Asking after somebody else's department gets nothing, rather than a row of zeroes
+    // with no name on it. The figures would be empty either way, but a row answers "does
+    // that department exist".
+    [SkippableFact]
+    public async Task AndADepartmentOutOfReachIsNotAnsweredFor()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await VacancyAsync(
+            VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
+
+        Assert.Empty(await Workforce(provider).HiringAsync(
+            new HiringQuery { DepartmentId = _salesId }, Engineering()));
+
+        Assert.Empty(await Workforce(provider).TurnoverAsync(
+            new TurnoverQuery { DepartmentId = _salesId }, Engineering()));
+    }
+
+    [SkippableFact]
+    public async Task TheOverviewIsTheCallersOwnHeadcountAndVacancies()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Cara");
+        await HireAsync(provider, "Dele", departmentId: _salesId);
+
+        await VacancyAsync(
+            VacancyStatus.Open, departmentId: _salesId, publishedOn: new DateOnly(2026, 10, 1));
+
+        WorkforceOverviewDto overview = await Workforce(provider).OverviewAsync(Engineering());
+
+        Assert.Equal(1, overview.Headcount);
+        Assert.Equal(0, overview.OpenVacancies);
+    }
+
+    // The company row is the caller's own total, not the company's. A department-scoped
+    // reader comparing their figure against a whole-company one they were never meant to
+    // have is this leak with the names taken out.
+    [SkippableFact]
+    public async Task AndTurnoversCompanyRowIsTheirOwnTotal()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Cara");
+        Guid leaver = await HireAsync(provider, "Dele", departmentId: _salesId);
+
+        await LeftAsync(leaver, new DateOnly(2026, 8, 14), ExitReason.Resignation);
+
+        IReadOnlyList<TurnoverRowDto> rows = await Workforce(provider).TurnoverAsync(
+            new TurnoverQuery(), Engineering());
+
+        // The leaver was in Sales, so neither Engineering's row nor the total above it
+        // counts them — and Sales has no row at all.
+        Assert.All(rows, row => Assert.Equal(0, row.Leavers));
+        Assert.DoesNotContain(rows, row => row.DepartmentId == _salesId);
+    }
+
+    private Viewer Engineering() =>
+        Viewer.Of(DataScope.Departments(_engineeringId), null);
 
     [SkippableFact]
     public async Task AnOfferOlderThanTheWindowIsOutOfTheFigures()
@@ -534,7 +642,7 @@ public class WorkforceAnalyticsTests(PostgresFixture fixture)
             vacancy, OfferStatus.Accepted, new DateOnly(2024, 2, 1), new DateOnly(2024, 3, 1));
 
         HiringRowDto row = HiringFor(
-            await Workforce(provider).HiringAsync(new HiringQuery { Months = 12 }),
+            await Workforce(provider).HiringAsync(new HiringQuery { Months = 12 }, Viewer.Everything),
             _engineeringId);
 
         Assert.Equal(0, row.OffersExtended);

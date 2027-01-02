@@ -83,9 +83,12 @@ public class VacanciesController(
     [HttpPost("{id:guid}/submit")]
     [ProducesResponseType<VacancyDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
-    public async Task<IActionResult> Submit(Guid id, CancellationToken cancellationToken) =>
+    public async Task<IActionResult> Submit(
+        Guid id,
+        [FromBody] SignedSubmissionRequest? request,
+        CancellationToken cancellationToken) =>
         Respond(
-            await vacancies.SubmitAsync(id, cancellationToken),
+            await vacancies.SubmitAsync(id, request?.SignatureFileId, cancellationToken),
             "Vacancy sent for approval.");
 
     [HttpPost("{id:guid}/publish")]

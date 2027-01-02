@@ -147,6 +147,17 @@ internal sealed class WorkforceRiskService(
             return RiskEntryResult.Failed(RiskRefusal.TooManyTasks);
         }
 
+        // Per step, not across the plan. The client's own plan has the verifier signing
+        // step one off and then holding a "verify the result" step of their own, so a rule
+        // that refused one person appearing in both roles anywhere would refuse every plan
+        // the screen sends.
+        if (request.Tasks.Any(task =>
+            task.AssigneeEmployeeId is Guid owner
+                && task.ReviewerEmployeeId == owner))
+        {
+            return RiskEntryResult.Failed(RiskRefusal.OwnerIsVerifier);
+        }
+
         HashSet<Guid> assignees =
             [.. request.Tasks.Select(task => task.AssigneeEmployeeId).OfType<Guid>()];
 
@@ -203,6 +214,22 @@ internal sealed class WorkforceRiskService(
                 if (status == RiskStatus.Dismissed)
                 {
                     return RiskRefusal.AlreadyDismissed;
+                }
+
+                // Checked here rather than above because it needs the detection, which
+                // WriteAsync is what resolves. Falls back to the stored snapshot where the
+                // rule has gone quiet, so a risk being planned again names the same people
+                // it was always about.
+                IReadOnlyList<Guid> subjects = RiskRegister.SubjectsOf(
+                    decision.Snapshot.Affected);
+
+                if (subjects.Count > 0
+                    && request.Tasks.Any(task =>
+                        (task.AssigneeEmployeeId is Guid owner && subjects.Contains(owner))
+                        || (task.ReviewerEmployeeId is Guid checker
+                            && subjects.Contains(checker))))
+                {
+                    return RiskRefusal.SubjectCannotAct;
                 }
 
                 // It came back. Starting a plan is the act of taking it on again, so the
@@ -347,6 +374,36 @@ internal sealed class WorkforceRiskService(
         if (RowVersions.Stale(request.RowVersion, RowVersions.Of(dbContext, task)))
         {
             return RiskEntryResult.Failed(RiskRefusal.StaleVersion);
+        }
+
+        // The same two rules the plan is created under. A rule enforced only at creation
+        // is not enforced: the step can be reassigned afterwards, and this is the route
+        // that does it.
+        //
+        // Judged on who the step would end up with rather than on the request alone, so
+        // naming a verifier who is already its owner is refused even though the request
+        // says nothing about the owner.
+        if (request.AssigneeEmployeeId is not null || request.ReviewerEmployeeId is not null)
+        {
+            Guid? owner = request.AssigneeEmployeeId ?? task.AssigneeEmployeeId;
+            Guid? checker = request.ReviewerEmployeeId ?? task.ReviewerEmployeeId;
+
+            if (owner is not null && owner == checker)
+            {
+                return RiskEntryResult.Failed(RiskRefusal.OwnerIsVerifier);
+            }
+        }
+
+        // Only the people this request names. A step that already carried the subject —
+        // written before this rule existed — can still be corrected by reassigning it,
+        // which refusing every edit to that row would prevent.
+        IReadOnlyList<Guid> subjects = RiskRegister.SubjectsOf(record.Snapshot.Affected);
+
+        if (subjects.Count > 0
+            && (subjects.Contains(request.AssigneeEmployeeId ?? Guid.Empty)
+                || subjects.Contains(request.ReviewerEmployeeId ?? Guid.Empty)))
+        {
+            return RiskEntryResult.Failed(RiskRefusal.SubjectCannotAct);
         }
 
         if (request.AssigneeEmployeeId is Guid assignee)
@@ -585,6 +642,27 @@ internal sealed class WorkforceRiskService(
                 if (record.ClosedAt is not null)
                 {
                     return RiskRefusal.AlreadyClosed;
+                }
+
+                // The plan has to be finished first.
+                //
+                // Closing used to cancel whatever was running on its way out, so the work
+                // was both unfinished and called off and the register reported the risk
+                // resolved. The client's dialog has said "the result is verified before the
+                // risk can be closed" from the start, and only the dialog checked it.
+                //
+                // Unless the rules no longer detect it: the problem went away before
+                // anybody got round to the paperwork, which is the case this most often
+                // meets. Holding the closure open until somebody ticks off steps for a risk
+                // that has cleared itself is asking for a tidy-up of records nobody reads,
+                // and it is the one state where cancelling the rest of the plan is right.
+                //
+                // Dismissing is deliberately not gated. "This is not a risk here" is a
+                // judgement about the finding itself, and making somebody finish a plan
+                // before they may say the plan was unnecessary is the wrong way round.
+                if (decision.PlanState == RunState.Active && decision.Detected is not null)
+                {
+                    return RiskRefusal.PlanUnfinished;
                 }
 
                 record.ClosedByUserId = CurrentUser();

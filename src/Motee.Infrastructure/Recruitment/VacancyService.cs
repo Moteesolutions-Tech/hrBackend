@@ -358,6 +358,7 @@ internal sealed class VacancyService(
 
     public async Task<VacancyResult> SubmitAsync(
         Guid id,
+        Guid? signatureFileId = null,
         CancellationToken cancellationToken = default)
     {
         Vacancy? vacancy = await FindAsync(id, cancellationToken);
@@ -408,6 +409,7 @@ internal sealed class VacancyService(
                 // type: the role being asked for, and the shape of the ask.
                 Title = vacancy.PositionTitle,
                 Summary = Summarise(vacancy),
+                SignatureFileId = signatureFileId,
             },
             cancellationToken);
 

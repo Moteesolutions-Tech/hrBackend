@@ -178,6 +178,7 @@ public class WorkforceRiskController(IWorkforceRiskService risks) : ApiControlle
             or RiskRefusal.AlreadyDismissed
             or RiskRefusal.NotClosed
             or RiskRefusal.PlanAlreadyRunning
+            or RiskRefusal.PlanUnfinished
             or RiskRefusal.TaskNotRunning
             or RiskRefusal.StaleVersion => MoteeStatusCodes.Conflict,
         RiskRefusal.NoTasks
@@ -187,6 +188,8 @@ public class WorkforceRiskController(IWorkforceRiskService risks) : ApiControlle
             or RiskRefusal.AssigneeNotFound
             or RiskRefusal.ReviewerNotFound
             or RiskRefusal.NoReviewer
+            or RiskRefusal.OwnerIsVerifier
+            or RiskRefusal.SubjectCannotAct
             or RiskRefusal.TaskUnassigned
             or RiskRefusal.InvalidThreshold => MoteeStatusCodes.InvalidRequest,
         RiskRefusal.TaskNotFound => MoteeStatusCodes.NotFound,
@@ -207,6 +210,13 @@ public class WorkforceRiskController(IWorkforceRiskService risks) : ApiControlle
         RiskRefusal.PlanAlreadyRunning =>
             "An action plan is already running for this risk. Finish or cancel it before "
             + "starting another.",
+        RiskRefusal.PlanUnfinished =>
+            "Every step of the action plan has to be completed or skipped before this risk "
+            + "can be closed.",
+        RiskRefusal.OwnerIsVerifier =>
+            "A step's verifier has to be somebody other than the person who owns it.",
+        RiskRefusal.SubjectCannotAct =>
+            "The person this risk is about cannot own or verify a step of its plan.",
         RiskRefusal.NoTasks => "An action plan needs at least one step.",
         RiskRefusal.TooManyTasks =>
             $"An action plan can hold up to {Domain.Workforce.RiskRegister.MostTasks} steps. "

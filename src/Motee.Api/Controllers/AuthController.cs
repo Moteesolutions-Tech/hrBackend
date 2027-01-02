@@ -40,6 +40,7 @@ public class AuthController(
     ILoginService login,
     IRefreshTokenService refreshTokens,
     IPasswordResetService passwordReset,
+    IPasswordChangeService passwordChange,
     ISessionIssuer sessionIssuer,
     IUserPermissions userPermissions,
     IEnabledFeatures enabledFeatures,
@@ -402,6 +403,73 @@ public class AuthController(
                     "You have used that password before. Choose one you have not used."),
             _ => Failure<object?>(MoteeStatusCodes.OtpIncorrect, "That code is not correct."),
         };
+    }
+
+    // Changing a password from inside the product, which had no route at all: the
+    // Security section on My Profile had to send somebody round the forgotten-password
+    // email to change a password they already knew.
+    //
+    // Authorize rather than a permission. Everybody has a password and everybody may
+    // change their own; there is nothing here an access level could sensibly gate, and
+    // the current password is what authorises it.
+    //
+    // Returns a session, because the change signs every device out including this one.
+    // The caller swaps its tokens for these and stays where it was.
+    [HttpPost("change-password")]
+    [Authorize]
+    [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ChangePassword(
+        ChangePasswordApiRequest request,
+        CancellationToken cancellationToken)
+    {
+        PasswordChangeResult result = await passwordChange.ChangeAsync(
+            request.CurrentPassword, request.NewPassword, cancellationToken);
+
+        if (!result.Succeeded)
+        {
+            return Failure<LoginResponse>(
+                result.Outcome switch
+                {
+                    PasswordChangeOutcome.NotSignedIn => MoteeStatusCodes.Unauthorized,
+                    _ => MoteeStatusCodes.InvalidRequest,
+                },
+
+                // The validator's own sentence where there is one, because it names what
+                // this company requires — a Security section that says "not acceptable"
+                // gives somebody nothing to act on.
+                result.Refusal ?? result.Outcome switch
+                {
+                    PasswordChangeOutcome.NotSignedIn => "Sign in first.",
+                    PasswordChangeOutcome.WrongPassword =>
+                        "That is not your current password.",
+                    PasswordChangeOutcome.SameAsCurrent =>
+                        "That is the password you already have. Choose a different one.",
+                    PasswordChangeOutcome.PreviouslyUsed =>
+                        "You have used that password before. Choose one you have not used.",
+                    _ => "That password does not meet your company's requirements.",
+                });
+        }
+
+        // No session only where the account has no usable membership at this company,
+        // which an authenticated caller should never hit. The password did change, so
+        // this is a success that asks them to sign in again rather than a failure.
+        if (result.Session is not IssuedSession session)
+        {
+            return Ok<LoginResponse?>(null, "Password updated. Sign in with your new password.");
+        }
+
+        return Ok(
+            new LoginResponse
+            {
+                AccessToken = session.AccessToken.Value,
+                ExpiresAt = session.AccessToken.ExpiresAt,
+                RefreshToken = session.RefreshToken.Value,
+                RefreshTokenExpiresAt = session.RefreshToken.ExpiresAt,
+                UserId = session.UserId,
+                TenantId = session.TenantId,
+                OnboardingCompleted = session.OnboardingCompleted,
+            },
+            "Password updated. Your other devices have been signed out.");
     }
 
     [HttpPost("refresh")]

@@ -28,7 +28,7 @@ public class WorkforceController(IWorkforceAnalyticsService workforce) : ApiCont
     [ProducesResponseType<WorkforceOverviewDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Overview(CancellationToken cancellationToken) =>
-        Ok(await workforce.OverviewAsync(cancellationToken));
+        Ok(await workforce.OverviewAsync(Caller(), cancellationToken));
 
     // One row per quarter per department, with a company row per quarter. The
     // voluntary split is the point: a single turnover figure hides whether a
@@ -39,7 +39,7 @@ public class WorkforceController(IWorkforceAnalyticsService workforce) : ApiCont
     public async Task<IActionResult> Turnover(
         [FromQuery] TurnoverQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await workforce.TurnoverAsync(query, cancellationToken));
+        Ok(await workforce.TurnoverAsync(query, Caller(), cancellationToken));
 
     [HttpGet("hiring")]
     [ProducesResponseType<IReadOnlyList<HiringRowDto>>(StatusCodes.Status200OK)]
@@ -47,5 +47,5 @@ public class WorkforceController(IWorkforceAnalyticsService workforce) : ApiCont
     public async Task<IActionResult> Hiring(
         [FromQuery] HiringQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await workforce.HiringAsync(query, cancellationToken));
+        Ok(await workforce.HiringAsync(query, Caller(), cancellationToken));
 }

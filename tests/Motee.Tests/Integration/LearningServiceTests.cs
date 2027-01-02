@@ -641,7 +641,7 @@ public class LearningServiceTests(PostgresFixture fixture)
         await Learning(provider).SetProgressAsync(
             enrolled.Enrolled[0].Id, new ProgressRequest { Progress = 100 });
 
-        MandatoryTally tally = await Learning(provider).ComplianceAsync();
+        MandatoryTally tally = await Learning(provider).ComplianceAsync(Viewer.Everything);
 
         // Two people, one compulsory course.
         Assert.Equal(2, tally.Required);
@@ -665,10 +665,37 @@ public class LearningServiceTests(PostgresFixture fixture)
 
         await PublishedAsync(provider);
 
-        MandatoryTally tally = await Learning(provider).ComplianceAsync();
+        MandatoryTally tally = await Learning(provider).ComplianceAsync(Viewer.Everything);
 
         Assert.Equal(0, tally.Required);
         Assert.Equal(100, tally.CompletionPercent);
+    }
+
+    // This answer names people — it lists who is overdue — and it went out unnarrowed, so
+    // anybody holding the module was told who across the whole company had not done their
+    // compulsory training.
+    [SkippableFact]
+    public async Task ComplianceCountsOnlyThePeopleTheCallerReaches()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await PublishedAsync(provider);
+
+        Guid compulsory = (await Learning(provider).CreateAsync(
+            Writing(title: "Fire safety") with { IsMandatory = true })).Course!.Course.Id;
+
+        await Learning(provider).EnrollAsync(
+            compulsory, new EnrollRequest { EmployeeIds = [_adaId, _bolaId] });
+
+        MandatoryTally tally = await Learning(provider).ComplianceAsync(
+            Viewer.Themselves(_adaId));
+
+        // One person required, not two — and Bola is absent from the overdue list rather
+        // than merely unnamed in it.
+        Assert.Equal(1, tally.Required);
+        Assert.DoesNotContain(tally.Overdue, row => row.EmployeeId == _bolaId);
     }
 
     // ── the figures ─────────────────────────────────────────────────────────

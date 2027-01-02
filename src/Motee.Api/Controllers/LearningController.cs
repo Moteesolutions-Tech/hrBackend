@@ -66,7 +66,7 @@ public class LearningController(ILearningService learning) : ApiControllerBase
     [ProducesResponseType<MandatoryTally>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
     public async Task<IActionResult> Compliance(CancellationToken cancellationToken) =>
-        Ok(await learning.ComplianceAsync(cancellationToken));
+        Ok(await learning.ComplianceAsync(Caller(), cancellationToken));
 
     [HttpPost("courses")]
     [ProducesResponseType<CourseDto>(StatusCodes.Status201Created)]

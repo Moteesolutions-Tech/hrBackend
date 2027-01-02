@@ -273,6 +273,11 @@ public sealed record InitiateOffboardingRequest
     public required DateOnly LastWorkingDate { get; init; }
 
     public string? Notes { get; init; }
+
+    // Whoever is initiating the exit, signing it, where the chain asks for one. An
+    // uploaded ApprovalSignature file, as POST /approvals takes, and required only by
+    // the chain rather than by this request.
+    public Guid? SignatureFileId { get; init; }
 }
 
 public sealed record UpdateOffboardingRequest

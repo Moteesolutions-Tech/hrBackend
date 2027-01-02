@@ -130,6 +130,7 @@ internal sealed class LeaveRequestService(
                 Title = await LeaveTypeNameAsync(request.LeaveTypeId, cancellationToken),
                 Summary = Describe(booking),
                 FileIds = request.FileIds,
+                SignatureFileId = request.SignatureFileId,
             },
             cancellationToken);
 

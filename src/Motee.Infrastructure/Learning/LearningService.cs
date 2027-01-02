@@ -159,6 +159,7 @@ internal sealed class LearningService(
     }
 
     public async Task<MandatoryTally> ComplianceAsync(
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         List<MandatoryCourse> compulsory = await dbContext.Courses
@@ -176,9 +177,21 @@ internal sealed class LearningService(
             .ToDictionaryAsync(
                 department => department.Id, department => department.Name, cancellationToken);
 
-        List<Learner> learners = await dbContext.Employees
+        // Whose training this answers for. The catalogue above is the whole catalogue —
+        // how many courses a company has made compulsory is not a fact about anybody — but
+        // every figure below it is a count of people, so it is counted over the people
+        // this caller reaches.
+        IQueryable<Employee> people = dbContext.Employees
             .AsNoTracking()
-            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status))
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status));
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            people = people.Where(employee => reachable.Contains(employee.Id));
+        }
+
+        List<Learner> learners = await people
             .Select(employee => new
             {
                 employee.Id,
@@ -195,9 +208,7 @@ internal sealed class LearningService(
 
         // The department name is attached here rather than in the query,
         // because the lookup is a dictionary the database cannot see.
-        Dictionary<Guid, Guid?> byEmployee = await dbContext.Employees
-            .AsNoTracking()
-            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status))
+        Dictionary<Guid, Guid?> byEmployee = await people
             .ToDictionaryAsync(
                 employee => employee.Id, employee => employee.DepartmentId, cancellationToken);
 
@@ -212,8 +223,18 @@ internal sealed class LearningService(
             }),
         ];
 
-        List<Assignment> assignments = await dbContext.CourseEnrollments
-            .AsNoTracking()
+        // Narrowed too, so a department's "12 of 15 done" cannot be 12 of somebody else's
+        // fifteen. MandatoryTraining.Of tallies these against the learners it was given,
+        // and an enrolment belonging to nobody in that list has nothing to say.
+        IQueryable<CourseEnrollment> enrolled = dbContext.CourseEnrollments.AsNoTracking();
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            enrolled = enrolled.Where(row => reachable.Contains(row.EmployeeId));
+        }
+
+        List<Assignment> assignments = await enrolled
             .Select(row => new Assignment
             {
                 EmployeeId = row.EmployeeId,

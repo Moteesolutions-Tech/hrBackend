@@ -176,6 +176,7 @@ internal sealed class WorkforceRequestService(
 
     public async Task<WorkforceRequestResult> SubmitAsync(
         Guid id,
+        Guid? signatureFileId = null,
         CancellationToken cancellationToken = default)
     {
         WorkforceRequest? row = await FindAsync(id, cancellationToken);
@@ -223,6 +224,7 @@ internal sealed class WorkforceRequestService(
                     Summary = row.NumberOfHires == 1
                         ? "1 hire"
                         : $"{row.NumberOfHires} hires",
+                    SignatureFileId = signatureFileId,
                 },
                 cancellationToken);
 

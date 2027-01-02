@@ -94,6 +94,17 @@ public sealed record ResetPasswordApiRequest
     public required string NewPassword { get; init; }
 }
 
+// Changing a password you already know, from the Security section of My Profile.
+//
+// No email and no code: the caller is read from the session, because the one thing this
+// must never be is a way to set somebody else's password.
+public sealed record ChangePasswordApiRequest
+{
+    public required string CurrentPassword { get; init; }
+
+    public required string NewPassword { get; init; }
+}
+
 public sealed record RefreshApiRequest
 {
     public required string RefreshToken { get; init; }

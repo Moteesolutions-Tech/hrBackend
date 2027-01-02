@@ -106,6 +106,11 @@ public sealed record BranchMoveRequest
     public string? NewJobTitle { get; init; }
 
     public Guid? NewManagerId { get; init; }
+
+    // Whoever is requesting the move, signing it, where the chain asks for one. An
+    // uploaded ApprovalSignature file, as POST /approvals takes, and required only by
+    // the chain rather than by this request.
+    public Guid? SignatureFileId { get; init; }
 }
 
 public sealed record BranchMoveResult

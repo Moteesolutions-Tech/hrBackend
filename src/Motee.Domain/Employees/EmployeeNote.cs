@@ -37,6 +37,19 @@ public enum NoteAudience
     HrOnly,
 
     ManagerAndHr,
+
+    // And the person it is about.
+    //
+    // For the half of a one-to-one that is meant to be read back: agreed actions, what
+    // was asked for, what was promised. A manager had nowhere to put those, so the
+    // record of a conversation held with somebody was filed where only the manager and
+    // HR could read it — and "we agreed you would do X" that the other person cannot see
+    // is not an agreement anybody made.
+    //
+    // Last in the list and never the default. A note written without thinking about the
+    // setting is the one most likely to need protecting, which is why the default stays
+    // HrOnly and sharing is something somebody chooses.
+    EmployeeVisible,
 }
 
 // An HR note or reminder about one person.
@@ -107,8 +120,22 @@ public static class EmployeeNotes
     // HR reads everything; a line manager reads only what was marked for them.
     // The visibility field exists for exactly this question and nothing asked
     // it before.
+    //
+    // A note shared with the employee is readable by their manager too, and saying so
+    // here rather than at the call site is the point of this being one function: a
+    // manager who can write something the employee will read and then cannot see it
+    // themselves is a worse answer than no sharing at all.
     public static bool IsReadableByManager(EmployeeNote note) =>
-        note.Audience == NoteAudience.ManagerAndHr;
+        note.Audience is NoteAudience.ManagerAndHr or NoteAudience.EmployeeVisible;
+
+    // Whether the person the note is about may read it.
+    //
+    // Only what was deliberately shared. Stated as its own rule rather than as "not
+    // HrOnly", because the middle setting is the one that matters: a note marked for
+    // managers and HR is not a note for them, and a reading that let it through would
+    // hand somebody every frank thing their manager has written.
+    public static bool IsReadableByEmployee(EmployeeNote note) =>
+        note.Audience == NoteAudience.EmployeeVisible;
 
     public static NoteRefusal Check(EmployeeNote note, DateOnly today)
     {

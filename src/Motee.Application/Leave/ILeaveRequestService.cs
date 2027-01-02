@@ -191,6 +191,13 @@ public sealed record LeaveRequestSubmission
     // Evidence for the chain — a fit note. Passed through to the approval engine, which
     // enforces whether the workflow requires one.
     public IReadOnlyList<Guid> FileIds { get; init; } = [];
+
+    // The requester's own signature, where the chain asks for one.
+    //
+    // An uploaded ApprovalSignature file, as POST /approvals takes. Optional here and
+    // required only by the chain: a company that has not turned "the submitter must
+    // sign" on never sees it, and one that has cannot be submitted to without it.
+    public Guid? SignatureFileId { get; init; }
 }
 
 // A change to a request nobody has decided yet.

@@ -14,7 +14,7 @@ internal sealed class PasswordResetService(
     UserManager<ApplicationUser> userManager,
     IOtpService otpService,
     IRefreshTokenService refreshTokens,
-    TimeProvider timeProvider,
+    PasswordWriter passwords,
     ILogger<PasswordResetService> logger) : IPasswordResetService
 {
     public async Task RequestAsync(string email, CancellationToken cancellationToken = default)
@@ -61,41 +61,19 @@ internal sealed class PasswordResetService(
 
         // The verified OTP already proves control of the mailbox, so Identity's own
         // reset token would be a second proof of the same thing. The password is set
-        // directly instead — validated first, because RemovePassword/AddPassword
-        // would leave the account with no password at all if the new one were
-        // rejected in between.
-        foreach (IPasswordValidator<ApplicationUser> validator in userManager.PasswordValidators)
+        // directly instead, by the same writer that changing a password while signed in
+        // goes through — the validator pass, the history trimming and the stamp rotation
+        // are the same work whatever established who this is.
+        PasswordWrite written = await passwords.SetAsync(user, newPassword, cancellationToken);
+
+        if (!written.Succeeded)
         {
-            IdentityResult validation = await validator.ValidateAsync(userManager, user, newPassword);
-
-            if (!validation.Succeeded)
-            {
-                // Reuse reported distinctly. The password may be perfectly
-                // strong, and "choose a stronger one" is advice somebody cannot
-                // act on when the real problem is that they have used it before.
-                return validation.Errors.Any(error =>
-                    error.Code == Settings.TenantPasswordValidator.PreviouslyUsedCode)
-                    ? PasswordResetOutcome.PreviouslyUsed
-                    : PasswordResetOutcome.WeakPassword;
-            }
-        }
-
-        // The outgoing hash is kept before it is overwritten, where the
-        // company's policy forbids reuse. Written here rather than by the
-        // validator, which only ever reads: a validator that wrote would record
-        // a password on every failed attempt at setting one.
-        await RememberAsync(user, cancellationToken);
-
-        user.PasswordHash = userManager.PasswordHasher.HashPassword(user, newPassword);
-        user.PasswordChangedAt = timeProvider.GetUtcNow();
-
-        // Rotates the security stamp and persists both changes. Outstanding OTP codes
-        // derive from that stamp, so any still in flight stop working.
-        IdentityResult result = await userManager.UpdateSecurityStampAsync(user);
-
-        if (!result.Succeeded)
-        {
-            return PasswordResetOutcome.WeakPassword;
+            // Reuse reported distinctly. The password may be perfectly strong, and
+            // "choose a stronger one" is advice somebody cannot act on when the real
+            // problem is that they have used it before.
+            return written.Outcome == PasswordWriteOutcome.PreviouslyUsed
+                ? PasswordResetOutcome.PreviouslyUsed
+                : PasswordResetOutcome.WeakPassword;
         }
 
         // A reset is the response to a suspected compromise, so every existing
@@ -111,65 +89,6 @@ internal sealed class PasswordResetService(
         }
 
         return PasswordResetOutcome.Succeeded;
-    }
-
-    // Keeps the password being replaced, and trims the history to the depth the
-    // company's policy asks for. With the policy off nothing is written and
-    // anything previously written is removed: a table of everybody's old
-    // password hashes that no rule reads is a liability with no purpose.
-    private async Task RememberAsync(ApplicationUser user, CancellationToken cancellationToken)
-    {
-        // How much history to keep is the strictest any of this account's companies
-        // asks for, matching how the requirement itself is resolved: one password, so
-        // the company wanting five remembered gets five even if the other wants none.
-        List<Domain.Tenants.TenantSettings> everyCompany = await dbContext.TenantMemberships
-            .AsNoTracking()
-            .Where(membership => membership.UserId == user.Id)
-            .Join(
-                dbContext.Tenants.AsNoTracking(),
-                membership => membership.TenantId,
-                tenant => tenant.Id,
-                (_, tenant) => tenant.Settings)
-            .ToListAsync(cancellationToken);
-
-        PasswordPolicy policy = PasswordRules.Strictest(
-            everyCompany.Select(settings => PasswordRules.Clamp(settings.PasswordPolicy)));
-
-        // One fewer row than the policy forbids. The password being set now is
-        // the one in users.password_hash, and the validator checks that
-        // separately — so a policy of five is this table's four plus the
-        // current one. Keeping five here would forbid six.
-        int rows = Math.Max(0, PasswordRules.HistoryDepth(policy) - 1);
-
-        List<PasswordHistoryEntry> kept = await dbContext.PasswordHistory
-            .Where(entry => entry.UserId == user.Id)
-            .OrderByDescending(entry => entry.CreatedAt)
-            .ToListAsync(cancellationToken);
-
-        if (rows == 0)
-        {
-            // Either no reuse policy, or one that forbids only the password
-            // being replaced. Neither needs a row, and anything previously
-            // written goes: a table of old password hashes that no rule reads
-            // is a liability with no purpose.
-            dbContext.PasswordHistory.RemoveRange(kept);
-            return;
-        }
-
-        if (user.PasswordHash is string outgoing)
-        {
-            dbContext.PasswordHistory.Add(new PasswordHistoryEntry
-            {
-                Id = Guid.NewGuid(),
-                UserId = user.Id,
-                PasswordHash = outgoing,
-                CreatedAt = timeProvider.GetUtcNow(),
-            });
-        }
-
-        // The entry just added takes the newest place, so one fewer of the old
-        // ones survives.
-        dbContext.PasswordHistory.RemoveRange(kept.Skip(rows - 1));
     }
 
     private Task<ApplicationUser?> FindAsync(string email, CancellationToken cancellationToken)

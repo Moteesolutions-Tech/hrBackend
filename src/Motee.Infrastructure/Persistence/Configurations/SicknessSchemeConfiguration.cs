@@ -112,3 +112,24 @@ internal sealed class SicknessSchemeEnrolmentConfiguration
         });
     }
 }
+
+internal sealed class StatutorySickPayRateConfiguration
+    : IEntityTypeConfiguration<StatutorySickPayRate>
+{
+    public void Configure(EntityTypeBuilder<StatutorySickPayRate> builder)
+    {
+        builder.ToTable("statutory_sick_pay_rates");
+
+        builder.HasKey(rate => rate.Id);
+
+        builder.Property(rate => rate.WeeklyRate).HasPrecision(12, 2);
+        builder.Property(rate => rate.LowerEarningsLimit).HasPrecision(12, 2);
+        builder.Property(rate => rate.EarningsPercentCap).HasPrecision(5, 2);
+        builder.Property(rate => rate.Note).HasMaxLength(200);
+
+        // One version per start date. Two rows claiming the same day would make the
+        // answer depend on which the query happened to order first, and the figure a
+        // payslip was built from has to come back the same every time it is asked.
+        builder.HasIndex(rate => new { rate.TenantId, rate.EffectiveFrom }).IsUnique();
+    }
+}
