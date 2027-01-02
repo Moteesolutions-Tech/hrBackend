@@ -196,7 +196,7 @@ internal sealed class SickPayService(
 
             Person who = people.TryGetValue(employeeId, out Person? found)
                 ? found
-                : new Person(string.Empty, null, null);
+                : new Person(string.Empty, null, null, null);
 
             lines.Add(new SickPayPersonDto
             {
@@ -205,6 +205,7 @@ internal sealed class SickPayService(
                 EmployeeNumber = who.Number,
                 PayrollCode = priced.Basis.Scheme?.PayrollCode,
                 SchemeName = priced.Basis.Scheme?.Name,
+                DepartmentId = who.DepartmentId,
                 DepartmentName = who.Department,
                 DaysPaid = days
                     .Where(day => day.StepLabel != SickPay.Unpaid)
@@ -457,6 +458,7 @@ internal sealed class SickPayService(
             row => new Person(
                 $"{row.FirstName} {row.LastName}".Trim(),
                 row.EmployeeNumber,
+                row.DepartmentId,
                 row.DepartmentId is Guid id && departments.TryGetValue(id, out string? name)
                     ? name
                     : null));
@@ -524,5 +526,9 @@ internal sealed class SickPayService(
 
     private sealed record Priced(SicknessBasis Basis, SickPayRun Run, decimal WeeklyEarnings);
 
-    private sealed record Person(string Name, string? Number, string? Department);
+    private sealed record Person(
+        string Name,
+        string? Number,
+        Guid? DepartmentId,
+        string? Department);
 }

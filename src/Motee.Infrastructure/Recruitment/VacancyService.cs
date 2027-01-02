@@ -975,6 +975,11 @@ internal sealed class VacancyService(
         }
 
         DateOnly today = await TodayAsync(cancellationToken);
+
+        // One reading of the clock for the whole page, so two roles on the same list
+        // cannot report their age against different moments.
+        DateTimeOffset now = timeProvider.GetUtcNow();
+
         List<Guid> ids = [.. vacancies.Select(vacancy => vacancy.Id)];
 
         List<Candidate> candidates = await dbContext.Candidates
@@ -1020,6 +1025,9 @@ internal sealed class VacancyService(
 
                 int hired = mine.Count(
                     candidate => candidate.Stage == CandidateStage.Hired);
+
+                IReadOnlyList<CandidateStage> stages =
+                    RecruitmentPipeline.StagesFor(vacancy.Stages);
 
                 return new VacancyDto
                 {
@@ -1080,7 +1088,7 @@ internal sealed class VacancyService(
 
                     OpenToInternalApplicants = vacancy.OpenToInternalApplicants,
 
-                    Stages = [.. RecruitmentPipeline.StagesFor(vacancy.Stages)],
+                    Stages = [.. stages],
                     Advert = vacancy.Advert,
                     ApplicationForm = [.. vacancy.ApplicationForm],
                     PostingPlatforms = [.. vacancy.PostingPlatforms],
@@ -1089,7 +1097,7 @@ internal sealed class VacancyService(
                     ScheduledPublishFailure = vacancy.ScheduledPublishFailure,
                     AutoCloseOnExpiry = vacancy.AutoCloseOnExpiry,
                     PublicToken = vacancy.PublicToken,
-                    Pipeline = Counts(vacancy.Openings, hired, mine, theirOffers),
+                    Pipeline = Counts(vacancy, hired, stages, mine, theirOffers, now),
                     CreatedAt = vacancy.CreatedAt,
                     PublishedAt = vacancy.PublishedAt,
                     ClosedAt = vacancy.ClosedAt,
@@ -1099,14 +1107,16 @@ internal sealed class VacancyService(
     }
 
     private static PipelineCountsDto Counts(
-        int openings,
+        Vacancy vacancy,
         int hired,
+        IReadOnlyList<CandidateStage> stages,
         IReadOnlyList<Candidate> candidates,
-        IReadOnlyList<CandidateOffer> offers) => new()
+        IReadOnlyList<CandidateOffer> offers,
+        DateTimeOffset now) => new()
         {
-            Openings = openings,
+            Openings = vacancy.Openings,
             Hired = hired,
-            Remaining = Math.Max(0, openings - hired),
+            Remaining = Math.Max(0, vacancy.Openings - hired),
             Active = candidates.Count(
                 candidate => candidate.Status == CandidateStatus.Active),
             Rejected = candidates.Count(
@@ -1120,9 +1130,17 @@ internal sealed class VacancyService(
                 stage => stage,
                 stage => candidates.Count(candidate => candidate.Stage == stage)),
 
+            // The funnel beside the board. Over this role's own stages rather than all
+            // five, because a step the role does not run is not a step anybody dropped
+            // out at — and the client draws what it is given.
+            Reached = RecruitmentPipeline.Reached(stages, candidates),
+
             OffersSent = offers.Count,
             OffersAccepted = offers.Count(offer => offer.Status == OfferStatus.Accepted),
             OffersRejected = offers.Count(offer => offer.Status == OfferStatus.Rejected),
+            DaysToFill = Vacancies.DaysToFill(vacancy, offers),
+            DaysToFirstOffer = Vacancies.DaysToFirstOffer(vacancy, offers),
+            DaysOpen = Vacancies.DaysOpen(vacancy, now),
         };
 
     // Whether this company asks for a role to be signed off before it is

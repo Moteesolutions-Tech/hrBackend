@@ -565,6 +565,16 @@ public sealed record CertTally
 
     public required int ExpiringInSixty { get; init; }
 
+    // The window the renewals tile actually shows, which is ninety days and was never
+    // sent — so the tile counted the register itself and disagreed with this object.
+    //
+    // Counted from the expiry dates rather than from a status, deliberately. Adding a
+    // ninety-day *status* would move every certificate with two or three months left out
+    // of Active and into an expiring badge on the register, which is a change to a screen
+    // nobody asked to change. The window is a question the tile asks, not a new state a
+    // certificate is in.
+    public required int ExpiringInNinety { get; init; }
+
     public required int Expired { get; init; }
 
     public required int CompliancePercent { get; init; }
@@ -575,6 +585,10 @@ public static class Certifications
     public const int UrgentDays = 30;
 
     public const int SoonDays = 60;
+
+    // How far the renewals tile looks. Not a status threshold — see CertTally's note on
+    // ExpiringInNinety.
+    public const int HorizonDays = 90;
 
     public static CertStatus StatusOf(DateOnly? expiresOn, DateOnly today)
     {
@@ -602,6 +616,13 @@ public static class Certifications
 
     public static bool IsCompliant(CertStatus status) => status != CertStatus.Expired;
 
+    // Expires inside the window and has not gone already. Expiring today is inside it, on
+    // the same reasoning as StatusOf: it can still be renewed this afternoon.
+    public static bool Within(DateOnly? expiresOn, DateOnly today, int days) =>
+        expiresOn is DateOnly expiry
+            && expiry.DayNumber >= today.DayNumber
+            && expiry.DayNumber - today.DayNumber <= days;
+
     // A completion certificate's expiry, from the course's own validity rather
     // than typed: on compliance training the expiry is the record, and a
     // hand-entered one is a record somebody can get wrong.
@@ -610,10 +631,17 @@ public static class Certifications
             ? completedOn.AddMonths(months)
             : null;
 
-    // Counted on the same windows the status uses. The client reports a status
-    // on thirty and sixty days and then counts the register on thirty and
-    // ninety, so a certificate reads active in one place and sits in the
-    // expiring column in another.
+    // Counted on the windows the screens actually ask about, which is now three.
+    //
+    // The client reported a status on thirty and sixty days and then counted the register
+    // itself on ninety, so a certificate read active in one place and sat in the expiring
+    // column in another. The ninety-day figure is sent from here instead; the status
+    // windows are unchanged, so nothing on the register moves.
+    //
+    // All three are cumulative: a certificate expiring in three weeks is in all of them.
+    // A client drawing "30 / 60 / 90" as separate bands subtracts, which is why they are
+    // counted this way rather than as disjoint buckets — the alternative makes "expiring
+    // soon" mean something different in each column.
     public static CertTally Tally(IReadOnlyList<DateOnly?> expiries, DateOnly today)
     {
         List<CertStatus> statuses = [.. expiries.Select(expiry => StatusOf(expiry, today))];
@@ -627,6 +655,7 @@ public static class Certifications
             ExpiringInThirty = statuses.Count(status => status == CertStatus.ExpiringInThirty),
             ExpiringInSixty = statuses.Count(status =>
                 status is CertStatus.ExpiringInThirty or CertStatus.ExpiringInSixty),
+            ExpiringInNinety = expiries.Count(expiry => Within(expiry, today, HorizonDays)),
             Expired = expired,
             CompliancePercent = expiries.Count == 0
                 ? 100

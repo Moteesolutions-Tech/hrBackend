@@ -156,6 +156,10 @@ public static class NotificationGroups
                 // "tell me what I have been given" does not have to say it twice.
                 NotificationKind.TicketAssigned,
                 NotificationKind.CaseAssigned,
+
+                // And a task somebody wrote onto your list, which is the same wish
+                // again and the most ordinary form of it.
+                NotificationKind.TaskAssigned,
             ],
             EmailByDefault = true,
         },

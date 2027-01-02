@@ -141,6 +141,10 @@ public sealed record SickPayPersonDto
 
     public string? SchemeName { get; init; }
 
+    // The id as well as the name, so a caller grouping these against its own department
+    // rows joins on the key rather than on a string two departments could share.
+    public Guid? DepartmentId { get; init; }
+
     public string? DepartmentName { get; init; }
 
     public required decimal DaysPaid { get; init; }

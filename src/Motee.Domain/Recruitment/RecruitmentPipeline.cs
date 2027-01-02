@@ -76,6 +76,39 @@ public static class RecruitmentPipeline
         return [.. Order.Where(set.Contains)];
     }
 
+    // How many candidates got as far as each stage, which is a different question from
+    // how many are sitting in it.
+    //
+    // A board counts who is in each column now; a funnel counts who ever reached it. One
+    // candidate at Offer means the Interview column reads zero and the Interview step of
+    // the funnel reads one, and a client drawing a funnel from the columns reports a
+    // company that interviews nobody.
+    //
+    // Derivable without a stage history because of a deliberate decision made elsewhere:
+    // rejection is a status, not a stage, so a rejected candidate keeps the stage they
+    // got to (see CandidateStatus). "Rejected at offer" and "rejected on sight" stay
+    // different facts, which is exactly what a funnel is made of.
+    //
+    // Ranked against Order rather than against the role's own enabled stages, so somebody
+    // sitting at a stage the role has since switched off still counts towards every step
+    // they are past, instead of falling out of the funnel altogether.
+    public static IReadOnlyDictionary<CandidateStage, int> Reached(
+        IReadOnlyList<CandidateStage> stages,
+        IReadOnlyCollection<Candidate> candidates)
+    {
+        Dictionary<CandidateStage, int> reached = [];
+
+        foreach (CandidateStage stage in stages)
+        {
+            int step = IndexOf(Order, stage);
+
+            reached[stage] = candidates.Count(
+                candidate => IndexOf(Order, candidate.Stage) >= step);
+        }
+
+        return reached;
+    }
+
     // IReadOnlyList has no IndexOf of its own, and the span overload does not
     // apply to an interface.
     private static int IndexOf(IReadOnlyList<CandidateStage> stages, CandidateStage stage)

@@ -26,6 +26,7 @@ internal sealed class TaskService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     Authorization.EmployeeReach reach,
+    TaskNotices notices,
     TimeProvider timeProvider,
 
     // For the one case where a row on this list stands for work recorded elsewhere. No
@@ -213,6 +214,10 @@ internal sealed class TaskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // After the save. TaskNotices decides whether there is anybody to tell — a task
+        // written for yourself raises nothing, which is most of them.
+        await notices.OnAssignedAsync(task, cancellationToken);
+
         return TaskResult.Ok((await DescribeAsync([task], me, cancellationToken))[0]);
     }
 
@@ -282,6 +287,9 @@ internal sealed class TaskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // Done, so the ask goes back.
+        await notices.OnSettledAsync(task.Id, cancellationToken);
+
         return TaskResult.Ok((await DescribeAsync([task], viewer, cancellationToken))[0]);
     }
 
@@ -310,6 +318,10 @@ internal sealed class TaskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // Theirs to do again, so the ask comes back — unless it was always their own
+        // note, which TaskNotices decides.
+        await notices.OnAssignedAsync(task, cancellationToken);
+
         return TaskResult.Ok((await DescribeAsync([task], viewer, cancellationToken))[0]);
     }
 
@@ -336,6 +348,9 @@ internal sealed class TaskService(
         dbContext.TaskItems.Remove(task);
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // The work is gone, so the bell pointing at it goes too.
+        await notices.OnSettledAsync(task.Id, cancellationToken);
 
         return TaskResult.Done();
     }

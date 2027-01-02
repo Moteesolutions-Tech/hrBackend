@@ -344,8 +344,20 @@ internal sealed class ReportSummaryProviders(
             }
         }
 
+        DateOnly? to = null;
+
+        if (Filter(filters, "endDate") is string toFilter)
+        {
+            to = ReportFilterReading.Day(toFilter);
+
+            if (to is null)
+            {
+                return Nothing(dataset, asOf);
+            }
+        }
+
         List<LeaveFact> facts = await LeaveFactsAsync(
-            viewer, departmentId, leaveTypeId, status, from, cancellationToken);
+            viewer, departmentId, leaveTypeId, status, from, to, cancellationToken);
 
         // The one figure that does not follow the report's date filter. "On leave today"
         // is a question about right now, and answering it inside a filter for last March
@@ -354,10 +366,10 @@ internal sealed class ReportSummaryProviders(
         // no read at all when there was no date filter to drop.
         List<LeaveFact> away =
         [
-            .. (from is null
+            .. (from is null && to is null
                 ? facts
                 : await LeaveFactsAsync(
-                    viewer, departmentId, leaveTypeId, status, null, cancellationToken))
+                    viewer, departmentId, leaveTypeId, status, null, null, cancellationToken))
                 .Where(fact => Covers(fact, asOf)),
         ];
 
@@ -414,6 +426,7 @@ internal sealed class ReportSummaryProviders(
         Guid? leaveTypeId,
         LeaveRequestStatus? status,
         DateOnly? from,
+        DateOnly? to,
         CancellationToken cancellationToken)
     {
         IQueryable<LeaveRequest> requests = dbContext.LeaveRequests.AsNoTracking();
@@ -443,6 +456,15 @@ internal sealed class ReportSummaryProviders(
             requests = requests.Where(request => request.EndDate >= start);
         }
 
+        // The other end of the same overlap, and the same rule the register uses: a
+        // request that starts after the window is outside it, whatever it does later.
+        // Together the pair is "absence during these dates", which is what a year of
+        // leave means.
+        if (to is DateOnly end)
+        {
+            requests = requests.Where(request => request.StartDate <= end);
+        }
+
         // Joined to the employee for the department, because a leave request does not
         // carry one — and the department a person is in now is the one the breakdown is
         // about.
@@ -455,6 +477,7 @@ internal sealed class ReportSummaryProviders(
                 {
                     request.Id,
                     request.EmployeeId,
+                    EmployeeName = employee.FirstName + " " + employee.LastName,
                     employee.DepartmentId,
                     request.LeaveTypeId,
                     request.StartDate,
@@ -479,6 +502,7 @@ internal sealed class ReportSummaryProviders(
             {
                 Id = row.Id,
                 EmployeeId = row.EmployeeId,
+                EmployeeName = row.EmployeeName,
                 DepartmentId = row.DepartmentId,
                 LeaveTypeId = row.LeaveTypeId,
                 LeaveTypeName = typeNames.GetValueOrDefault(row.LeaveTypeId, "Leave"),
@@ -571,6 +595,24 @@ internal sealed class ReportSummaryProviders(
                         Label = month.Label,
                         Value = byMonth.GetValueOrDefault(month.Key),
                     }),
+                ],
+
+                // Who took it, ranked. Only the people who took some: a department's
+                // whole roster at zero is the employee register, and this is a
+                // breakdown of the days in the measure above it — which is why these
+                // sum to approvedDays and a roster would not.
+                ["daysByPerson"] =
+                [
+                    .. approved
+                        .GroupBy(fact => fact.EmployeeId)
+                        .Select(group => new ReportSeriesPointDto
+                        {
+                            Key = group.Key.ToString(),
+                            Label = group.First().EmployeeName,
+                            Value = group.Sum(fact => fact.TotalDays),
+                        })
+                        .OrderByDescending(point => point.Value)
+                        .ThenBy(point => point.Label, StringComparer.Ordinal),
                 ],
             },
         };
@@ -752,6 +794,11 @@ internal sealed class ReportSummaryProviders(
         public required Guid Id { get; init; }
 
         public required Guid EmployeeId { get; init; }
+
+        // Read with the department, off the same join. The per-person breakdown is
+        // keyed by id and labelled with this: two people share a name often enough that
+        // a name is not a key.
+        public required string EmployeeName { get; init; }
 
         public required Guid? DepartmentId { get; init; }
 

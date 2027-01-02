@@ -249,13 +249,43 @@ public sealed record PipelineCountsDto
     // appeared in neither total, so the numbers did not add up to the shortlist.
     public int Withdrawn { get; init; }
 
+    // Who is in each column now. A board.
     public required IReadOnlyDictionary<CandidateStage, int> ByStage { get; init; }
+
+    // Who ever got this far. A funnel.
+    //
+    // Not the same question as ByStage, and the difference is the whole of it: one
+    // candidate at Offer leaves the Interview column at zero while the Interview step of
+    // the funnel reads one. A client drawing a funnel from the columns reports a company
+    // that interviews nobody, which is what was happening.
+    //
+    // Cumulative, so each step contains the ones after it and the first step is every
+    // candidate. Only the stages this role runs.
+    public required IReadOnlyDictionary<CandidateStage, int> Reached { get; init; }
 
     public required int OffersSent { get; init; }
 
     public required int OffersAccepted { get; init; }
 
     public required int OffersRejected { get; init; }
+
+    // ── how long it took ────────────────────────────────────────────────────
+    //
+    // All three measured from the day the advert went out, or from the day the role was
+    // raised where it never did — a role filled internally still took time to fill.
+
+    // To the first offer somebody accepted. Null until one has been, which is not zero:
+    // a role still out has no time-to-fill yet, and reporting zero would drag an average
+    // down towards the roles nobody has filled.
+    public int? DaysToFill { get; init; }
+
+    // To the first offer going out — the half of the figure a recruiter can act on,
+    // since the rest is the candidate deciding. Null until one has.
+    public int? DaysToFirstOffer { get; init; }
+
+    // To the day it closed, or to today while it is still running. Always answered, so a
+    // role with no hire yet still reports its age.
+    public required int DaysOpen { get; init; }
 }
 
 public sealed record PublishWarningDto

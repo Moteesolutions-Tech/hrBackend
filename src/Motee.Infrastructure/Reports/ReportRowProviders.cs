@@ -428,6 +428,13 @@ internal sealed class ReportRowProviders(
             return Empty(page);
         }
 
+        DateOnly? to = Date(Filter(filters, "endDate"));
+
+        if (Filter(filters, "endDate") is not null && to is null)
+        {
+            return Empty(page);
+        }
+
         PagedResult<LeaveRequestDto> rows = await leave.ListAsync(
             new LeaveRequestQuery
             {
@@ -435,6 +442,7 @@ internal sealed class ReportRowProviders(
                 LeaveTypeId = leaveTypeId,
                 Status = status,
                 From = from,
+                To = to,
                 Search = Filter(filters, "employee"),
                 Page = page.Page,
                 PageSize = page.PageSize,

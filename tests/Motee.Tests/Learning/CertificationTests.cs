@@ -146,12 +146,13 @@ public class CertificationTests
         Assert.Equal(80, tally.CompliancePercent);
     }
 
-    // The client reports a status on a 30/60-day window and then counts the
-    // register on a 30/90-day one, so a certificate reads "Active" in one place
-    // and sits in the expiring column in another — the exact thing its own
-    // comment says the shared rule exists to prevent.
+    // The client reported a status on a 30/60-day window and then counted the register
+    // itself on ninety, so a certificate read "Active" in one place and sat in the
+    // expiring column in another. The ninety-day figure is now sent, and the status
+    // windows are unchanged: a certificate two and a half months out still reads Active
+    // on the register while being inside the renewals window.
     [Fact]
-    public void TheCountsUseTheSameWindowsAsTheStatus()
+    public void TheNinetyDayWindowIsCountedWithoutMovingAnythingOnTheRegister()
     {
         CertTally tally = Certifications.Tally([Today.AddDays(75)], Today);
 
@@ -159,7 +160,60 @@ public class CertificationTests
 
         Assert.Equal(0, tally.ExpiringInThirty);
         Assert.Equal(0, tally.ExpiringInSixty);
+        Assert.Equal(1, tally.ExpiringInNinety);
         Assert.Equal(1, tally.Active);
+    }
+
+    // Each window contains the ones before it, so a client drawing three bands
+    // subtracts rather than having to ask what "soon" means in each column.
+    [Fact]
+    public void TheThreeWindowsNest()
+    {
+        CertTally tally = Certifications.Tally(
+            [
+                Today.AddDays(10),
+                Today.AddDays(45),
+                Today.AddDays(75),
+                Today.AddDays(120),
+                Today.AddDays(-1),
+                null,
+            ],
+            Today);
+
+        Assert.Equal(1, tally.ExpiringInThirty);
+        Assert.Equal(2, tally.ExpiringInSixty);
+        Assert.Equal(3, tally.ExpiringInNinety);
+    }
+
+    [Theory]
+    [InlineData(89, 1)]
+    [InlineData(90, 1)]
+    [InlineData(91, 0)]
+    public void TheNinetiethDayIsInsideTheWindowAndTheNextOneIsNot(int days, int expected)
+    {
+        CertTally tally = Certifications.Tally([Today.AddDays(days)], Today);
+
+        Assert.Equal(expected, tally.ExpiringInNinety);
+    }
+
+    // Same reasoning as the status: it can still be renewed this afternoon, so it is a
+    // renewal due rather than one missed.
+    [Fact]
+    public void OneExpiringTodayIsDueForRenewalRatherThanGone()
+    {
+        CertTally tally = Certifications.Tally([Today], Today);
+
+        Assert.Equal(1, tally.ExpiringInNinety);
+        Assert.Equal(0, tally.Expired);
+    }
+
+    [Fact]
+    public void AnExpiredCertificateIsNotAlsoCountedAsExpiring()
+    {
+        CertTally tally = Certifications.Tally([Today.AddDays(-1), Today.AddDays(-400)], Today);
+
+        Assert.Equal(2, tally.Expired);
+        Assert.Equal(0, tally.ExpiringInNinety);
     }
 
     [Fact]
@@ -169,6 +223,7 @@ public class CertificationTests
 
         Assert.Equal(2, tally.Active);
         Assert.Equal(0, tally.ExpiringInSixty);
+        Assert.Equal(0, tally.ExpiringInNinety);
         Assert.Equal(100, tally.CompliancePercent);
     }
 

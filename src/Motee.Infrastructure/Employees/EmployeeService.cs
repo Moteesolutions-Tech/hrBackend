@@ -45,6 +45,7 @@ internal sealed class EmployeeService(
             .ToListAsync(cancellationToken);
 
         items = await WithAvatarsAsync(items, cancellationToken);
+        items = await WithSkillsAsync(items, cancellationToken);
         items = WithAccountStatus(items);
 
         return new PagedResult<EmployeeListItemDto>
@@ -56,10 +57,16 @@ internal sealed class EmployeeService(
         };
     }
 
+    // Skills are read here too, not only on the paged list, so that the same DTO does
+    // not mean two different things depending on which read produced it. One extra
+    // query over the rows being returned.
     public async Task<IReadOnlyList<EmployeeListItemDto>> ExportAsync(
         EmployeeQuery query,
         CancellationToken cancellationToken = default) =>
-        WithAccountStatus(await ProjectList(Filter(query)).ToListAsync(cancellationToken));
+        WithAccountStatus(
+            await WithSkillsAsync(
+                await ProjectList(Filter(query)).ToListAsync(cancellationToken),
+                cancellationToken));
 
     public async Task<EmployeeStatsDto> StatsAsync(
         EmployeeQuery query,
@@ -353,6 +360,11 @@ internal sealed class EmployeeService(
                 EmploymentType = employee.EmploymentType,
                 WorkMode = employee.WorkMode,
                 WorkLocation = employee.WorkLocation,
+                Grade = employee.Grade,
+                Gender = employee.Gender,
+                Nationality = employee.Nationality,
+                CountryOfEmployment = employee.CountryOfEmployment,
+                DateOfBirth = employee.DateOfBirth,
                 Status = employee.Status,
                 ManagerId = employee.ManagerId,
                 ManagerName = dbContext.Employees
@@ -466,6 +478,57 @@ internal sealed class EmployeeService(
         [
             .. items.Select(item => item.AvatarFileId is Guid id && urls.TryGetValue(id, out string? url)
                 ? item with { AvatarUrl = url }
+                : item),
+        ];
+    }
+
+    // The one grouping field that is not a column on the row.
+    //
+    // A second query over the people actually being returned, rather than a collection
+    // inside the projection: the projection already carries six correlated subqueries,
+    // and joining a many-row side onto it multiplies all of them. Same shape as the
+    // avatar pass above, and proportional to the answer either way.
+    //
+    // Not filtered on Skill.IsActive, to match the read on one person's skills. A
+    // retired skill is still one they hold, and the two reads must not disagree about
+    // whether they hold it.
+    private async Task<List<EmployeeListItemDto>> WithSkillsAsync(
+        List<EmployeeListItemDto> items,
+        CancellationToken cancellationToken)
+    {
+        if (items.Count == 0)
+        {
+            return items;
+        }
+
+        HashSet<Guid> ids = [.. items.Select(item => item.Id)];
+
+        var rows = await dbContext.EmployeeSkills
+            .AsNoTracking()
+            .Where(row => ids.Contains(row.EmployeeId))
+            .Join(
+                dbContext.Skills,
+                row => row.SkillId,
+                skill => skill.Id,
+                (row, skill) => new { row.EmployeeId, skill.Name })
+            .ToListAsync(cancellationToken);
+
+        if (rows.Count == 0)
+        {
+            return items;
+        }
+
+        Dictionary<Guid, IReadOnlyList<string>> held = rows
+            .GroupBy(row => row.EmployeeId)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<string>)
+                    [.. group.Select(row => row.Name).Distinct().Order(StringComparer.Ordinal)]);
+
+        return
+        [
+            .. items.Select(item => held.TryGetValue(item.Id, out IReadOnlyList<string>? skills)
+                ? item with { Skills = skills }
                 : item),
         ];
     }

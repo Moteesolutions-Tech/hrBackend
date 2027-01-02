@@ -363,8 +363,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
         IReadOnlyList<ApprovalTemplateDto> listed =
             await Templates(owned).ListAsync(ApprovalDocumentTypes.Onboarding);
 
-        ApprovalTemplateDto only = Assert.Single(
-            listed.Where(template => template.IsDefault));
+        ApprovalTemplateDto only = Assert.Single(listed, template => template.IsDefault);
 
         Assert.Equal(second.Template.Id, only.Id);
     }
@@ -405,7 +404,7 @@ public class ApprovalTemplateSeedTests(PostgresFixture fixture)
 
         Assert.Equal(
             onboarding.Id,
-            Assert.Single(onLeave.Where(template => template.IsDefault)).Id);
+            Assert.Single(onLeave, template => template.IsDefault).Id);
 
         // And onboarding has none, which is the honest answer: its only chain left.
         Assert.DoesNotContain(

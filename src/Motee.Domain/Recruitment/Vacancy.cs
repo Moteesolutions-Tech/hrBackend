@@ -393,4 +393,56 @@ public static class Vacancies
 
     public static bool IsAcceptingApplications(Vacancy vacancy, DateOnly today) =>
         IsRecruiting(vacancy.Status) && !HasExpired(vacancy, today);
+
+    // When the clock on a hire starts.
+    //
+    // The day the advert went out, or the day the role was raised where it never did: a
+    // role filled internally or from a known candidate is still a role that took time to
+    // fill, and measuring it from nothing would report nothing.
+    public static DateTimeOffset StartedAt(Vacancy vacancy) =>
+        vacancy.PublishedAt ?? vacancy.CreatedAt;
+
+    // How long it took to fill: from the clock starting to the first offer somebody
+    // accepted.
+    //
+    // Null until one has been, which is not zero — a role still out is a role with no
+    // time-to-fill yet, and reporting zero would pull every company's average down
+    // towards the roles it has not filled.
+    //
+    // Measured to the acceptance rather than to the start date, because a start date is
+    // negotiated: a candidate who says yes in a fortnight and starts in three months
+    // took a fortnight to find.
+    public static int? DaysToFill(
+        Vacancy vacancy,
+        IReadOnlyCollection<CandidateOffer> offers)
+    {
+        DateTimeOffset? accepted = offers
+            .Where(offer => offer.Status == OfferStatus.Accepted && offer.RespondedAt != null)
+            .Min(offer => offer.RespondedAt);
+
+        return accepted is DateTimeOffset yes ? WholeDays(StartedAt(vacancy), yes) : null;
+    }
+
+    // How long it took to get an offer out, which is the half of the figure a recruiter
+    // can actually act on — the rest is the candidate deciding.
+    public static int? DaysToFirstOffer(
+        Vacancy vacancy,
+        IReadOnlyCollection<CandidateOffer> offers)
+    {
+        DateTimeOffset? sent = offers.Count == 0
+            ? null
+            : offers.Min(offer => offer.SentAt);
+
+        return sent is DateTimeOffset out_ ? WholeDays(StartedAt(vacancy), out_) : null;
+    }
+
+    // How long it has been open: to the day it closed, or to today while it is still
+    // running. Always an answer, so a role with no hire yet still reports its age.
+    public static int DaysOpen(Vacancy vacancy, DateTimeOffset now) =>
+        WholeDays(StartedAt(vacancy), vacancy.ClosedAt ?? now);
+
+    // Never negative. A record whose dates are the wrong way round is a data problem,
+    // and a figure of -4 days to fill is a worse way to report it than zero.
+    private static int WholeDays(DateTimeOffset from, DateTimeOffset to) =>
+        Math.Max(0, (int)(to.Date - from.Date).TotalDays);
 }
