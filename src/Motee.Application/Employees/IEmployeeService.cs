@@ -444,6 +444,47 @@ public sealed record EmployeeListItemDto
 
     public string? WorkLocation { get; init; }
 
+    public string? Grade { get; init; }
+
+    // ── What a screen grouping people needs ─────────────────────────────────
+    //
+    // On the list as well as the record, because the alternative is reading every
+    // record one at a time: a screen that groups the company by gender or age band was
+    // issuing one request per person to fill in fields that are four more columns on a
+    // row it had already fetched.
+    //
+    // No new access. Every one of these is already on the record this same caller may
+    // read, under the same reach rule and the same module permission — the list now
+    // answers in one request what it used to answer in N.
+    //
+    // Stored verbatim: "male", not "Male". Canonical() decides what gets written and
+    // this hands back what was written, so a client matching on a token does not have
+    // to know about capitalisation as well. See Genders.
+    public string? Gender { get; init; }
+
+    public string? Nationality { get; init; }
+
+    public string? CountryOfEmployment { get; init; }
+
+    // The date, not an age. An age is a figure that is wrong the day after it is read,
+    // and the bands a screen draws are the screen's own question — sending the date
+    // keeps one answer rather than two that drift apart on somebody's birthday.
+    public DateOnly? DateOfBirth { get; init; }
+
+    // Ethnicity is deliberately not here, and is the one grouping field that will never
+    // be. It is special-category data: self-declared, counted only in aggregate and
+    // suppressed below a threshold so a column can never be narrowed down to a person.
+    // A list row carries a name, so putting it here would undo all of that. The
+    // suppressed tally already has its own read.
+
+    // Every skill recorded against them, by name, alphabetically. Retired skills
+    // included: the record says they hold it, and the read on one person's skills says
+    // the same, so the two cannot disagree.
+    //
+    // Empty rather than null when none are recorded, so a client never has to tell
+    // "nothing recorded" from "not sent".
+    public IReadOnlyList<string> Skills { get; init; } = [];
+
     public required EmployeeStatus Status { get; init; }
 
     public Guid? ManagerId { get; init; }

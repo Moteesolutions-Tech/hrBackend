@@ -65,6 +65,30 @@ public enum SicknessReason
     Other,
 }
 
+// The same groupings written for a person to read.
+//
+// For the one place that cannot map them itself: a figure whose label is printed
+// verbatim on a chart, beside "Engineering" and "Mar 2026", where a raw "coldOrFlu" is
+// what the reader sees. The token is still what the API hands back on a record, so a
+// client matching on it does not have to know about both.
+public static class Reasons
+{
+    public static string Label(SicknessReason reason) => reason switch
+    {
+        SicknessReason.ColdOrFlu => "Cold or flu",
+        SicknessReason.Migraine => "Migraine",
+        SicknessReason.Musculoskeletal => "Musculoskeletal",
+        SicknessReason.MentalHealth => "Mental health",
+        SicknessReason.MedicalAppointment => "Medical appointment",
+        SicknessReason.SurgeryRecovery => "Surgery recovery",
+        SicknessReason.Other => "Other",
+
+        // No discard arm: a reason added later breaks the build here rather than
+        // appearing on a chart as a number.
+        _ => throw new ArgumentOutOfRangeException(nameof(reason)),
+    };
+}
+
 // Why an absence is treated separately. The Equality Act 2010 requires
 // disability- and pregnancy-related absence to be considered apart from the
 // rest; scoring it alongside everything else is how somebody reaches a formal
@@ -405,6 +429,10 @@ public static class FitNotes
         status is FitNoteStatus.Awaiting or FitNoteStatus.Expired;
 }
 
+// A month of an absence and the working days it cost. The month is its first day, so
+// two of them compare and sort without a format in between.
+public readonly record struct MonthDaysLost(DateOnly Month, decimal Days);
+
 public static class Absences
 {
     // The calendar stretch a record covers, with an ongoing absence running to
@@ -460,6 +488,48 @@ public static class Absences
         }
 
         return lost;
+    }
+
+    // The same figure, split across the months it falls in.
+    //
+    // The same walk as WorkingDaysLost, bucketed as it goes, so the parts cannot
+    // disagree with the whole: a spell running from late March into April contributes
+    // its March days to March. Nothing is apportioned and nothing is rounded, because
+    // unlike a leave request this figure is computed rather than stored, so there is no
+    // recorded total to reconcile against.
+    //
+    // Months in order, and only the ones with a day in them — a spell never skips a
+    // month in the middle, so a continuous axis is the caller's to draw.
+    public static IReadOnlyList<MonthDaysLost> WorkingDaysLostByMonth(
+        SicknessRecord record,
+        DateOnly asOf,
+        IReadOnlySet<DayOfWeek> workingDays,
+        IReadOnlySet<DateOnly> holidays)
+    {
+        (DateOnly start, DateOnly end) = Span(record, asOf);
+
+        List<MonthDaysLost> months = [];
+
+        for (DateOnly day = start; day <= end; day = day.AddDays(1))
+        {
+            if (!IsWorked(day, workingDays, holidays))
+            {
+                continue;
+            }
+
+            decimal weight = Weight(record, day, start, end, halfDaysAsHalf: true);
+            DateOnly month = new(day.Year, day.Month, 1);
+
+            if (months.Count > 0 && months[^1].Month == month)
+            {
+                months[^1] = months[^1] with { Days = months[^1].Days + weight };
+                continue;
+            }
+
+            months.Add(new MonthDaysLost(month, weight));
+        }
+
+        return months;
     }
 
     public static bool IsWorked(

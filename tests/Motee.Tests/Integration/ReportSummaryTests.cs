@@ -795,6 +795,298 @@ public class ReportSummaryTests(PostgresFixture fixture)
         Assert.Equal(0.5m, Point(engineering, "daysByMonth", "2026-03"));
     }
 
+    // ── leave by person, and a year of it ───────────────────────────────────
+
+    [SkippableFact]
+    public async Task EachDepartmentsDaysAreBrokenDownByWhoTookThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid benId = await HireAsync(provider, "Ben", _engineeringId);
+        Guid chidiId = await HireAsync(provider, "Chidi", _salesId);
+
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+        await BookAsync(benId, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 10), 2m);
+        await BookAsync(chidiId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 3), 2m);
+
+        ReportSummaryDto summary = await LeaveAsync(provider);
+        ReportSummaryGroupDto engineering = Group(summary, "Engineering");
+
+        Assert.Equal(5m, Point(engineering, "daysByPerson", adaId.ToString()));
+        Assert.Equal(2m, Point(engineering, "daysByPerson", benId.ToString()));
+
+        // Sales is the other group: the breakdown is of that department's own days.
+        Assert.DoesNotContain(
+            engineering.Series["daysByPerson"],
+            point => point.Key == chidiId.ToString());
+
+        Assert.Equal(2m, Point(Group(summary, "Sales"), "daysByPerson", chidiId.ToString()));
+    }
+
+    [SkippableFact]
+    public async Task ThePeopleAreRankedByTheDaysTheyTook()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid benId = await HireAsync(provider, "Ben", _engineeringId);
+        Guid chidiId = await HireAsync(provider, "Chidi", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 3), 2m);
+        await BookAsync(benId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 13), 10m);
+        await BookAsync(chidiId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+
+        IReadOnlyList<ReportSeriesPointDto> ranked =
+            Group(await LeaveAsync(provider), "Engineering").Series["daysByPerson"];
+
+        Assert.Equal(
+            [benId.ToString(), chidiId.ToString(), adaId.ToString()],
+            [.. ranked.Select(point => point.Key)]);
+    }
+
+    // Keyed by id, labelled by name: two people share a name often enough that a name is
+    // not a key, and a screen wanting to open the person needs the id anyway.
+    [SkippableFact]
+    public async Task TwoPeopleWithTheSameNameAreStillTwoPeople()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // HireAsync gives everybody the same surname and builds the sign-in address from
+        // the first name, so the second one is hired under another name and renamed. Two
+        // rows, one name between them, two different people.
+        Guid firstId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid secondId = await HireAsync(provider, "Ben", _engineeringId);
+
+        await RenameAsync(secondId, "Ada");
+
+        await BookAsync(firstId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+        await BookAsync(secondId, new DateOnly(2026, 3, 9), new DateOnly(2026, 3, 11), 3m);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider), "Engineering");
+
+        Assert.Equal(2, engineering.Series["daysByPerson"].Count);
+        Assert.Equal(5m, Point(engineering, "daysByPerson", firstId.ToString()));
+        Assert.Equal(3m, Point(engineering, "daysByPerson", secondId.ToString()));
+    }
+
+    // The breakdown is of the days in the measure above it, so the two cannot disagree.
+    [SkippableFact]
+    public async Task ThePeopleAddUpToTheDepartmentsApprovedDays()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid benId = await HireAsync(provider, "Ben", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+        await BookAsync(adaId, new DateOnly(2026, 4, 6), new DateOnly(2026, 4, 8), 3m);
+        await BookAsync(benId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 3), 2m);
+
+        // Refused, so it is not leave anybody took and belongs in neither figure.
+        await BookAsync(
+            benId,
+            new DateOnly(2026, 5, 4),
+            new DateOnly(2026, 5, 8),
+            5m,
+            LeaveRequestStatus.Rejected);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider), "Engineering");
+
+        Assert.Equal(
+            Measure(engineering, "approvedDays"),
+            engineering.Series["daysByPerson"].Sum(point => point.Value));
+
+        Assert.Equal(10m, Measure(engineering, "approvedDays"));
+    }
+
+    // Somebody who asked and was turned down is not a row in the breakdown: a department
+    // that asks a lot and is refused is not one that is never at its desk.
+    [SkippableFact]
+    public async Task SomebodyWhoTookNothingIsNotARowInTheBreakdown()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid benId = await HireAsync(provider, "Ben", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+        await BookAsync(
+            benId,
+            new DateOnly(2026, 3, 2),
+            new DateOnly(2026, 3, 6),
+            5m,
+            LeaveRequestStatus.Pending);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider), "Engineering");
+
+        Assert.Single(engineering.Series["daysByPerson"]);
+        Assert.Equal(1m, Measure(engineering, "pendingRequests"));
+    }
+
+    // A year, which needs both ends. With only a lower bound the narrowest question was
+    // "from January onwards", which on a leave register takes next year's bookings with
+    // it.
+    [SkippableFact]
+    public async Task AYearCanBeAskedForAndStopsAtItsEnd()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2025, 11, 3), new DateOnly(2025, 11, 7), 5m);
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+        await BookAsync(adaId, new DateOnly(2027, 2, 1), new DateOnly(2027, 2, 5), 5m);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider, new Dictionary<string, string?>
+            {
+                ["startDate"] = "2026-01-01",
+                ["endDate"] = "2026-12-31",
+            }),
+            "Engineering");
+
+        Assert.Equal(5m, Measure(engineering, "approvedDays"));
+        Assert.Equal(5m, Point(engineering, "daysByPerson", adaId.ToString()));
+    }
+
+    // Overlap at both ends, matching the register: absence that began before the window
+    // and runs into it is absence inside it, and it is counted whole because half a
+    // request is not a thing anybody took.
+    [SkippableFact]
+    public async Task AbsenceStraddlingTheStartOfTheWindowCountsWhole()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2025, 12, 29), new DateOnly(2026, 1, 2), 5m);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider, new Dictionary<string, string?>
+            {
+                ["startDate"] = "2026-01-01",
+                ["endDate"] = "2026-12-31",
+            }),
+            "Engineering");
+
+        Assert.Equal(5m, Measure(engineering, "approvedDays"));
+
+        // And the months still add up to it, which is why it is not clipped.
+        Assert.Equal(
+            5m,
+            engineering.Series["daysByMonth"].Sum(point => point.Value));
+    }
+
+    [SkippableFact]
+    public async Task AbsenceBeginningAfterTheWindowIsOutsideIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2027, 1, 4), new DateOnly(2027, 1, 8), 5m);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider, new Dictionary<string, string?>
+            {
+                ["startDate"] = "2026-01-01",
+                ["endDate"] = "2026-12-31",
+            }),
+            "Engineering");
+
+        Assert.Equal(0m, Measure(engineering, "approvedDays"));
+        Assert.Empty(engineering.Series["daysByPerson"]);
+    }
+
+    // The one figure that ignores the date filter ignores both ends of it, not just the
+    // one that was there before.
+    [SkippableFact]
+    public async Task OnLeaveTodaySurvivesAWindowThatEndsBeforeToday()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        // Today is 15 June 2026.
+        await BookAsync(adaId, new DateOnly(2026, 6, 15), new DateOnly(2026, 6, 19), 5m);
+        await BookAsync(adaId, new DateOnly(2026, 2, 2), new DateOnly(2026, 2, 6), 5m);
+
+        ReportSummaryGroupDto engineering = Group(
+            await LeaveAsync(provider, new Dictionary<string, string?>
+            {
+                ["startDate"] = "2026-01-01",
+                ["endDate"] = "2026-02-28",
+            }),
+            "Engineering");
+
+        Assert.Equal(5m, Measure(engineering, "approvedDays"));
+        Assert.Equal(1m, Measure(engineering, "onLeaveToday"));
+    }
+
+    [SkippableFact]
+    public async Task AnEndDateThatIsNotADateGivesZeroesRatherThanEverything()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+
+        ReportSummaryDto summary = await LeaveAsync(provider, new Dictionary<string, string?>
+        {
+            ["endDate"] = "last December",
+        });
+
+        Assert.Equal(0m, Measure(summary.Total, "approvedDays"));
+        Assert.Empty(summary.Groups);
+    }
+
+    // The rows and the totals answer the same question, which is the promise the whole
+    // endpoint rests on.
+    [SkippableFact]
+    public async Task TheWindowNarrowsTheRowsAndTheTotalsAlike()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await BookAsync(adaId, new DateOnly(2026, 3, 2), new DateOnly(2026, 3, 6), 5m);
+        await BookAsync(adaId, new DateOnly(2027, 2, 1), new DateOnly(2027, 2, 5), 5m);
+
+        Dictionary<string, string?> filters = new()
+        {
+            ["startDate"] = "2026-01-01",
+            ["endDate"] = "2026-12-31",
+        };
+
+        ReportRunResult run = await Reports(provider).RunAsync(new ReportRunRequest
+        {
+            Dataset = "leave",
+            Filters = filters,
+            PageSize = 200,
+        });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(1, run.Table!.Rows.TotalItems);
+
+        Assert.Equal(
+            5m, Measure((await LeaveAsync(provider, filters)).Total, "approvedDays"));
+    }
+
     // ── the same gates as the rows ──────────────────────────────────────────
 
     [SkippableFact]
@@ -1077,6 +1369,18 @@ public class ReportSummaryTests(PostgresFixture fixture)
             CreatedAt = _clock.GetUtcNow(),
             UpdatedAt = _clock.GetUtcNow(),
         });
+
+        await seed.SaveChangesAsync();
+    }
+
+    private async Task RenameAsync(Guid employeeId, string firstName)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Employee row = await seed.Employees.SingleAsync(
+            employee => employee.Id == employeeId);
+
+        row.FirstName = firstName;
 
         await seed.SaveChangesAsync();
     }

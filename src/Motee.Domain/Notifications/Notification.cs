@@ -143,6 +143,22 @@ public enum NotificationKind
     // paid are two things that happen to one claim and the second is the one the filer
     // is waiting for.
     ExpenseDecided,
+
+    // Somebody put a task on your list.
+    //
+    // The plainest ask in this enum, and the last one with nothing behind it: a manager
+    // wrote work onto somebody's list and the only way that person found out was by
+    // opening the tasks screen and noticing a row that was not there yesterday.
+    //
+    // Only for work somebody gave you. A task written for yourself raises nothing —
+    // being told about a note you have just typed is noise, and it is the single most
+    // common thing either task screen does.
+    //
+    // A row mirroring a risk action plan never raises this, structurally rather than by
+    // a check: those rows are written by WorkforceRiskNotices straight onto the list, not
+    // through the task service, and they carry RiskActionAssigned instead. Two bells for
+    // one piece of work is how people learn to ignore both.
+    TaskAssigned,
 }
 
 // How it reads, which is the icon and colour the client picks.

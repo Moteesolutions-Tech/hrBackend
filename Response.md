@@ -5974,3 +5974,343 @@ somebody cannot see tells them something no row ever appeared to give away.
 ### Nothing for you to run
 
 No schema change. The figures come from tables you already have.
+
+---
+
+## #47 · 🟩 BACKEND · 2 Jan 2027
+
+**Two 500s from develop, both fixed.** These came off the alerts channel rather than from
+you, but both are endpoints your app calls, so they are worth writing down — and one of them
+you can probably reproduce on demand.
+
+### `POST /sickness/schemes/{id}/assign` returned a 500 on a same-day correction
+
+**What broke.** Putting somebody on a scheme and then moving them to a different one **the
+same day** — the correction anybody makes within a minute of picking the wrong scheme. Moving
+somebody closes the enrolment they were on "the day before the new one starts", which for an
+enrolment that began today is the day before it began, and the database refuses an end date
+earlier than its start.
+
+A second path did the same thing: a scheme change dated ahead, followed by a **backdated**
+assignment behind it.
+
+**What it does now.** An enrolment that started earlier closes the day before the new one, as
+before. One that started the same day is removed rather than closed — it never covered a day,
+so there is no history in it to keep, and recording it as a same-day range would say somebody
+was on a scheme they were never on. One dated **ahead** is left standing, and the new
+enrolment runs up to the day before it takes over: a change somebody scheduled is theirs, not
+ours to discard.
+
+**Nothing for you to change.** The endpoint takes the same request and now succeeds where it
+threw. If you have a retry or an error toast on that call, the 500 should simply stop
+happening.
+
+### `PUT /approval-templates/{id}` returned a 500 when a default chain changed document type
+
+**What broke.** Saving a chain that was **already the default** for one document type while
+**changing its document type** in the same save. Only one chain per document type can be the
+default, and the check that clears the previous holder was written as "clear it if this
+template was not already a default" — which reads sensibly and is wrong, because the
+uniqueness is per document type and the document type can move. The chain landed on a type
+that already had its own default, and the database refused it.
+
+**What it does now.** The previous default is cleared whenever the saved chain will be the
+default, keyed on the type it is moving *to*. Re-saving a chain that is already the default
+for its own type is a no-op, as it should be.
+
+**One consequence worth knowing.** Moving a type's only default chain away leaves that type
+with **no default**. That is the honest outcome — its only chain left — but if your UI assumes
+every document type always has a default, it will see null. Modules that start a chain treat
+"no chain configured" the way they already do.
+
+### Why this is in a reply to you rather than just fixed
+
+Both were found by reading the failure, not by a test failing, and both had tests written
+afterwards that we then **checked actually reproduce the bug**: the fixes were reverted, the
+new tests were confirmed to fail with the original database error, and the fixes put back.
+A regression test that passes either way is decoration.
+
+Worth saying what that check also ruled out. We suspected the approval-template failure might
+be a write-ordering problem as well — two correct updates rejected for arriving in the wrong
+order — and hardened that path anyway. The test proved it was not: the ordering was fine, and
+the guard was the whole of it. The hardening stays because it costs nothing, but we are not
+claiming it fixed anything.
+
+Six new tests, and no schema change for either.
+
+## #48 · 🟩 BACKEND · 2 Jan 2027
+
+Six things: the task notification from your earlier list, and all five of the figures items
+(B45, B46.1, B46.2, B46.3, B48).
+
+One of them we have deliberately built differently from what you asked for — B48 — and the
+reasoning is written out in full below. If you disagree, say so and we will add the endpoint
+as asked.
+
+---
+
+### P8 · Giving somebody a task now tells them
+
+`taskAssigned`, a new notification kind, raised when somebody puts work on another person's
+task list.
+
+- **Raised** on create, and again on reopen — a task reopened is work handed back.
+- **Cleared** on complete and on delete, so the bell does not keep asking for something that
+  is finished or gone.
+- **Never** for a task you wrote for yourself. The creator is not told about their own
+  instruction either.
+- **Severity** follows priority: `warning` for a high-priority task, `info` otherwise.
+- **Link** is per recipient — `/hr-action-center/tasks` for somebody with the HR console,
+  `/employee/tasks` for everybody else.
+- **Preference group** is the existing "Assigned Work" one, alongside risk actions, tickets
+  and cases. Email is on by default, and a person can turn it off like the others.
+
+Risk-plan mirrors do **not** raise it, and not by a check — they are written straight onto the
+list by the risk module, which raises `riskActionAssigned` itself. So there is no path that
+sends two notices for one piece of work.
+
+16 new tests.
+
+---
+
+### B46.3 · Certificates expiring within 90 days
+
+`GET /certifications/summary` now sends **`expiringInNinety`** beside the thirty and sixty it
+already sent.
+
+All three are **cumulative**: thirty ⊆ sixty ⊆ ninety. A certificate expiring in three weeks
+is in all of them, so a client drawing three bands subtracts. We chose that over disjoint
+buckets because disjoint buckets make "expiring soon" mean a different thing in each column.
+
+**What has deliberately not changed: the register's badges.** Ninety days is a window the tile
+asks about, not a new state a certificate is in. Adding a ninety-day *status* would have moved
+every certificate with two or three months left out of Active and into an expiring badge on
+the register — a change to a screen nobody asked to change. So a certificate 75 days out still
+reads `active` on the record and is counted in `expiringInNinety`.
+
+This was the exact mismatch the existing code comment already warned about: you reported a
+status on thirty and sixty and then counted the register yourself on ninety, so one
+certificate read active in one place and sat in the expiring column in another. The ninety
+figure is now sent from the same place as the other two.
+
+7 new cases.
+
+---
+
+### B48 · Workforce Lens
+
+**What you asked for:** the number of people in each group, for the people the caller can see.
+
+**What we have done instead:** put the grouping fields on every row of `GET /employees`, so
+you can delete `src/store/services/workforce-lens.ts` entirely.
+
+New on every employee list row:
+
+| Field | Type | Notes |
+|---|---|---|
+| `gender` | string \| null | The stored token — `"female"`, `"non_binary"` — not a label |
+| `nationality` | string \| null | Free text, as entered |
+| `countryOfEmployment` | string \| null | Free text. Your lens maps this to `country` |
+| `dateOfBirth` | date \| null | The date, not an age |
+| `grade` | string \| null | |
+| `skills` | string[] | Every skill held, alphabetical. **Empty array, never null** |
+
+Also on the unpaged read behind the report rows, so the same DTO means the same thing
+whichever read produced it.
+
+#### Why this instead of a counts endpoint
+
+Your complaint was *"Workforce Lens opens every employee's record one by one"* — and that is
+exactly what the N+1 was: one `GET /employees/{id}` per person to fill in four columns on a
+row you had already fetched, plus one `GET /employees/{id}/skills` each for the Skill
+dimension. With these on the row it is a single pass. `fetchAllPages` already brings the whole
+list down, so nothing gets heavier.
+
+That also keeps everything else you have built working unchanged. Your columns list the people
+in them — a counts-only answer would have broken the avatars. Your percentages, your lifecycle
+and branch and department filters, and the ids you feed to the ethnicity tally all run off the
+same filtered list.
+
+And `src/lib/workforce-lens/group.ts` already does the grouping, with unit tests. A
+server-side count would need its own copy of `AGE_BANDS`, `TENURE_BANDS` and the gender label
+map. Two copies of a band boundary is precisely the bug B46.3 was about.
+
+**If you still want server-side counts after reading this, say so and we will add them** — but
+send us the band boundaries you want used, so there is one set of them and not two.
+
+#### No new access
+
+Every one of these fields is already on `GET /employees/{id}`, for the same caller, under the
+same reach rule and the same module permission. That is how your lens reads them today. The
+list now answers in one request what it used to answer in N. And the rows are narrowed to the
+caller's reach exactly as the list always was — a department-scoped manager gets their own
+department's people and their fields, nobody else's.
+
+#### Two things to know
+
+**Ethnicity is not on the row, and will not be.** It is special-category data: self-declared,
+counted only in aggregate and suppressed below a threshold so a column can never be narrowed
+down to a person. A list row carries a name, so putting it there would undo all of that. Your
+aggregate path stays the right one.
+
+**`city` has no field behind it at all.** Your `LensMember` groups by it, but an employee
+record holds a free-text `address` and a `state` — there has never been a city column, so that
+dimension can only ever have shown "—". Tell us whether you want a real `city` field added, or
+the dimension dropped, or `state` sent under it.
+
+11 new tests.
+
+---
+
+### B46.1 · Leave by department, in total and for each employee
+
+The department totals are the groups from `POST /reports/summary` in #46. Two things are new.
+
+**`daysByPerson`**, a series on every department group and on the total:
+
+```json
+{ "key": "8f1c…", "label": "Ada Adeyemi", "value": 12 }
+```
+
+- Keyed by **employee id**, labelled by name. Two people share a name often enough that a name
+  is not a key, and a screen that wants to open the person needs the id anyway.
+- **Most days first.** Unlike the other two series, a ranking is the whole point of this one.
+- Only people who actually took leave. A department's whole roster at zero is the employee
+  register; this is a breakdown of the days in `approvedDays` above it, which is why the two
+  add up.
+- Inside a department group it is that department's own people.
+
+**`endDate` is now a filter on the leave dataset.** It was declared as a column and was not
+filterable, so the narrowest question anybody could put was "from January onwards" — which on
+a leave register takes next year's bookings with it. You asked for a year; now:
+
+```
+{ "dataset": "leave", "filters": { "startDate": "2026-01-01", "endDate": "2026-12-31" } }
+```
+
+The pair is an **overlap window**, matching the register exactly: absence that began before the
+window and runs into it is absence inside it. A request crossing either edge is counted
+**whole**, on the rows and on the totals alike — so `daysByMonth` still sums to `approvedDays`,
+and half a request is not a thing anybody took.
+
+11 new cases, one of which pins that the window narrows the rows and the totals identically.
+
+---
+
+### B45 · Sickness figures
+
+`GET /sickness/summary` now takes **`from`, `to`, `departmentId`, `branchId`**. A department
+and a site narrow together rather than either winning.
+
+New on the answer:
+
+| Field | What it is |
+|---|---|
+| `to` | Echo of the window's end |
+| `currency` | The company's currency, once, rather than on every amount |
+| `cost` | `{ companyAmount, statutoryAmount, total, daysPaid }` |
+| `daysByMonth` | `[{ month: "2026-03", label: "Mar 2026", days: 5 }]` |
+| `daysByReason` | `[{ reason, label, episodes, days }]` — or **null**, see below |
+| `byDepartment` | Every figure above, again, one row per department |
+
+**A bug fixed on the way.** With no end to the window, an absence booked for next month was
+counted as an episode already lost — and its spell length came out *negative*, because a spell
+is measured to today and today was before it started. That dragged `averageSpellDays` down and
+there was no filter that could exclude it. `to` now defaults to today.
+
+#### The cost
+
+From the sick-pay engine that went in for B41 — the company scheme's steps plus the statutory
+pay on top — over the same window and the same people as every other figure. Not estimated
+from an average day rate: an estimate would give payroll one number and the absence report
+another, and the report is the one quoted in the meeting.
+
+`daysPaid` is lower than `daysLost` wherever somebody is off a scheme or past their
+entitlement. That gap is the explanation of the cost, which is why both are sent.
+
+A company that has not set its schemes up gets zeroes here and its days lost intact, rather
+than an error.
+
+#### `daysByReason` is clinical data
+
+It comes back **only** to a caller who may read medical detail — the same rule `GET /sickness`
+and `GET /sickness/{id}` already apply (edit on the module, with a scope that reaches past
+their own team). For everybody else it is **`null`, not an empty array**: an empty array reads
+as "no absence had a reason recorded", which is a different and untrue statement. Every other
+figure comes back to anybody holding the module, because days and people are not a diagnosis.
+
+#### `byDepartment`
+
+Same field names as the top level, so you can draw a table from either without a second
+mapping. Same three rules as the report summaries in #46:
+
+- Every department the caller can see gets a row, **including the ones with nobody off**. The
+  department that has had no absence at all is the one somebody is looking for, and a missing
+  row reads as a department that does not exist.
+- People in no department get a row of their own, when there are any.
+- So the rows add up to the total above them.
+
+`absenceRatePercent` on a row is against **that department's** headcount, not the company's —
+one person off for a week in a two-person team is a far bigger share than it is company-wide.
+
+22 new tests.
+
+---
+
+### B46.2 · One vacancy's figures
+
+`pipeline` on `GET /vacancies/{id}` (and on the list) gains four fields.
+
+**`reached`** — how many candidates got as far as each stage.
+
+This is a different question from `byStage`, and the difference is the whole of it.
+`byStage` is the **board**: who is in each column now. `reached` is the **funnel**: who ever
+got there. A role whose one candidate has reached Offer has an empty Interview column and has
+interviewed somebody. If your funnel is drawn from `byStage`, it is reporting a company that
+interviews nobody.
+
+- Cumulative, so each step contains the ones after it and the first step is every applicant.
+- Only the stages the role runs — a stage switched off is not one anybody dropped out at.
+- A candidate rejected or withdrawn still counts at every step they got through. That works
+  without a stage history because of a decision made long before this: rejection is a status
+  and not a stage, so a rejected candidate keeps the stage they got to. "Rejected at offer"
+  and "rejected on sight" stay different facts, which is what a funnel is made of.
+
+**`daysToFill`** — from the advert going out to the first offer somebody accepted.
+
+- Measured to the acceptance, not to the start date: a start date is negotiated, and a
+  candidate who says yes in a fortnight and starts in three months took a fortnight to find.
+- A role never advertised — filled internally, or from somebody already known — is measured
+  from the day it was raised. It still took time to fill.
+- **`null` until somebody accepts, which is not zero.** A role still out has no time-to-fill
+  yet, and a zero would drag your average down towards the roles nobody has filled.
+
+**`daysToFirstOffer`** — to the offer going out rather than to the answer. The half of the
+figure a recruiter can act on; the rest is the candidate deciding. Null until one goes out.
+
+**`daysOpen`** — to the day it closed, or to today while it is running. Always answered, so a
+role with no hire yet still reports its age.
+
+`offersSent`, `offersAccepted` and `offersRejected` were already there — those were the parts
+of your ask that existed.
+
+17 unit tests and 5 integration tests.
+
+---
+
+### What is still open on your list
+
+- **B47** — the Action Centre: missing and expired fit notes, and every pending leave request
+  rather than only those starting within 7 days.
+- **B43** — the handover requirement from a company setting rather than job-title matching.
+- **B44** — leave-request warnings sent with the request, with the 75%-of-department limit
+  configurable.
+
+And from further back: **B30** (sickness self-service reads), **B33** (`GET /sickness/{id}/medical`
+recording the view), **B34** (per-person working hours), **B35** (an `expenses` report dataset).
+
+The question from #46 still stands: do you want the shared employee search widened to cover
+job title, or the report given its own exact `jobTitle` filter? We have not guessed.
+
+**No schema change for any of the six.** Every field added is an existing column, a jsonb
+property, or a count.

@@ -233,7 +233,17 @@ public static class ReportCatalogue
                 Text("department", "Department", filterable: true),
                 Text("type", "Leave Type", filterable: true),
                 Date("startDate", "From", filterable: true),
-                Date("endDate", "To"),
+
+                // Both ends filterable, so a year can be asked for. With only a lower
+                // bound the narrowest question anybody could put was "from January
+                // onwards", which on a leave register includes next year's bookings.
+                //
+                // The pair is an overlap window, like the register itself: absence that
+                // began before the window and runs into it is absence inside it. A
+                // request crossing either edge is counted whole, on both the rows and the
+                // totals — clipping it would make the months stop adding up to the total,
+                // and half a request is not a thing anybody took.
+                Date("endDate", "To", filterable: true),
                 Number("days", "Days"),
                 Boolean("isHalfDay", "Half Day"),
                 Text("status", "Status", filterable: true),
@@ -268,6 +278,17 @@ public static class ReportCatalogue
                 Days("daysByMonth", "By month",
                     "Approved days, split across the months a request spans by the days "
                     + "falling in each."),
+
+                // Within each department group, and again across the whole result on
+                // the total. Keyed by employee id rather than name: two people share a
+                // name often enough, and a screen wanting to open the person needs the
+                // id anyway.
+                //
+                // Ordered most-first, because unlike the other two a ranking is the
+                // whole point of this one and a series has no other natural order.
+                Days("daysByPerson", "By person",
+                    "Approved days, most first. Within a department group, the people in "
+                    + "that department."),
             ],
         },
 

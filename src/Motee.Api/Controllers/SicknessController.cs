@@ -59,13 +59,21 @@ public class SicknessController(
     // The figures every sickness screen shows. One read, so the records page,
     // the dashboard tile and the alerts page cannot disagree about how many
     // days the company lost.
+    //
+    // The breakdown by reason comes back only to a caller who may read medical detail —
+    // the same rule the record read applies. Everything else is counts of days and
+    // people, which the module's own permission covers.
     [HttpGet("summary")]
     [ProducesResponseType<SicknessSummaryDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Summary(
-        [FromQuery] DateOnly? from,
+        [FromQuery] SicknessSummaryQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await sickness.SummaryAsync(Caller(), from, cancellationToken));
+        Ok(await sickness.SummaryAsync(
+            query,
+            Caller(),
+            await CanViewMedicalAsync(cancellationToken),
+            cancellationToken));
 
     [HttpGet("alerts")]
     [ProducesResponseType<IReadOnlyList<SicknessAlertDto>>(StatusCodes.Status200OK)]

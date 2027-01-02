@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Approvals;
 using Motee.Application.Common;
@@ -31,6 +32,12 @@ internal sealed class SicknessService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     Authorization.EmployeeReach reach,
+
+    // What the absence cost, which is the one figure on the summary this service has no
+    // business working out itself: it needs earnings, the company's scheme steps and the
+    // statutory floor. Estimating it from a day rate would give payroll one number and
+    // the absence report another.
+    ISickPayService sickPay,
     TimeProvider timeProvider) : ISicknessService
 {
     // Whose absences this caller may see, which no filter on the query can widen.
@@ -232,94 +239,397 @@ internal sealed class SicknessService(
     }
 
     public async Task<SicknessSummaryDto> SummaryAsync(
+        SicknessSummaryQuery query,
         Viewer viewer,
-        DateOnly? from = null,
+        bool canViewMedical = false,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
-        DateOnly start = from ?? DateOnly.MinValue;
+        DateOnly start = query.From ?? DateOnly.MinValue;
+
+        // Today, not the end of time. Without an upper bound an absence booked for next
+        // month counted as an episode now — and its spell length came out negative,
+        // because a spell is measured to today and today is before it started. That
+        // dragged the average down and there was no filter that could exclude it.
+        DateOnly end = query.To ?? today;
 
         // Counted over what the caller may see. "The company lost 40 days" and "my team
         // lost 40 days" are different claims, and these tiles sit above a list that only
         // shows what this caller may see.
-        List<SicknessRecord> records = await CountingAsync(start, today, viewer, cancellationToken);
+        List<SicknessRecord> records = await CountingAsync(
+            start, today, viewer, end, query.DepartmentId, query.BranchId, cancellationToken);
 
         IReadOnlyDictionary<Guid, IReadOnlySet<DayOfWeek>> patterns =
             await PatternsAsync(cancellationToken);
 
+        IReadOnlyDictionary<Guid, Person> people = await PeopleAsync(cancellationToken);
         IReadOnlySet<DateOnly> holidays = await HolidaysAsync(cancellationToken);
         int longTermDays = await LongTermDaysAsync(cancellationToken);
 
-        decimal daysLost = 0m;
-        decimal longDays = 0m;
-        decimal shortDays = 0m;
-        int longCount = 0;
-        int shortCount = 0;
+        // Fit-note status is the one figure that cannot be read off the record, so the
+        // descriptions are needed for it and are keyed back by id rather than recomputed
+        // per department. Medical detail is never wanted here: the breakdown by reason
+        // reads record.Reason directly, under its own check below.
+        Dictionary<Guid, SicknessRecordDto> described =
+            (await DescribeAsync(records, today, canViewMedical: false, cancellationToken))
+                .ToDictionary(record => record.Id);
 
-        foreach (SicknessRecord record in records)
-        {
-            decimal lost = Absences.WorkingDaysLost(
-                record, today, Pattern(patterns, record.EmployeeId), holidays);
-
-            daysLost += lost;
-
-            if (Absences.IsLongTerm(record, today, longTermDays))
+        List<AbsenceFact> facts =
+        [
+            .. records.Select(record => new AbsenceFact
             {
-                longCount++;
-                longDays += lost;
-            }
-            else
+                Record = record,
+                DepartmentId = people.GetValueOrDefault(record.EmployeeId)?.DepartmentId,
+                Lost = Absences.WorkingDaysLost(
+                    record, today, Pattern(patterns, record.EmployeeId), holidays),
+                ByMonth = Absences.WorkingDaysLostByMonth(
+                    record, today, Pattern(patterns, record.EmployeeId), holidays),
+                LongTerm = Absences.IsLongTerm(record, today, longTermDays),
+                FitNoteOutstanding = described.TryGetValue(record.Id, out SicknessRecordDto? shown)
+                    && FitNotes.IsOutstanding(shown.FitNoteStatus),
+                AsOf = today,
+            }),
+        ];
+
+        // The window the rate and the cost are both measured over. Where no start was
+        // asked for it runs from the earliest absence on file, so the denominator covers
+        // the same stretch as the numerator rather than all of recorded time.
+        DateOnly measuredFrom = query.From
+            ?? facts.Select(fact => fact.Record.StartDate).DefaultIfEmpty(end).Min();
+
+        decimal workingDays = WorkingDaysBetween(measuredFrom, end, holidays);
+
+        Headcounts headcount = await HeadcountByDepartmentAsync(
+            query.DepartmentId, query.BranchId, cancellationToken);
+
+        // One call for the whole window, then grouped by department here. Asking the pay
+        // engine once per department would price the same absences again for every row.
+        SickPayPeriodDto priced = await sickPay.ForPeriodAsync(
+            new SickPayPeriodQuery
             {
-                shortCount++;
-                shortDays += lost;
-            }
-        }
+                From = measuredFrom,
+                To = end,
+                DepartmentId = query.DepartmentId,
+                BranchId = query.BranchId,
+            },
+            viewer,
+            cancellationToken);
 
-        int people = records.Select(record => record.EmployeeId).Distinct().Count();
+        IReadOnlyList<DepartmentName> departments = await SummaryDepartmentsAsync(
+            viewer, query.DepartmentId, cancellationToken);
 
-        int headcount = await dbContext.Employees
-            .AsNoTracking()
-            .CountAsync(
-                employee => EmployeeLifecycle.InPost.Contains(employee.Status),
-                cancellationToken);
-
-        decimal averageSpell = records.Count == 0
-            ? 0m
-            : Math.Round(
-                (decimal)records.Sum(record => Absences.SpellLength(record, today)) / records.Count,
-                1,
-                MidpointRounding.AwayFromZero);
-
-        // The denominator is everybody's working days over the period, so the
-        // rate reads as "this share of available time was lost".
-        decimal available = headcount * WorkingDaysBetween(
-            from ?? records.Select(record => record.StartDate).DefaultIfEmpty(today).Min(),
-            today,
-            holidays);
-
-        List<SicknessRecordDto> described =
-            await DescribeAsync(records, today, canViewMedical: false, cancellationToken);
+        Block whole = Figures(
+            facts, priced.People, headcount.Total, workingDays, canViewMedical);
 
         return new SicknessSummaryDto
         {
             AsOf = today,
-            From = from,
-            Episodes = records.Count,
-            People = people,
+            From = query.From,
+            To = query.To,
+            Episodes = whole.Episodes,
+            People = whole.People,
+            DaysLost = whole.DaysLost,
+            AverageSpellDays = whole.AverageSpellDays,
+            AbsenceRatePercent = whole.AbsenceRatePercent,
+            Ongoing = whole.Ongoing,
+            AwaitingApproval = whole.AwaitingApproval,
+            FitNotesOutstanding = whole.FitNotesOutstanding,
+            ReturnToWorkDue = whole.ReturnToWorkDue,
+            LongTerm = whole.LongTerm,
+            ShortTerm = whole.ShortTerm,
+            Currency = priced.Currency,
+            Cost = whole.Cost,
+            DaysByMonth = whole.DaysByMonth,
+            DaysByReason = whole.DaysByReason,
+            ByDepartment =
+            [
+                .. Departmental(
+                    facts, priced.People, headcount, workingDays, departments, canViewMedical),
+            ],
+        };
+    }
+
+    // The same arithmetic for the company and for one department, so a row and the total
+    // above it cannot be worked out two different ways.
+    private Block Figures(
+        IReadOnlyList<AbsenceFact> facts,
+        IReadOnlyList<SickPayPersonDto> priced,
+        int headcount,
+        decimal workingDays,
+        bool canViewMedical)
+    {
+        decimal daysLost = facts.Sum(fact => fact.Lost);
+
+        // The denominator is everybody's working days over the period, so the
+        // rate reads as "this share of available time was lost".
+        decimal available = headcount * workingDays;
+
+        Dictionary<DateOnly, decimal> byMonth = [];
+
+        foreach (MonthDaysLost part in facts.SelectMany(fact => fact.ByMonth))
+        {
+            byMonth[part.Month] = byMonth.GetValueOrDefault(part.Month) + part.Days;
+        }
+
+        return new Block
+        {
+            Episodes = facts.Count,
+            People = facts.Select(fact => fact.Record.EmployeeId).Distinct().Count(),
             DaysLost = Round(daysLost),
-            AverageSpellDays = averageSpell,
+            AverageSpellDays = facts.Count == 0
+                ? 0m
+                : Math.Round(
+                    facts.Sum(fact => (decimal)Absences.SpellLength(fact.Record, fact.AsOf))
+                        / facts.Count,
+                    1,
+                    MidpointRounding.AwayFromZero),
             AbsenceRatePercent = available <= 0m
                 ? 0m
                 : Math.Round(daysLost / available * 100m, 1, MidpointRounding.AwayFromZero),
-            Ongoing = records.Count(record => record.AbsenceState == AbsenceState.Ongoing),
-            AwaitingApproval = records.Count(
-                record => record.ApprovalStatus == SicknessApprovalStatus.AwaitingApproval),
-            FitNotesOutstanding = described.Count(
-                record => FitNotes.IsOutstanding(record.FitNoteStatus)),
-            ReturnToWorkDue = records.Count(record => record.RtwStatus == RtwStatus.Pending),
-            LongTerm = new CountAndDaysDto { Count = longCount, Days = Round(longDays) },
-            ShortTerm = new CountAndDaysDto { Count = shortCount, Days = Round(shortDays) },
+            Ongoing = facts.Count(fact => fact.Record.AbsenceState == AbsenceState.Ongoing),
+            AwaitingApproval = facts.Count(
+                fact => fact.Record.ApprovalStatus == SicknessApprovalStatus.AwaitingApproval),
+            FitNotesOutstanding = facts.Count(fact => fact.FitNoteOutstanding),
+            ReturnToWorkDue = facts.Count(fact => fact.Record.RtwStatus == RtwStatus.Pending),
+            LongTerm = new CountAndDaysDto
+            {
+                Count = facts.Count(fact => fact.LongTerm),
+                Days = Round(facts.Where(fact => fact.LongTerm).Sum(fact => fact.Lost)),
+            },
+            ShortTerm = new CountAndDaysDto
+            {
+                Count = facts.Count(fact => !fact.LongTerm),
+                Days = Round(facts.Where(fact => !fact.LongTerm).Sum(fact => fact.Lost)),
+            },
+            Cost = new SicknessCostDto
+            {
+                CompanyAmount = Round(priced.Sum(line => line.CompanyAmount)),
+                StatutoryAmount = Round(priced.Sum(line => line.StatutoryAmount)),
+                Total = Round(priced.Sum(line => line.CompanyAmount + line.StatutoryAmount)),
+                DaysPaid = Round(priced.Sum(line => line.DaysPaid)),
+            },
+            DaysByMonth =
+            [
+                .. byMonth
+                    .OrderBy(entry => entry.Key)
+                    .Select(entry => new SicknessMonthDto
+                    {
+                        Month = entry.Key.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                        Label = entry.Key.ToString("MMM yyyy", CultureInfo.InvariantCulture),
+                        Days = Round(entry.Value),
+                    }),
+            ],
+
+            // Withheld whole rather than returned empty. An empty list would read as "no
+            // absence had a reason recorded", which is a different and untrue statement.
+            DaysByReason = canViewMedical
+                ?
+                [
+                    .. facts
+                        .GroupBy(fact => fact.Record.Reason)
+                        .Select(group => new SicknessReasonDto
+                        {
+                            Reason = group.Key,
+                            Label = Reasons.Label(group.Key),
+                            Episodes = group.Count(),
+                            Days = Round(group.Sum(fact => fact.Lost)),
+                        })
+                        .OrderByDescending(entry => entry.Days)
+                        .ThenBy(entry => entry.Label, StringComparer.Ordinal),
+                ]
+                : null,
         };
+    }
+
+    // One row per department the caller reaches, plus the people in none when there are
+    // any — the same rule the report summaries follow, so the rows add up to the total
+    // above them and a department that has had no absence at all still appears.
+    private IEnumerable<SicknessDepartmentDto> Departmental(
+        IReadOnlyList<AbsenceFact> facts,
+        IReadOnlyList<SickPayPersonDto> priced,
+        Headcounts headcount,
+        decimal workingDays,
+        IReadOnlyList<DepartmentName> departments,
+        bool canViewMedical)
+    {
+        foreach (DepartmentName department in departments)
+        {
+            yield return Row(
+                department.Id,
+                department.Name,
+                [.. facts.Where(fact => fact.DepartmentId == department.Id)],
+                [.. priced.Where(line => line.DepartmentId == department.Id)],
+                headcount.Of(department.Id));
+        }
+
+        List<AbsenceFact> unassigned = [.. facts.Where(fact => fact.DepartmentId is null)];
+
+        if (unassigned.Count > 0)
+        {
+            yield return Row(
+                null,
+                NoDepartment,
+                unassigned,
+                [.. priced.Where(line => line.DepartmentId is null)],
+                headcount.Of(null));
+        }
+
+        SicknessDepartmentDto Row(
+            Guid? id,
+            string name,
+            IReadOnlyList<AbsenceFact> theirs,
+            IReadOnlyList<SickPayPersonDto> theirCost,
+            int theirHeadcount)
+        {
+            Block block = Figures(
+                theirs, theirCost, theirHeadcount, workingDays, canViewMedical);
+
+            return new SicknessDepartmentDto
+            {
+                DepartmentId = id,
+                Name = name,
+                Episodes = block.Episodes,
+                People = block.People,
+                DaysLost = block.DaysLost,
+                AverageSpellDays = block.AverageSpellDays,
+                AbsenceRatePercent = block.AbsenceRatePercent,
+                Ongoing = block.Ongoing,
+                AwaitingApproval = block.AwaitingApproval,
+                FitNotesOutstanding = block.FitNotesOutstanding,
+                ReturnToWorkDue = block.ReturnToWorkDue,
+                LongTerm = block.LongTerm,
+                ShortTerm = block.ShortTerm,
+                Cost = block.Cost,
+                DaysByMonth = block.DaysByMonth,
+                DaysByReason = block.DaysByReason,
+            };
+        }
+    }
+
+    private const string NoDepartment = "No department";
+
+    // In-post headcount per department, which is the denominator each row's rate is
+    // worked out against. Narrowed the same way the absences are, so a branch-filtered
+    // rate is that branch's people over that branch's absence.
+    private async Task<Headcounts> HeadcountByDepartmentAsync(
+        Guid? departmentId,
+        Guid? branchId,
+        CancellationToken cancellationToken)
+    {
+        IQueryable<Employee> employees = dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => EmployeeLifecycle.InPost.Contains(employee.Status));
+
+        if (departmentId is Guid department)
+        {
+            employees = employees.Where(employee => employee.DepartmentId == department);
+        }
+
+        if (branchId is Guid branch)
+        {
+            employees = employees.Where(employee => employee.BranchId == branch);
+        }
+
+        var counted = await employees
+            .GroupBy(employee => employee.DepartmentId)
+            .Select(group => new { group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+
+        // The people in no department are counted apart rather than under a null key,
+        // because a Guid? is not allowed as a dictionary key.
+        return new Headcounts(
+            counted
+                .Where(row => row.Key is not null)
+                .ToDictionary(row => row.Key!.Value, row => row.Count),
+            counted.Where(row => row.Key is null).Sum(row => row.Count));
+    }
+
+    private async Task<IReadOnlyList<DepartmentName>> SummaryDepartmentsAsync(
+        Viewer viewer,
+        Guid? only,
+        CancellationToken cancellationToken)
+    {
+        IQueryable<Domain.Organisation.Department> departments =
+            dbContext.Departments.AsNoTracking();
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> theirs = reach.DepartmentIdsOf(viewer);
+            departments = departments.Where(department => theirs.Contains(department.Id));
+        }
+
+        if (only is Guid one)
+        {
+            departments = departments.Where(department => department.Id == one);
+        }
+
+        return await departments
+            .OrderBy(department => department.Name)
+            .Select(department => new DepartmentName(department.Id, department.Name))
+            .ToListAsync(cancellationToken);
+    }
+
+    private sealed record DepartmentName(Guid Id, string Name);
+
+    private sealed record Headcounts(IReadOnlyDictionary<Guid, int> ByDepartment, int Unassigned)
+    {
+        public int Total => ByDepartment.Values.Sum() + Unassigned;
+
+        public int Of(Guid? departmentId) => departmentId is Guid id
+            ? ByDepartment.GetValueOrDefault(id)
+            : Unassigned;
+    }
+
+    // One absence with everything derived from it worked out once, because each figure is
+    // needed for the company and again for the department it sits in.
+    private sealed record AbsenceFact
+    {
+        public required SicknessRecord Record { get; init; }
+
+        public required Guid? DepartmentId { get; init; }
+
+        public required decimal Lost { get; init; }
+
+        public required IReadOnlyList<MonthDaysLost> ByMonth { get; init; }
+
+        public required bool LongTerm { get; init; }
+
+        public required bool FitNoteOutstanding { get; init; }
+
+        // The day an ongoing spell is measured to. Carried rather than passed alongside,
+        // so the average cannot be taken against a different today from the days lost.
+        public required DateOnly AsOf { get; init; }
+    }
+
+    private sealed record Block
+    {
+        public required int Episodes { get; init; }
+
+        public required int People { get; init; }
+
+        public required decimal DaysLost { get; init; }
+
+        public required decimal AverageSpellDays { get; init; }
+
+        public required decimal AbsenceRatePercent { get; init; }
+
+        public required int Ongoing { get; init; }
+
+        public required int AwaitingApproval { get; init; }
+
+        public required int FitNotesOutstanding { get; init; }
+
+        public required int ReturnToWorkDue { get; init; }
+
+        public required CountAndDaysDto LongTerm { get; init; }
+
+        public required CountAndDaysDto ShortTerm { get; init; }
+
+        public required SicknessCostDto Cost { get; init; }
+
+        public required IReadOnlyList<SicknessMonthDto> DaysByMonth { get; init; }
+
+        public IReadOnlyList<SicknessReasonDto>? DaysByReason { get; init; }
     }
 
     public async Task<IReadOnlyList<SicknessAlertDto>> AlertsAsync(
@@ -329,7 +639,7 @@ internal sealed class SicknessService(
         DateOnly today = await TodayAsync(cancellationToken);
 
         List<SicknessRecord> records = await CountingAsync(
-            DateOnly.MinValue, today, viewer, cancellationToken);
+            DateOnly.MinValue, today, viewer, cancellationToken: cancellationToken);
 
         List<SicknessRecordDto> described =
             await DescribeAsync(records, today, canViewMedical: false, cancellationToken);
@@ -1099,17 +1409,56 @@ internal sealed class SicknessService(
             && (record.EndDate ?? today) >= start);
     }
 
+    // The records the figures are counted from: approved, or awaiting a decision, and
+    // overlapping the window.
+    //
+    // `to`, `departmentId` and `branchId` are null for the alerts read, which is about
+    // everything outstanding rather than a period — narrowing it would hide a fit note
+    // that is owed on an absence outside whatever window somebody last looked at.
     private async Task<List<SicknessRecord>> CountingAsync(
         DateOnly from,
         DateOnly today,
         Viewer viewer,
-        CancellationToken cancellationToken) =>
-        await Narrow(dbContext.SicknessRecords.AsNoTracking(), viewer)
-            .Where(record =>
-                (record.ApprovalStatus == SicknessApprovalStatus.AwaitingApproval
-                    || record.ApprovalStatus == SicknessApprovalStatus.Approved)
-                && (record.EndDate ?? today) >= from)
-            .ToListAsync(cancellationToken);
+        DateOnly? to = null,
+        Guid? departmentId = null,
+        Guid? branchId = null,
+        CancellationToken cancellationToken = default)
+    {
+        IQueryable<SicknessRecord> records =
+            Narrow(dbContext.SicknessRecords.AsNoTracking(), viewer)
+                .Where(record =>
+                    (record.ApprovalStatus == SicknessApprovalStatus.AwaitingApproval
+                        || record.ApprovalStatus == SicknessApprovalStatus.Approved)
+                    && (record.EndDate ?? today) >= from);
+
+        if (to is DateOnly end)
+        {
+            records = records.Where(record => record.StartDate <= end);
+        }
+
+        // Against the employee rather than the record, because an absence does not carry
+        // either — and the department somebody is in now is the one the figures are
+        // about, the same way the leave breakdown reads it.
+        if (departmentId is Guid department)
+        {
+            IQueryable<Guid> inDepartment = dbContext.Employees
+                .Where(employee => employee.DepartmentId == department)
+                .Select(employee => employee.Id);
+
+            records = records.Where(record => inDepartment.Contains(record.EmployeeId));
+        }
+
+        if (branchId is Guid branch)
+        {
+            IQueryable<Guid> inBranch = dbContext.Employees
+                .Where(employee => employee.BranchId == branch)
+                .Select(employee => employee.Id);
+
+            records = records.Where(record => inBranch.Contains(record.EmployeeId));
+        }
+
+        return await records.ToListAsync(cancellationToken);
+    }
 
     private async Task<List<SicknessRecordDto>> DescribeAsync(
         IReadOnlyList<SicknessRecord> records,

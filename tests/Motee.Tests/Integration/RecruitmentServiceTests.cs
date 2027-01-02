@@ -529,6 +529,131 @@ public class RecruitmentServiceTests(PostgresFixture fixture)
         Assert.Equal(2, pipeline.ByStage[CandidateStage.Applicants]);
     }
 
+    // ── the funnel and the clock on a hire ──────────────────────────────────
+
+    // The board and the funnel are different questions, and the screen was drawing the
+    // funnel from the board. A role whose one candidate has reached Offer has an empty
+    // Interview column and has still interviewed somebody.
+    [SkippableFact]
+    public async Task TheBoardCountsWhoIsThereNowAndTheFunnelCountsWhoGotThere()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await candidates.MoveAsync(chidi, CandidateStage.Interview);
+        await ScoreAsync(provider, chidi);
+        await candidates.MoveAsync(chidi, CandidateStage.Interviewed);
+        await candidates.MoveAsync(chidi, CandidateStage.Offer);
+
+        PipelineCountsDto pipeline =
+            (await Resolve<IVacancyService>(provider).GetAsync(id))!.Pipeline;
+
+        Assert.Equal(0, pipeline.ByStage[CandidateStage.Interview]);
+        Assert.Equal(1, pipeline.ByStage[CandidateStage.Offer]);
+
+        Assert.Equal(1, pipeline.Reached[CandidateStage.Applicants]);
+        Assert.Equal(1, pipeline.Reached[CandidateStage.Interview]);
+        Assert.Equal(1, pipeline.Reached[CandidateStage.Interviewed]);
+        Assert.Equal(1, pipeline.Reached[CandidateStage.Offer]);
+        Assert.Equal(0, pipeline.Reached[CandidateStage.Hired]);
+    }
+
+    // A rejected candidate keeps the stage they got to, which is the decision the funnel
+    // leans on — "rejected at offer" and "rejected on sight" stay apart.
+    [SkippableFact]
+    public async Task SomebodyTurnedDownAtInterviewStillCountsAsHavingInterviewed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        await ApplyAsync(provider, id, "Dupe");
+        await candidates.MoveAsync(chidi, CandidateStage.Interview);
+        await candidates.RejectAsync(chidi, "Not enough experience.");
+
+        PipelineCountsDto pipeline =
+            (await Resolve<IVacancyService>(provider).GetAsync(id))!.Pipeline;
+
+        Assert.Equal(2, pipeline.Reached[CandidateStage.Applicants]);
+        Assert.Equal(1, pipeline.Reached[CandidateStage.Interview]);
+    }
+
+    // A stage the role does not run is not a step anybody dropped out at.
+    [SkippableFact]
+    public async Task TheFunnelOnlyHasTheStepsTheRoleRuns()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await OpenAsync(provider, Vacancy(stages:
+            [CandidateStage.Applicants, CandidateStage.Offer, CandidateStage.Hired]));
+
+        await ApplyAsync(provider, id);
+
+        PipelineCountsDto pipeline =
+            (await Resolve<IVacancyService>(provider).GetAsync(id))!.Pipeline;
+
+        Assert.DoesNotContain(CandidateStage.Interview, pipeline.Reached.Keys);
+        Assert.Equal(1, pipeline.Reached[CandidateStage.Applicants]);
+    }
+
+    [SkippableFact]
+    public async Task TimeToFillRunsFromPublishingToTheOfferBeingAccepted()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ICandidateService candidates = Resolve<ICandidateService>(provider);
+
+        Guid id = await OpenAsync(provider);
+        Guid chidi = await ApplyAsync(provider, id);
+
+        _clock.Advance(TimeSpan.FromDays(30));
+
+        await candidates.MoveAsync(chidi, CandidateStage.Interview);
+        await ScoreAsync(provider, chidi);
+        await candidates.MoveAsync(chidi, CandidateStage.Interviewed);
+        await candidates.MoveAsync(chidi, CandidateStage.Offer);
+        await AcceptAsync(provider, chidi);
+
+        PipelineCountsDto pipeline =
+            (await Resolve<IVacancyService>(provider).GetAsync(id))!.Pipeline;
+
+        Assert.Equal(30, pipeline.DaysToFill);
+        Assert.Equal(30, pipeline.DaysToFirstOffer);
+        Assert.Equal(30, pipeline.DaysOpen);
+    }
+
+    // Null, not zero: a role still out has no time-to-fill yet, and zero would drag an
+    // average down towards the roles nobody has filled. Its age still reports.
+    [SkippableFact]
+    public async Task ARoleNobodyHasAcceptedReportsItsAgeAndNoTimeToFill()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await OpenAsync(provider);
+        await ApplyAsync(provider, id);
+
+        _clock.Advance(TimeSpan.FromDays(12));
+
+        PipelineCountsDto pipeline =
+            (await Resolve<IVacancyService>(provider).GetAsync(id))!.Pipeline;
+
+        Assert.Null(pipeline.DaysToFill);
+        Assert.Null(pipeline.DaysToFirstOffer);
+        Assert.Equal(12, pipeline.DaysOpen);
+    }
+
     // ── candidates ──────────────────────────────────────────────────────────
 
     [SkippableFact]

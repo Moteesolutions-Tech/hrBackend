@@ -771,7 +771,8 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(
             provider, Illness(employeeId: _deleId, start: "2026-06-08", end: "2026-06-09"));
 
-        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(Viewer.Everything, new DateOnly(2026, 6, 1));
+        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(
+            new SicknessSummaryQuery { From = new DateOnly(2026, 6, 1) }, Viewer.Everything);
 
         Assert.Equal(2, summary.Episodes);
         Assert.Equal(2, summary.People);
@@ -791,7 +792,8 @@ public class SicknessServiceTests(PostgresFixture fixture)
 
         await Sickness(provider).RejectAsync(record.Id, "No contact, no evidence");
 
-        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(Viewer.Everything, new DateOnly(2026, 6, 1));
+        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(
+            new SicknessSummaryQuery { From = new DateOnly(2026, 6, 1) }, Viewer.Everything);
 
         Assert.Equal(0, summary.Episodes);
         Assert.Equal(0m, summary.DaysLost);
@@ -807,7 +809,8 @@ public class SicknessServiceTests(PostgresFixture fixture)
         await ReportedAsync(
             provider, Illness(employeeId: _deleId, start: "2026-06-08", end: "2026-06-09"));
 
-        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(Viewer.Everything, new DateOnly(2026, 4, 1));
+        SicknessSummaryDto summary = await Sickness(provider).SummaryAsync(
+            new SicknessSummaryQuery { From = new DateOnly(2026, 4, 1) }, Viewer.Everything);
 
         Assert.Equal(1, summary.LongTerm.Count);
         Assert.Equal(1, summary.ShortTerm.Count);

@@ -55,9 +55,14 @@ public interface ISicknessService
     // The figures every sickness screen shows. One read, so the records page,
     // the dashboard tile and the alerts page cannot disagree about how many
     // days the company lost.
+    // canViewMedical decides one thing only: whether the breakdown by reason comes back
+    // at all. Every other figure is a count of days and people, which the module's own
+    // permission already covers. The same rule the record read applies — see
+    // SicknessRecordDto.MedicalDetailWithheld.
     Task<SicknessSummaryDto> SummaryAsync(
+        SicknessSummaryQuery query,
         Viewer viewer,
-        DateOnly? from = null,
+        bool canViewMedical = false,
         CancellationToken cancellationToken = default);
 
     // What needs chasing: fit notes outstanding, return-to-works overdue,
@@ -291,11 +296,32 @@ public sealed record SicknessQuery : PagedQuery
     public string? Search { get; init; }
 }
 
+// What the figures are asked about. Both ends of the window, and the two ways a company
+// divides itself up.
+//
+// The window is an overlap, like the register: a spell that began in December and ran
+// into January is January absence. A spell crossing either edge is counted whole — the
+// figures are about absences, and half an absence is not one.
+public sealed record SicknessSummaryQuery
+{
+    public DateOnly? From { get; init; }
+
+    // Defaults to today. A window with no end would report next month's booked
+    // appointments as absence already lost.
+    public DateOnly? To { get; init; }
+
+    public Guid? DepartmentId { get; init; }
+
+    public Guid? BranchId { get; init; }
+}
+
 public sealed record SicknessSummaryDto
 {
     public required DateOnly AsOf { get; init; }
 
     public DateOnly? From { get; init; }
+
+    public DateOnly? To { get; init; }
 
     public required int Episodes { get; init; }
 
@@ -321,6 +347,32 @@ public sealed record SicknessSummaryDto
     public required CountAndDaysDto LongTerm { get; init; }
 
     public required CountAndDaysDto ShortTerm { get; init; }
+
+    // ── added for the figures the absence screens draw ──────────────────────
+
+    // The company's currency, once, rather than on every amount below it.
+    public required string Currency { get; init; }
+
+    // What the absence actually cost, from the sick-pay engine rather than estimated
+    // from a day rate: company scheme pay plus the statutory pay on top of it, over the
+    // same window and the same people as every figure above. An estimate from an average
+    // salary would be a different number from the one payroll is given, and a cost
+    // report that disagrees with payroll is worse than none.
+    public required SicknessCostDto Cost { get; init; }
+
+    // Every month an absence touches, in order. Sums to DaysLost, because it is the same
+    // walk bucketed as it goes.
+    public required IReadOnlyList<SicknessMonthDto> DaysByMonth { get; init; }
+
+    // Null, not empty, for a caller who may not read medical detail — the same rule the
+    // record read applies, and empty would read as "no absence had a reason recorded".
+    public IReadOnlyList<SicknessReasonDto>? DaysByReason { get; init; }
+
+    // The same figures again, one row per department the caller can see, plus the people
+    // in none when there are any. Departments with nobody off are kept at zero: the
+    // department that has had no absence at all is the one somebody is looking for, and
+    // a missing row reads as a department that does not exist.
+    public required IReadOnlyList<SicknessDepartmentDto> ByDepartment { get; init; }
 }
 
 public sealed record CountAndDaysDto
@@ -328,6 +380,83 @@ public sealed record CountAndDaysDto
     public required int Count { get; init; }
 
     public required decimal Days { get; init; }
+}
+
+public sealed record SicknessCostDto
+{
+    // Paid by the company's own scheme.
+    public required decimal CompanyAmount { get; init; }
+
+    // Statutory pay on top of it, not gross statutory pay — see SickPayDayDto.
+    public required decimal StatutoryAmount { get; init; }
+
+    public required decimal Total { get; init; }
+
+    // Working days that attracted pay from a scheme step, at any rate including 0%.
+    // Lower than DaysLost wherever somebody is off a scheme or past their entitlement,
+    // which is the gap that explains the cost.
+    public required decimal DaysPaid { get; init; }
+}
+
+public sealed record SicknessMonthDto
+{
+    // "2026-03", sortable as text.
+    public required string Month { get; init; }
+
+    // "Mar 2026", for an axis.
+    public required string Label { get; init; }
+
+    public required decimal Days { get; init; }
+}
+
+public sealed record SicknessReasonDto
+{
+    public required SicknessReason Reason { get; init; }
+
+    public required string Label { get; init; }
+
+    public required int Episodes { get; init; }
+
+    public required decimal Days { get; init; }
+}
+
+// One department's figures, named exactly as the top level names them so a table can be
+// drawn from either without a second mapping.
+public sealed record SicknessDepartmentDto
+{
+    // Null for the people in no department.
+    public Guid? DepartmentId { get; init; }
+
+    public required string Name { get; init; }
+
+    public required int Episodes { get; init; }
+
+    public required int People { get; init; }
+
+    public required decimal DaysLost { get; init; }
+
+    public required decimal AverageSpellDays { get; init; }
+
+    // Against this department's own headcount, not the company's.
+    public required decimal AbsenceRatePercent { get; init; }
+
+    public required int Ongoing { get; init; }
+
+    public required int AwaitingApproval { get; init; }
+
+    public required int FitNotesOutstanding { get; init; }
+
+    public required int ReturnToWorkDue { get; init; }
+
+    public required CountAndDaysDto LongTerm { get; init; }
+
+    public required CountAndDaysDto ShortTerm { get; init; }
+
+    public required SicknessCostDto Cost { get; init; }
+
+    public required IReadOnlyList<SicknessMonthDto> DaysByMonth { get; init; }
+
+    public IReadOnlyList<SicknessReasonDto>? DaysByReason { get; init; }
 }
 
 public enum SicknessAlertKind

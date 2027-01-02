@@ -249,6 +249,7 @@ public static class DependencyInjection
         services.AddScoped<
             Application.Checklists.IChecklistService, Checklists.ChecklistService>();
         services.AddScoped<Checklists.ChecklistSeeder>();
+        services.AddScoped<Work.TaskNotices>();
         services.AddScoped<Application.Work.ITaskService, Work.TaskService>();
         services.AddScoped<
             Application.Recognition.IKudosService, Recognition.KudosService>();
