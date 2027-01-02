@@ -466,6 +466,11 @@ public sealed record EmployeeListItemDto
 
     public string? CountryOfEmployment { get; init; }
 
+    // The state or region of their home address. On the row rather than as a separate
+    // count, because the Workforce Lens groups by it and a count cannot be filtered,
+    // drilled into or exported beside the people it counted.
+    public string? State { get; init; }
+
     // The date, not an age. An age is a figure that is wrong the day after it is read,
     // and the bands a screen draws are the screen's own question — sending the date
     // keeps one answer rather than two that drift apart on somebody's birthday.

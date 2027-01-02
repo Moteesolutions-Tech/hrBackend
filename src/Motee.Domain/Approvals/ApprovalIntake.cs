@@ -67,6 +67,12 @@ public static class ApprovalIntake
         ApprovalDocumentTypes.SicknessAbsence,
         ApprovalDocumentTypes.SalaryChange,
         ApprovalDocumentTypes.OffboardingClearance,
+
+        // Missed when this list was written, although BranchMoveService has always
+        // started its own chains. A branch move raised from the general form made an
+        // approval about a transfer that was not happening, and approving it moved
+        // nobody — the posting only changes through the branch-move record.
+        ApprovalDocumentTypes.BranchMove,
     ];
 
     public static bool IsModuleDriven(string? documentType) =>

@@ -1373,4 +1373,156 @@ public class SicknessServiceTests(PostgresFixture fixture)
 
         await seed.SaveChangesAsync();
     }
+
+    // ── saving an absence must not erase what they wrote ─────────────────────
+    //
+    // Found by the frontend reading the code. Their own words stopped coming back from
+    // every read when the audited endpoint took over, so a screen that reads an absence,
+    // changes a date and sends the rest back as it found it would send that field empty —
+    // and the save would dutifully clear it. Nothing would notice: the field is not on the
+    // response either, so the screen would show exactly what it showed before.
+
+    [SkippableFact]
+    public async Task AnUpdateThatSaysNothingAboutTheWrittenReasonKeepsIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(provider, Illness());
+
+        // The round-trip a screen makes: everything it was given back, and that field
+        // absent because no read returns it.
+        SicknessResult saved = await Sickness(provider).UpdateAsync(
+            record.Id,
+            Illness(end: "2026-07-01", detail: null));
+
+        Assert.True(saved.Succeeded, saved.Outcome.ToString());
+
+        // The date moved.
+        Assert.Equal(new DateOnly(2026, 7, 1), saved.Record!.EndDate);
+
+        // The words did not.
+        Assert.True(saved.Record.HasReasonDetail);
+
+        Assert.Equal(
+            "Streaming cold, lost my voice",
+            (await Sickness(provider).MedicalDetailAsync(record.Id, Viewer.Everything))!
+                .ReasonDetail);
+    }
+
+    // Clearing it has to stay possible, or somebody who wrote something by mistake about
+    // their own health cannot take it back.
+    [SkippableFact]
+    public async Task ButAnEmptyOneOnPurposeStillClearsIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(provider, Illness());
+
+        SicknessResult saved = await Sickness(provider).UpdateAsync(
+            record.Id,
+            Illness(detail: ""));
+
+        Assert.True(saved.Succeeded, saved.Outcome.ToString());
+        Assert.False(saved.Record!.HasReasonDetail);
+
+        Assert.Null(
+            (await Sickness(provider).MedicalDetailAsync(record.Id, Viewer.Everything))!
+                .ReasonDetail);
+    }
+
+    // And a new absence reported with nothing written still has nothing written — the
+    // keep-what-is-there rule is about updates, where there is something to keep.
+    [SkippableFact]
+    public async Task AndReportingOneWithNothingWrittenIsUnchanged()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(provider, Illness(detail: null));
+
+        Assert.False(record.HasReasonDetail);
+    }
+
+    // ── telling the company they are back ────────────────────────────────────
+    //
+    // The person who knows is the person who returned. Until now it needed Edit on the
+    // whole register, so the absence sat reading as ongoing — which is what drives the
+    // chasing, the fit-note reminders and the sick-pay figures.
+
+    [SkippableFact]
+    public async Task SomebodyCanRecordTheirOwnReturn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(
+            provider, Illness(start: "2026-06-08"));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        SicknessResult back = await Sickness(provider).ReturnMineAsync(
+            record.Id,
+            new ReturnRequest
+            {
+                LastSickDay = new DateOnly(2026, 6, 10),
+                ReturnDate = new DateOnly(2026, 6, 11),
+            });
+
+        Assert.True(back.Succeeded, back.Outcome.ToString());
+        Assert.Equal(new DateOnly(2026, 6, 10), back.Record!.EndDate);
+        Assert.Equal(AbsenceState.Returned, back.Record.AbsenceState);
+    }
+
+    // Closing the absence is all they may do. Recording their own return-to-work
+    // interview as held is the one thing self-service must not allow, so there is no
+    // mine/{id}/return-to-work at all — this pins that the opening route does not
+    // complete it on the way past.
+    [SkippableFact]
+    public async Task AndTheReturnToWorkIsStillOwedAfterwards()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(
+            provider, Illness(start: "2026-06-01"));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        SicknessResult back = await Sickness(provider).ReturnMineAsync(
+            record.Id,
+            new ReturnRequest
+            {
+                LastSickDay = new DateOnly(2026, 6, 12),
+                ReturnDate = new DateOnly(2026, 6, 15),
+            });
+
+        Assert.True(back.Succeeded, back.Outcome.ToString());
+        Assert.False(back.Record!.ReturnToWork.InterviewHeld);
+        Assert.NotEqual(RtwStatus.Completed, back.Record.ReturnToWork.Status);
+    }
+
+    [SkippableFact]
+    public async Task ButNotSomebodyElsesReturn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto theirs = await ReportedAsync(
+            provider, Illness(employeeId: _deleId, start: "2026-06-08"));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        SicknessResult back = await Sickness(provider).ReturnMineAsync(
+            theirs.Id,
+            new ReturnRequest { LastSickDay = new DateOnly(2026, 6, 10) });
+
+        // Not found rather than refused: naming an absence somebody may not touch
+        // already tells them it exists.
+        Assert.Equal(SicknessOutcome.NotFound, back.Outcome);
+
+        Assert.Null(
+            (await Sickness(provider).GetAsync(theirs.Id, Viewer.Everything))!.EndDate);
+    }
 }

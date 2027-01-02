@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Motee.Domain.Approvals;
 
 namespace Motee.Tests.Unit;
@@ -29,8 +30,108 @@ public class ApprovalIntakeTests
     // one was to type the last day and the reason into the intake form by hand — beside
     // a record that already held both.
     [InlineData("offboarding_clearance")]
+
+    // Missed when the list was written, and found by the frontend reading the code
+    // rather than by anything here — which is what the check below is for.
+    [InlineData("branch_move")]
     public void AModuleDrivenTypeCannotBeRaisedFromIntake(string documentType) =>
         Assert.True(ApprovalIntake.IsModuleDriven(documentType));
+
+    // A type a module starts chains for, and that can still be raised by hand on purpose.
+    //
+    // One member, and it has to be argued for rather than assumed. A job requisition is
+    // meaningful both ways round: recruitment asks for a vacancy to be signed off, and
+    // somebody with no vacancy yet asks for the headcount itself — and for the second the
+    // approval IS the record, which is why it has intake fields.
+    //
+    // branch_move is the counter-example and the reason this set is not simply "whatever
+    // is convenient": approving a hand-raised branch move moves nobody, because the
+    // posting only changes through the branch-move record. An approval nothing acts on is
+    // not a lighter version of the real thing, it is a row that lies.
+    private static readonly HashSet<string> RaisableAnyway =
+        new(StringComparer.Ordinal) { "JobRequisition" };
+
+    // The module-driven list is written by hand, and a hand-kept list of "which modules
+    // start their own chains" is wrong the moment a module starts one and nobody
+    // remembers. That is exactly how branch_move was missed: BranchMoveService has always
+    // called StartAsync, the list never said so, and the general intake form happily
+    // raised an approval about a transfer that was not happening — found by the frontend
+    // reading the code, not by anything here.
+    //
+    // So this reads the source instead. Every document type named beside a chain being
+    // started must be classified: either module-driven, or argued for above. A module
+    // that starts chains for a type nobody has thought about fails here.
+    [Fact]
+    public void EveryTypeAModuleStartsAChainForIsClassified()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+
+        while (directory is not null
+            && !Directory.Exists(Path.Combine(directory.FullName, "src", "Motee.Infrastructure")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+
+        string[] files = Directory.GetFiles(
+            Path.Combine(directory.FullName, "src", "Motee.Infrastructure"),
+            "*.cs",
+            SearchOption.AllDirectories);
+
+        Assert.NotEmpty(files);
+
+        // "DocumentType = ApprovalDocumentTypes.Something", which is how a chain is
+        // started everywhere in this codebase.
+        Regex pattern = new(
+            @"DocumentType\s*=\s*ApprovalDocumentTypes\.(\w+)", RegexOptions.Compiled);
+
+        HashSet<string> started = new(StringComparer.Ordinal);
+
+        foreach (string file in files)
+        {
+            // The seeder names every type there is a default template for, raisable ones
+            // included, so it is not evidence that a module starts the chain.
+            if (Path.GetFileName(file) == "ApprovalTemplateSeeder.cs")
+            {
+                continue;
+            }
+
+            foreach (Match match in pattern.Matches(File.ReadAllText(file)))
+            {
+                started.Add(match.Groups[1].Value);
+            }
+        }
+
+        Assert.NotEmpty(started);
+
+        List<string> missing = [];
+
+        foreach (string name in started)
+        {
+            string? value = typeof(ApprovalDocumentTypes)
+                .GetField(name)?
+                .GetValue(null) as string;
+
+            Assert.NotNull(value);
+
+            if (!ApprovalIntake.IsModuleDriven(value) && !RaisableAnyway.Contains(name))
+            {
+                missing.Add($"{name} (\"{value}\")");
+            }
+        }
+
+        Assert.True(
+            missing.Count == 0,
+            $"A module starts a chain for these, but the intake form would still let "
+            + $"somebody raise one by hand: {string.Join(", ", missing)}. Add them to "
+            + $"ApprovalIntake.ModuleDriven, or to RaisableAnyway above with the reason "
+            + $"raising one by hand still does something.");
+
+        // And the exemption list has to stay honest: a name on it that no module starts
+        // a chain for any more is a note about code that has gone.
+        Assert.Subset(started, RaisableAnyway);
+    }
 
     // The ones that are still decorative. Intake is what makes them work, because for
     // these the approval is the record.
