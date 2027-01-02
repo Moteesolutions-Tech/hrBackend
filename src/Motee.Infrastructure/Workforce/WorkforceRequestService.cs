@@ -234,7 +234,10 @@ internal sealed class WorkforceRequestService(
             // exists but its first step resolves to nobody, and telling somebody to
             // go and configure a route they already have sends them the wrong way.
             return WorkforceRequestResult.Failed(
-                WorkforceRequestOutcome.CouldNotStartApproval, started.Reason);
+                ApprovalStartFailures.NeedsSignature(started.Outcome)
+                    ? WorkforceRequestOutcome.SignatureRequired
+                    : WorkforceRequestOutcome.CouldNotStartApproval,
+                started.Reason);
         }
 
         DateTimeOffset now = timeProvider.GetUtcNow();

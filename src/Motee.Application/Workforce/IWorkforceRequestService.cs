@@ -187,6 +187,11 @@ public enum WorkforceRequestOutcome
     // configured for workforce requests in this tenant.
     CouldNotStartApproval,
 
+    // The chain asks the person raising the request to sign a declaration and none was
+    // sent. Separate from CouldNotStartApproval because the two need opposite answers:
+    // that one means ask an administrator, and this one means sign and send it again.
+    SignatureRequired,
+
     // The vacancy could not be created from the approved request.
     CouldNotCreateVacancy,
 

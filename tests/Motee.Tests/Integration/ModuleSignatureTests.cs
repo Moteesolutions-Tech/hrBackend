@@ -6,13 +6,19 @@ using Motee.Application.Employees;
 using Motee.Application.Expenses;
 using Motee.Application.Files;
 using Motee.Application.Leave;
+using Motee.Application.Loans;
+using Motee.Application.Offboarding;
 using Motee.Application.Organisation;
+using Motee.Application.Sickness;
 using Motee.Domain.Approvals;
 using Motee.Domain.Employees;
 using Motee.Domain.Expenses;
 using Motee.Domain.Files;
 using Motee.Domain.Leave;
+using Motee.Domain.Loans;
+using Motee.Domain.Offboarding;
 using Motee.Domain.Organisation;
+using Motee.Domain.Sickness;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
 
@@ -163,7 +169,11 @@ public class ModuleSignatureTests(PostgresFixture fixture)
         ExpenseResult refused = await claims.SubmitAsync(id);
 
         Assert.False(refused.Succeeded);
-        Assert.Equal(ExpenseOutcome.NoApprovalChain, refused.Outcome);
+
+        // SignatureRequired rather than NoApprovalChain, which is what this used to
+        // report. The chain exists; it asked for something. Telling the claimant there
+        // was no chain sent them to check a workflow they had no part in configuring.
+        Assert.Equal(ExpenseOutcome.SignatureRequired, refused.Outcome);
         Assert.Contains("signed", refused.Reason!, StringComparison.OrdinalIgnoreCase);
 
         Guid signature = await SignatureAsync(provider);
@@ -173,6 +183,345 @@ public class ModuleSignatureTests(PostgresFixture fixture)
         Assert.True(submitted.Succeeded, $"{submitted.Outcome} / {submitted.Reason}");
         Assert.Equal(ExpenseStatus.Submitted, submitted.Claim!.Status);
         Assert.Equal(signature, submitted.Claim.Review!.SubmitterSignatureFileId);
+    }
+
+    // ── turning it back off ─────────────────────────────────────────────────
+    //
+    // Reported from the frontend: PUT /approval-templates/{id} with the three signature
+    // flags false answers 200 and signing stays on. Written to find out whether the
+    // update is the thing at fault, because the alternative — a second template holding
+    // the default for the same type — looks identical from outside and is fixed in a
+    // completely different place.
+
+    [SkippableFact]
+    public async Task SigningCanBeTurnedBackOffOnceItIsOn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LeaveRequest);
+
+        Assert.False((await BookAsync(provider)).Succeeded);
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LeaveRequest, signs: false);
+
+        IApprovalTemplateService templates = Resolve<IApprovalTemplateService>(provider);
+
+        ApprovalTemplateDto template = Assert.Single(
+            await templates.ListAsync(ApprovalDocumentTypes.LeaveRequest));
+
+        // Read back off, which is the half the client can see.
+        Assert.False(template.Signatures.SubmitterSigns);
+        Assert.False(template.Signatures.ReviewerSigns);
+        Assert.False(template.Signatures.PlaceOnDocument);
+
+        // And off in the engine, which is the half that matters. A 200 with the flag
+        // still in force is the complaint.
+        LeaveRequestResult booked = await BookAsync(provider);
+
+        Assert.True(booked.Succeeded, $"{booked.Outcome} / {booked.Reason}");
+    }
+
+    // The same bug, the other rule set. Nobody reported this one, which is the reason to
+    // test it: "attachments required" was equally unturnoffable, because it is the same
+    // three lines of mapping over a different owned record.
+    [SkippableFact]
+    public async Task AndSoCanARequiredAttachment()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IApprovalTemplateService templates = Resolve<IApprovalTemplateService>(provider);
+
+        Guid id = Assert.Single(
+            await templates.ListAsync(ApprovalDocumentTypes.LeaveRequest)).Id;
+
+        Assert.True((await templates.UpdateAsync(id, Chain(
+            attachments: new AttachmentRules { Allowed = true, Required = true }))).Succeeded);
+
+        Assert.True(
+            (await templates.GetAsync(id))!.Attachments.Required);
+
+        Assert.True((await templates.UpdateAsync(id, Chain(
+            attachments: AttachmentRules.None))).Succeeded);
+
+        ApprovalTemplateDto off = (await templates.GetAsync(id))!;
+
+        Assert.False(off.Attachments.Required);
+        Assert.False(off.Attachments.Allowed);
+    }
+
+    // The other way the same symptom arises, and the one nothing about the update would
+    // fix: two templates for the type, the edited one not the default. The engine reads
+    // the default, so turning signing off on the other changes nothing — correctly.
+    [SkippableFact]
+    public async Task ASecondTemplateIsNotTheOneTheEngineReads()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LeaveRequest);
+
+        IApprovalTemplateService templates = Resolve<IApprovalTemplateService>(provider);
+
+        ApprovalTemplateResult spare = await templates.CreateAsync(new ApprovalTemplateRequest
+        {
+            DocumentType = ApprovalDocumentTypes.LeaveRequest,
+            Name = "Spare route",
+            IsDefault = false,
+            Signatures = SignatureRules.None,
+            Steps =
+            [
+                new ApprovalTemplateStepRequest
+                {
+                    Label = "Line manager",
+                    Approver = ApproverResolver.LineManager,
+                    Required = true,
+                },
+            ],
+        });
+
+        Assert.True(spare.Succeeded, spare.Outcome.ToString());
+
+        // The spare asks for no signature and the default still does, so the booking is
+        // still refused. Whoever edited the spare saw a 200 and no change in behaviour.
+        Assert.False((await BookAsync(provider)).Succeeded);
+    }
+
+    // ── the modules that swallowed the refusal ──────────────────────────────
+    //
+    // Reported from the frontend: with "the submitter must sign" on, a loan, an absence
+    // and an exit were all saved anyway and the answer came back a success. Nobody was
+    // told a signature was wanted, and the record went on to be decided by hand — which
+    // is the exact bypass the setting exists to prevent. "Every loan must be signed"
+    // had become "every loan must be signed unless you leave the signature out".
+    //
+    // Three different ways of swallowing it, one cause: each treated every failure to
+    // start a chain as "this company has not configured one". That fallback is right —
+    // see ApprovalStartFailures — for a missing template or a step that resolves to
+    // nobody, because an administrator has to fix those and the person submitting
+    // cannot. A missing declaration is the opposite.
+
+    [SkippableFact]
+    public async Task ALoanIsRefusedRatherThanRecordedWhenItShouldHaveBeenSigned()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LoanRequest);
+
+        LoanResult asked = await Resolve<ILoanService>(provider).RequestAsync(Loan());
+
+        Assert.Equal(LoanOutcome.SignatureRequired, asked.Outcome);
+
+        // The whole point: nothing on the register. It used to answer 201 with the loan
+        // in it and no approval behind it.
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Empty(await read.EmployeeLoans.ToListAsync());
+    }
+
+    [SkippableFact]
+    public async Task AndTheLoanIsRecordedWhenTheRequestCarriesASignature()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LoanRequest);
+
+        LoanResult asked = await Resolve<ILoanService>(provider)
+            .RequestAsync(Loan(await SignatureAsync(provider)));
+
+        Assert.True(asked.Succeeded, $"{asked.Outcome} / {asked.Reason}");
+        Assert.NotNull(asked.Loan!.ApprovalInstanceId);
+    }
+
+    [SkippableFact]
+    public async Task AnAbsenceIsRefusedRatherThanRecordedWhenItShouldHaveBeenSigned()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.SicknessAbsence);
+
+        SicknessResult logged = await Resolve<ISicknessService>(provider)
+            .ReportAsync(Absence());
+
+        Assert.Equal(SicknessOutcome.SignatureRequired, logged.Outcome);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Empty(await read.SicknessRecords.ToListAsync());
+    }
+
+    [SkippableFact]
+    public async Task AndTheAbsenceIsRecordedWhenTheReportCarriesASignature()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.SicknessAbsence);
+
+        SicknessResult logged = await Resolve<ISicknessService>(provider)
+            .ReportAsync(Absence(await SignatureAsync(provider)));
+
+        Assert.True(logged.Succeeded, $"{logged.Outcome} / {logged.Reason}");
+
+        // The absence DTO does not carry the chain's id, so the row answers it.
+        Assert.NotNull(await ChainOfAbsenceAsync(logged.Record!.Id));
+    }
+
+    [SkippableFact]
+    public async Task AnExitIsRefusedRatherThanStartedWhenItShouldHaveBeenSigned()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.OffboardingClearance);
+
+        OffboardingResult started = await Resolve<IOffboardingService>(provider)
+            .InitiateAsync(Exit());
+
+        Assert.Equal(OffboardingOutcome.SignatureRequired, started.Outcome);
+
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        Assert.Empty(await read.OffboardingRecords.ToListAsync());
+
+        // An exit writes three things, and a refusal has to leave none of them: no
+        // record, no clearance checklist, and nothing on the employee saying they are
+        // on their way out. Unwinding those after the fact is why the chain is now
+        // asked before any of them are written.
+        Assert.Empty(await read.OffboardingClearance.ToListAsync());
+
+        Assert.Equal(
+            EmployeeStatus.Active,
+            await read.Employees
+                .Where(employee => employee.Id == _filerId)
+                .Select(employee => employee.Status)
+                .FirstAsync());
+    }
+
+    [SkippableFact]
+    public async Task AndTheExitStartsWhenTheFormCarriesASignature()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.OffboardingClearance);
+
+        OffboardingResult started = await Resolve<IOffboardingService>(provider)
+            .InitiateAsync(Exit(await SignatureAsync(provider)));
+
+        Assert.True(started.Succeeded, $"{started.Outcome} / {started.Reason}");
+        Assert.NotNull(started.Record!.ApprovalInstanceId);
+    }
+
+    // The other half of the rule, and the one the long comments in those services are
+    // about: a company with no chain at all still records the absence. The person is
+    // already off, and losing the only record of it to punish a configuration gap
+    // nobody at the keyboard can close would be worse than the gap.
+    [SkippableFact]
+    public async Task AnAbsenceIsStillRecordedWhenTheCompanyHasNoChainForIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await NoChainAsync(provider, ApprovalDocumentTypes.SicknessAbsence);
+
+        SicknessResult logged = await Resolve<ISicknessService>(provider)
+            .ReportAsync(Absence());
+
+        Assert.True(logged.Succeeded, $"{logged.Outcome} / {logged.Reason}");
+        Assert.Null(await ChainOfAbsenceAsync(logged.Record!.Id));
+    }
+
+    // And so does a loan, which is the case the old code was written for and the one it
+    // was still right about.
+    [SkippableFact]
+    public async Task AndALoanIsStillRecordedWhenTheCompanyHasNoChainForIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await NoChainAsync(provider, ApprovalDocumentTypes.LoanRequest);
+
+        LoanResult asked = await Resolve<ILoanService>(provider).RequestAsync(Loan());
+
+        Assert.True(asked.Succeeded, $"{asked.Outcome} / {asked.Reason}");
+        Assert.Null(asked.Loan!.ApprovalInstanceId);
+    }
+
+    // ── telling the form before it submits ──────────────────────────────────
+    //
+    // The refusal is the safety net. The fix is that a module's own page can read the
+    // rule before anybody fills the form in, which it could not: document-types listed
+    // only the types POST /approvals can raise, so a loan page had no way to learn its
+    // company asks for a signature until it had already been refused one.
+
+    [SkippableFact]
+    public async Task ThePagesThatStartTheirOwnChainsCanReadTheRulesFirst()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LoanRequest);
+        await SigningChainAsync(provider, ApprovalDocumentTypes.SicknessAbsence);
+
+        IReadOnlyList<RaisableTypeDto> types = await Resolve<IApprovalService>(provider)
+            .DocumentTypesAsync();
+
+        RaisableTypeDto loan = Assert.Single(
+            types, type => type.Key == ApprovalDocumentTypes.LoanRequest);
+
+        Assert.True(loan.Signatures.SubmitterSigns);
+
+        // Listed, and marked as not raisable from the generic request form. A picker
+        // offering "new request" filters on this; the loan page reads its own row.
+        Assert.False(loan.Raisable);
+
+        RaisableTypeDto absence = Assert.Single(
+            types, type => type.Key == ApprovalDocumentTypes.SicknessAbsence);
+
+        Assert.True(absence.Signatures.SubmitterSigns);
+        Assert.False(absence.Raisable);
+    }
+
+    // Listing them is not the same as letting the intake form raise them, and that rule
+    // is enforced where it belongs rather than by the list hiding them.
+    [SkippableFact]
+    public async Task ButTheIntakeFormStillCannotRaiseOneOfThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await SigningChainAsync(provider, ApprovalDocumentTypes.LoanRequest);
+
+        ApprovalResult raised = await Resolve<IApprovalService>(provider)
+            .RaiseAsync(new RaiseApprovalRequest
+            {
+                DocumentType = ApprovalDocumentTypes.LoanRequest,
+                Title = "A loan, by the back door",
+            });
+
+        Assert.Equal(ApprovalOutcome.NotAllowed, raised.Outcome);
+    }
+
+    // A type a chain was never configured for is not offered at all, raisable or not.
+    // Offering one would be a form that always comes back "no approval chain is
+    // configured for this".
+    [SkippableFact]
+    public async Task ATypeWithNoChainIsNotOfferedEitherWay()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await NoChainAsync(provider, ApprovalDocumentTypes.LoanRequest);
+
+        IReadOnlyList<RaisableTypeDto> types = await Resolve<IApprovalService>(provider)
+            .DocumentTypesAsync();
+
+        Assert.DoesNotContain(types, type => type.Key == ApprovalDocumentTypes.LoanRequest);
     }
 
     // ── arrangement ─────────────────────────────────────────────────────────
@@ -374,6 +723,81 @@ public class ModuleSignatureTests(PostgresFixture fixture)
         Merchant = "The Ivy",
         IncurredOn = Pinned.AddDays(-7),
     };
+
+    // Salary advance, because it is the one loan type both countries offer and this
+    // tenant is a UK one.
+    private LoanRequest Loan(Guid? signatureFileId = null) => new()
+    {
+        EmployeeId = _filerId,
+        LoanType = LoanType.SalaryAdvance,
+        Amount = 500m,
+        RepaymentMonths = 5,
+        Purpose = "Rail season ticket",
+        SignatureFileId = signatureFileId,
+    };
+
+    private SicknessRequest Absence(Guid? signatureFileId = null) => new()
+    {
+        EmployeeId = _filerId,
+        StartDate = Pinned.AddDays(-2),
+        EndDate = Pinned.AddDays(-1),
+        Reason = SicknessReason.ColdOrFlu,
+        SignatureFileId = signatureFileId,
+    };
+
+    private InitiateOffboardingRequest Exit(Guid? signatureFileId = null) => new()
+    {
+        EmployeeId = _filerId,
+        ExitReason = ExitReason.Resignation,
+        LastWorkingDate = Pinned.AddDays(30),
+        SignatureFileId = signatureFileId,
+    };
+
+    private async Task<Guid?> ChainOfAbsenceAsync(Guid recordId)
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await read.SicknessRecords
+            .Where(record => record.Id == recordId)
+            .Select(record => record.ApprovalInstanceId)
+            .FirstAsync();
+    }
+
+    private static ApprovalTemplateRequest Chain(
+        SignatureRules? signatures = null,
+        AttachmentRules? attachments = null) => new()
+    {
+        DocumentType = ApprovalDocumentTypes.LeaveRequest,
+        Name = "Sign-off",
+        IsDefault = true,
+        Signatures = signatures ?? SignatureRules.None,
+        Attachments = attachments ?? AttachmentRules.None,
+        Steps =
+        [
+            new ApprovalTemplateStepRequest
+            {
+                Label = "Line manager",
+                Approver = ApproverResolver.LineManager,
+                Required = true,
+            },
+        ],
+    };
+
+    // Takes away whatever chain the seeder configured for a type, so the module meets
+    // the case its fallback was written for: a company that has set nothing up.
+    private static async Task NoChainAsync(ServiceProvider provider, string documentType)
+    {
+        IApprovalTemplateService templates = Resolve<IApprovalTemplateService>(provider);
+
+        foreach (ApprovalTemplateDto template in await templates.ListAsync(documentType))
+        {
+            Assert.Equal(
+                ApprovalTemplateOutcome.Succeeded,
+                await templates.DeleteAsync(template.Id));
+        }
+
+        Assert.Empty(await templates.ListAsync(documentType));
+    }
 
     private static async Task<Guid> SignatureAsync(ServiceProvider provider) =>
         await UploadAsync(provider, FilePurpose.ApprovalSignature, "signature.png");

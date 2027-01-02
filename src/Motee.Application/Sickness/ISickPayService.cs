@@ -102,6 +102,10 @@ public sealed record AbsenceSickPayDto
     // disputed amount can be traced to what it was derived from.
     public required decimal WeeklyEarnings { get; init; }
 
+    // Whether there was a salary to work it out from, beside the same flag on a period
+    // line. Zero earnings and no earnings price identically and mean opposite things.
+    public required bool SalaryOnRecord { get; init; }
+
     public required IReadOnlyList<SickPayDayDto> Days { get; init; }
 
     public required decimal CompanyTotal { get; init; }
@@ -146,6 +150,20 @@ public sealed record SickPayPersonDto
     public Guid? DepartmentId { get; init; }
 
     public string? DepartmentName { get; init; }
+
+    // The figure the day rates were worked out from, shown rather than implied so a
+    // disputed amount can be traced to what it was derived from — the same field the
+    // single-absence read already sends.
+    public required decimal WeeklyEarnings { get; init; }
+
+    // Whether there was a salary to work it out from. False means nothing is recorded
+    // for this person, which prices every day at nothing and is otherwise
+    // indistinguishable on the line from a week the scheme genuinely does not pay.
+    //
+    // Sent as its own flag rather than inferred from a weekly figure of zero, because a
+    // starting salary that is genuinely zero is a different thing from an absent one and
+    // only one of them is somebody's job to fix.
+    public required bool SalaryOnRecord { get; init; }
 
     public required decimal DaysPaid { get; init; }
 

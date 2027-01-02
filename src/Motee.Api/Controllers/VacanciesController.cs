@@ -214,7 +214,12 @@ public class VacanciesController(
             ? Failure<VacancyDto>(
                 MoteeStatusCodes.InvalidRequest,
                 MessageFor(result.PostingRefusal, result.Offending))
-            : Failure<VacancyDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+
+            // The approval engine's own sentence when it sent one: it names the
+            // requirement that was not met, which the category cannot.
+            : Failure<VacancyDto>(
+                StatusFor(result.Outcome),
+                result.Reason ?? MessageFor(result.Outcome));
     }
 
     private static string MessageFor(
@@ -253,6 +258,7 @@ public class VacanciesController(
     private static string StatusFor(VacancyOutcome outcome) => outcome switch
     {
         VacancyOutcome.NotFound => MoteeStatusCodes.NotFound,
+        VacancyOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
         VacancyOutcome.NotApproved
             or VacancyOutcome.CouldNotStartApproval
             or VacancyOutcome.NotInThatState
@@ -293,6 +299,8 @@ public class VacanciesController(
             "The approval route for job requisitions could not be started — the step it "
             + "names resolves to nobody who can act. Check the route under approval "
             + "workflows.",
+        VacancyOutcome.SignatureRequired =>
+            "This role has to be signed before it can be sent for approval.",
         VacancyOutcome.HasCandidates =>
             "People have applied to this vacancy, so it cannot be deleted. Close it instead.",
         _ => "Could not save the vacancy.",

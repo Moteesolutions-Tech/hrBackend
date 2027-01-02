@@ -18,6 +18,7 @@ internal sealed class LeaveRequestService(
     Common.TenantDay tenantDay,
     HolidayLookup holidays,
     LeaveNotices notices,
+    LeaveWarnings warnings,
     IRequestContext requestContext,
     ICurrentEmployee currentEmployee,
     Authorization.EmployeeReach reach,
@@ -41,7 +42,8 @@ internal sealed class LeaveRequestService(
 
         return new PagedResult<LeaveRequestDto>
         {
-            Items = await WithApprovalsAsync(items, cancellationToken),
+            Items = await WithWarningsAsync(
+                await WithApprovalsAsync(items, cancellationToken), viewer, cancellationToken),
             Page = query.Page,
             PageSize = query.PageSize,
             TotalItems = total,
@@ -62,7 +64,9 @@ internal sealed class LeaveRequestService(
             .Take(1)
             .ToListAsync(cancellationToken);
 
-        return (await WithApprovalsAsync(found, cancellationToken)).FirstOrDefault();
+        return (await WithWarningsAsync(
+                await WithApprovalsAsync(found, cancellationToken), viewer, cancellationToken))
+            .FirstOrDefault();
     }
 
     public async Task<LeaveRequestResult> SubmitAsync(
@@ -162,7 +166,9 @@ internal sealed class LeaveRequestService(
             await dbContext.SaveChangesAsync(cancellationToken);
 
             return LeaveRequestResult.Failed(
-                LeaveRequestOutcome.NoPolicy,
+                ApprovalStartFailures.NeedsSignature(chain.Outcome)
+                    ? LeaveRequestOutcome.SignatureRequired
+                    : LeaveRequestOutcome.NoPolicy,
                 chain.Reason ?? "The leave approval workflow could not be started.");
         }
 
@@ -389,6 +395,7 @@ internal sealed class LeaveRequestService(
 
     public async Task<LeaveQuoteDto> QuoteAsync(
         LeaveQuoteRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         Validation check = await ValidateAsync(request, cancellationToken);
@@ -400,6 +407,19 @@ internal sealed class LeaveRequestService(
             AvailableAfter = check.Available - check.TotalDays,
             NonWorkingDays = check.NonWorkingDays,
             Problems = check.Problems,
+
+            // Asked even when the quote refuses. Somebody whose balance is short still
+            // wants to know their cover is away before they go and rework the dates, and
+            // a form that reveals one problem at a time gets abandoned.
+            Warnings = await warnings.ForAsync(
+                new LeaveWarnings.LeaveSubject(
+                    request.ExcludeRequestId,
+                    request.EmployeeId,
+                    request.ReliefEmployeeId,
+                    request.StartDate,
+                    request.EndDate),
+                viewer,
+                cancellationToken),
             Message = check.Message,
         };
     }
@@ -889,6 +909,57 @@ internal sealed class LeaveRequestService(
             {
                 Approval = chains.GetValueOrDefault(request.Id),
             }),
+        ];
+    }
+
+    // Who else is off, for every row of the page rather than for one request.
+    //
+    // On the page and not only on a single read because the review screen opens its modal
+    // from the row it already has, so a warning that only arrived on GET /leave/{id}
+    // would never be shown. Three queries for the whole page, however long it is — see
+    // LeaveWarnings.
+    //
+    // Only the undecided ones. A warning is there to inform a decision, and "approving
+    // this request would leave only 2 of 9 available" is not true of a request that was
+    // approved last month.
+    private async Task<List<LeaveRequestDto>> WithWarningsAsync(
+        IReadOnlyList<LeaveRequestDto> requests,
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        List<LeaveRequestDto> undecided =
+            [.. requests.Where(request => request.Status == LeaveRequestStatus.Pending)];
+
+        if (undecided.Count == 0)
+        {
+            return [.. requests];
+        }
+
+        IReadOnlyList<IReadOnlyList<LeaveWarningDto>> found = await warnings.ForManyAsync(
+            [
+                .. undecided.Select(request => new LeaveWarnings.LeaveSubject(
+                    request.Id,
+                    request.EmployeeId,
+                    request.ReliefEmployeeId,
+                    request.StartDate,
+                    request.EndDate)),
+            ],
+            viewer,
+            cancellationToken);
+
+        Dictionary<Guid, IReadOnlyList<LeaveWarningDto>> byRequest = [];
+
+        for (int index = 0; index < undecided.Count; index++)
+        {
+            byRequest[undecided[index].Id] = found[index];
+        }
+
+        return
+        [
+            .. requests.Select(request => byRequest.TryGetValue(
+                request.Id, out IReadOnlyList<LeaveWarningDto>? its)
+                    ? request with { Warnings = its }
+                    : request),
         ];
     }
 

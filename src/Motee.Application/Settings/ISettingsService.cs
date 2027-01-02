@@ -16,6 +16,8 @@ public enum SettingsRefusal
     UnknownFeature,
     UnknownTimeZone,
     UnknownLanguage,
+    CoverRatioOutOfRange,
+    TooManyHandoverRules,
 }
 
 // The tenant-wide configuration behind the settings screen.
@@ -43,6 +45,18 @@ public interface ISettingsService
 
     Task<SettingsResult<HolidayYearSettings>> SaveHolidayYearAsync(
         HolidayYearRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<LeaveCoverSettings> LeaveCoverAsync(CancellationToken cancellationToken = default);
+
+    Task<SettingsResult<LeaveCoverSettings>> SaveLeaveCoverAsync(
+        LeaveCoverRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<HandoverPolicyView> HandoverPolicyAsync(CancellationToken cancellationToken = default);
+
+    Task<SettingsResult<HandoverPolicyView>> SaveHandoverPolicyAsync(
+        HandoverPolicyRequest request,
         CancellationToken cancellationToken = default);
 
     Task<SubscriptionView> SubscriptionAsync(CancellationToken cancellationToken = default);
@@ -191,6 +205,68 @@ public sealed record HolidayYearRequest
     public required int StartMonth { get; init; }
 
     public required int StartDay { get; init; }
+}
+
+// ── leave cover ────────────────────────────────────────────────────────────
+
+// How thin a department may be left before somebody is told.
+//
+// A warning and never a refusal, which is the whole point of putting it on this screen
+// rather than in the leave policy beside the rules that do refuse. The browser had the
+// figure hardcoded at three quarters and no company could move it.
+public sealed record LeaveCoverSettings
+{
+    // The share of a department that has to stay at work, as a fraction: 0.75 is three
+    // quarters. Sent as a fraction rather than a percentage because that is what the
+    // arithmetic uses, and a screen that wants to show 75% can multiply.
+    public required decimal MinimumAtWorkRatio { get; init; }
+
+    // What a company gets if it has never said, so the screen can show "default" rather
+    // than leaving somebody to wonder whether 0.75 was chosen or inherited.
+    public required decimal DefaultRatio { get; init; }
+}
+
+public sealed record LeaveCoverRequest
+{
+    public required decimal MinimumAtWorkRatio { get; init; }
+}
+
+// ── exit handover ──────────────────────────────────────────────────────────
+
+// Which leavers hand over before they go.
+//
+// The browser decided this by looking for words like "manager" and "engineer" in the job
+// title, against a regular expression compiled into the client — so nobody could see the
+// rule and no company could change it. Asked once, when an exit starts, and stored on
+// that exit: editing it governs the exits opened afterwards and never reaches back into
+// one whose last day is Friday. HR can still turn a single exit's handover on or off,
+// because any rule written in advance has an exception somebody has to make at the time.
+public sealed record HandoverPolicyView
+{
+    public required bool EveryLeaver { get; init; }
+
+    public required IReadOnlyList<string> Grades { get; init; }
+
+    public required IReadOnlyList<string> JobTitleWords { get; init; }
+
+    // What the browser used to have compiled in, so a screen can offer "put the old list
+    // back" rather than leaving somebody to retype fifteen words.
+    public required IReadOnlyList<string> DefaultJobTitleWords { get; init; }
+
+    public required int MaxRules { get; init; }
+
+    public required int MaxRuleLength { get; init; }
+}
+
+// Every field replaces rather than merges: an empty list is a company saying "go by grade
+// instead", which a merge could never express.
+public sealed record HandoverPolicyRequest
+{
+    public bool EveryLeaver { get; init; }
+
+    public IReadOnlyList<string> Grades { get; init; } = [];
+
+    public IReadOnlyList<string> JobTitleWords { get; init; } = [];
 }
 
 // ── subscription ───────────────────────────────────────────────────────────

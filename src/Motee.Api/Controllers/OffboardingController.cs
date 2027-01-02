@@ -207,7 +207,11 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
     {
         if (!result.Succeeded)
         {
-            return Failure<OffboardingDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            // The approval engine's own sentence when it sent one: it names the
+            // requirement that was not met, which the category cannot.
+            return Failure<OffboardingDto>(
+                StatusFor(result.Outcome),
+                result.Reason ?? MessageFor(result.Outcome));
         }
 
         return created
@@ -229,6 +233,8 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         OffboardingOutcome.ReasonRequired
             or OffboardingOutcome.SuccessorIsTheLeaver => MoteeStatusCodes.InvalidRequest,
         OffboardingOutcome.StaleVersion => MoteeStatusCodes.Conflict,
+        OffboardingOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
+        OffboardingOutcome.CouldNotStartApproval => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InternalServerError,
     };
 
@@ -266,6 +272,10 @@ public class OffboardingController(IOffboardingService offboarding) : ApiControl
         OffboardingOutcome.SuccessorNotFound => "That successor is not an employee here.",
         OffboardingOutcome.SuccessorIsTheLeaver =>
             "The leaver cannot be their own successor.",
+        OffboardingOutcome.SignatureRequired =>
+            "This exit has to be signed before it can be started.",
+        OffboardingOutcome.CouldNotStartApproval =>
+            "The exit approval workflow would not accept this record.",
         _ => "Could not update the offboarding record.",
     };
 }

@@ -74,8 +74,11 @@ public interface ILeaveRequestService
 
     // What a request would cost before anybody commits to it, so the form can show the
     // number as the dates are picked rather than after it is refused.
+    // The viewer, because the quote now carries warnings and a warning can name people.
+    // The figures are the same for everybody who may ask; the names are not.
     Task<LeaveQuoteDto> QuoteAsync(
         LeaveQuoteRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 }
 
@@ -90,6 +93,12 @@ public enum LeaveRequestOutcome
     // No policy configured for the type, so there is no entitlement to draw on and no
     // rules to check against.
     NoPolicy,
+
+    // The leave chain asks the person booking to sign a declaration and none was sent.
+    // The booking is withdrawn. Split out of NoPolicy, which it used to be reported as:
+    // that sent somebody to look at a leave policy, when what was missing was a
+    // signature on the request in front of them.
+    SignatureRequired,
 
     // End before start, or a half day claimed across a range.
     InvalidDates,
@@ -249,6 +258,13 @@ public sealed record LeaveQuoteRequest
     // Also what the edit form quotes against, so the number on screen matches the answer
     // the save gives.
     public Guid? ExcludeRequestId { get; init; }
+
+    // Who would be covering, so the clash can be reported while the form is still open.
+    //
+    // The employee form checks this before it submits — against a request that does not
+    // exist yet — which is why the quote takes it rather than only the saved request
+    // carrying it.
+    public Guid? ReliefEmployeeId { get; init; }
 }
 
 // What the form needs to show while somebody is still choosing dates: the cost, what
@@ -269,7 +285,72 @@ public sealed record LeaveQuoteDto
     // Empty when the request would be accepted.
     public required IReadOnlyList<LeaveRequestOutcome> Problems { get; init; }
 
+    // Things worth seeing that would not stop it: who else is off, whether the cover is
+    // away too, whether the department would be left short. A problem refuses; a warning
+    // is shown and approved anyway as often as not.
+    public IReadOnlyList<LeaveWarningDto> Warnings { get; init; } = [];
+
     public string? Message { get; init; }
+}
+
+// What a company should see before approving, without it being a refusal.
+//
+// Moved off the browser, which worked these out from whatever requests it had already
+// loaded — so the answer depended on which page was open, and the coverage ratio was a
+// constant in the client. Sent with the quote while somebody is still choosing dates, and
+// with the request afterwards, because both screens ask the same question.
+public sealed record LeaveWarningDto
+{
+    // Branch on this, never on the sentence. The message is written to be shown and will
+    // be reworded; the kind is the contract.
+    public required LeaveWarningKind Kind { get; init; }
+
+    // Ready to render, because that is what the screens currently do with these. Anything
+    // the sentence mentions is also a field below, so a client that would rather write its
+    // own wording never has to read it back out of the text.
+    public required string Message { get; init; }
+
+    // Who else is away. Everybody for ColleaguesAway; the one nominated person for
+    // CoverAlsoAway; empty for ShortStaffed, which is about a count rather than people.
+    public IReadOnlyList<LeaveClashDto> Who { get; init; } = [];
+
+    // The three figures behind ShortStaffed, null on the other two. Sent so a screen can
+    // say "3 of 11, below 9" in its own words, or draw it.
+    public int? TeamSize { get; init; }
+
+    public int? AtWorkIfApproved { get; init; }
+
+    public int? MinimumAtWork { get; init; }
+}
+
+// Somebody whose absence overlaps the request being looked at.
+public sealed record LeaveClashDto
+{
+    public required Guid EmployeeId { get; init; }
+
+    public required string EmployeeName { get; init; }
+
+    public required DateOnly StartDate { get; init; }
+
+    public required DateOnly EndDate { get; init; }
+
+    // Approved, or still waiting. Both count towards cover — a pending request is not yet
+    // an absence, but approving this one without seeing it is how two people end up off
+    // the same week.
+    public required LeaveRequestStatus Status { get; init; }
+}
+
+public enum LeaveWarningKind
+{
+    // Others in the same department are off over the same days.
+    ColleaguesAway,
+
+    // The nominated cover is themselves away. Deliberately not department-scoped: cover
+    // can be nominated from another team, and that case is the one worth catching.
+    CoverAlsoAway,
+
+    // Approving would leave the department below the share that has to stay at work.
+    ShortStaffed,
 }
 
 public sealed record LeaveNonWorkingDayDto
@@ -341,6 +422,13 @@ public sealed record LeaveRequestDto
     // The chain, straight from the engine — who it is with, what has been decided, the
     // history and any attachments. Null when no workflow was configured.
     public ApprovalDto? Approval { get; init; }
+
+    // Who else is off, whether the cover is away, whether the team would be left short.
+    //
+    // Filled in on every row of a page, not only on a single read, because the review
+    // screen opens its modal from the row it already has rather than fetching it again.
+    // Two extra queries per page however long the page is — see WithWarningsAsync.
+    public IReadOnlyList<LeaveWarningDto> Warnings { get; init; } = [];
 
     public required DateTimeOffset SubmittedAt { get; init; }
 

@@ -40,16 +40,43 @@ namespace Motee.Application.Sickness;
 // forgot it, and reading the whole company is the failure that would not announce itself.
 public interface ISicknessService
 {
+    // includeReasonDetail is not the same question as canViewMedical, and the split is
+    // the point of it. The category — flu, injury, a mental health absence — is on the
+    // register, because a register that cannot be grouped by reason cannot be managed.
+    // The employee's own words are not, on any list or any read by id: they come back
+    // only from MedicalDetailAsync, which records who read them.
+    //
+    // True on exactly one path: somebody reading their own absences, where there is
+    // nobody to account to.
     Task<PagedResult<SicknessRecordDto>> ListAsync(
         SicknessQuery query,
         Viewer viewer,
         bool canViewMedical = false,
+        bool includeReasonDetail = false,
         CancellationToken cancellationToken = default);
 
     Task<SicknessRecordDto?> GetAsync(
         Guid id,
         Viewer viewer,
         bool canViewMedical = false,
+        bool includeReasonDetail = false,
+        CancellationToken cancellationToken = default);
+
+    // What the employee wrote about why they were off, and a row in the audit trail
+    // saying who read it.
+    //
+    // Its own endpoint rather than a field on the record, because an access that is
+    // logged has to be an access somebody performed. When the detail rides along on
+    // every list and every read, the log would say "HR opened the absence register" —
+    // which is not a record of anybody reading anything in particular, and it is the only
+    // field on this table where the question "who has read this" has a real answer
+    // somebody may one day have to give.
+    //
+    // Null when the absence is out of reach or does not exist. The caller checks the
+    // medical grant before asking; the reach check is here.
+    Task<MedicalDetailDto?> MedicalDetailAsync(
+        Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default);
 
     // The figures every sickness screen shows. One read, so the records page,
@@ -84,6 +111,30 @@ public interface ISicknessService
     // refused, and the return-to-work still opens.
     Task<SicknessResult> ReportMineAsync(
         SelfSicknessRequest request,
+        CancellationToken cancellationToken = default);
+
+    // Their own absences, and only theirs.
+    //
+    // The self-service screen filtered the whole company's register in the browser and
+    // was gated on the module's View permission to do it — so an employee could report
+    // themselves ill and then not see the record, and the only way to let them see it was
+    // to hand them everybody else's medical history. The id is never an argument, so
+    // there is no shape of this call that reads somebody else's.
+    //
+    // Medical detail comes back in full. It is theirs: they typed it, about themselves,
+    // and withholding it from the person it is about would be theatre.
+    Task<PagedResult<SicknessRecordDto>> ListMineAsync(
+        SicknessQuery query,
+        CancellationToken cancellationToken = default);
+
+    // Their own fit note, sent by them.
+    //
+    // A fit note comes from the employee's GP and is chased from the employee, so needing
+    // Edit on the whole sickness module to attach one meant the person holding the note
+    // had to email it to somebody who could. Refused unless the absence is their own.
+    Task<SicknessResult> AddMyDocumentAsync(
+        Guid id,
+        SicknessDocumentRequest request,
         CancellationToken cancellationToken = default);
 
     Task<SicknessResult> UpdateAsync(
@@ -179,10 +230,21 @@ public sealed record SicknessRecordDto
     // because a report would count it.
     public SicknessReason? Reason { get; init; }
 
-    // The employee's own words. Only ever present with the medical grant.
+    // The employee's own words, and only on their own read of their own absences.
+    //
+    // Everybody else asks GET /sickness/{id}/medical for them, which writes an audit row.
+    // A field that comes back on every list cannot be accounted for: the log would say
+    // somebody opened the register, which is not a record of reading anything.
     public string? ReasonDetail { get; init; }
 
+    // Whether the category was withheld. Says nothing about ReasonDetail, which is
+    // withheld on this read whatever the caller holds.
     public required bool MedicalDetailWithheld { get; init; }
+
+    // Whether there is anything behind the separate read: the employee wrote something.
+    // Sent so a screen offers "read what they said" only where there is something to
+    // read, rather than logging an access that returns nothing.
+    public required bool HasReasonDetail { get; init; }
 
     public required bool Hospitalised { get; init; }
 
@@ -313,6 +375,26 @@ public sealed record SicknessSummaryQuery
     public Guid? DepartmentId { get; init; }
 
     public Guid? BranchId { get; init; }
+}
+
+// Why somebody was off, in their own words, read deliberately and recorded.
+public sealed record MedicalDetailDto
+{
+    public required Guid Id { get; init; }
+
+    public required Guid EmployeeId { get; init; }
+
+    public required string EmployeeName { get; init; }
+
+    public required SicknessReason? Reason { get; init; }
+
+    public required string? ReasonDetail { get; init; }
+
+    public required bool Hospitalised { get; init; }
+
+    // Said back to the caller, so a screen can tell somebody that opening this was
+    // recorded rather than leaving them to find out from an audit report.
+    public bool AccessRecorded => true;
 }
 
 public sealed record SicknessSummaryDto
@@ -698,6 +780,15 @@ public enum SicknessOutcome
     // An absence over the same days for the same person. Two records for one
     // illness double the days on every figure and square the spell count.
     OverlapsAnother,
+
+    // The sickness chain asks the person reporting the absence to sign a declaration and
+    // none was sent. Nothing was recorded: sign and report it again.
+    SignatureRequired,
+
+    // The chain asked for evidence the report did not carry — a fit note, in practice.
+    // Distinct from SignatureRequired because the two ask for different things, and from
+    // every other outcome here because the reporter can fix both.
+    CouldNotStartApproval,
 }
 
 public sealed record SicknessResult
@@ -708,9 +799,14 @@ public sealed record SicknessResult
 
     public SicknessRefusal Refusal { get; init; }
 
+    // The approval engine's own sentence when it has one, which names the requirement
+    // that was not met rather than the category.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == SicknessOutcome.Succeeded;
 
-    public static SicknessResult Failed(SicknessOutcome outcome) => new() { Outcome = outcome };
+    public static SicknessResult Failed(SicknessOutcome outcome, string? reason = null) =>
+        new() { Outcome = outcome, Reason = reason };
 
     public static SicknessResult Refused(SicknessRefusal refusal) =>
         new() { Outcome = SicknessOutcome.Refused, Refusal = refusal };

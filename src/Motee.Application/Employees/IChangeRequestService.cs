@@ -243,6 +243,20 @@ public sealed record ProfileRecordPayload
 
     public SkillProficiency? SkillProficiency { get; init; }
 
+    // ── work pattern ──
+    //
+    // Either one of the company's patterns by id, or a week of their own hours. Both set
+    // is refused at approval rather than silently preferring one: somebody asking for
+    // the late shift and for half past nine on Mondays has asked two different things.
+
+    public Guid? WorkScheduleId { get; init; }
+
+    public IReadOnlyDictionary<string, Attendance.WorkingHoursDto>? Days { get; init; }
+
+    public int? BreakMinutes { get; init; }
+
+    public int? GraceMinutes { get; init; }
+
     // ── shared ──
     public string? Notes { get; init; }
 }

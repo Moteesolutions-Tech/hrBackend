@@ -110,14 +110,15 @@ public class ReportSummaryTests(PostgresFixture fixture)
         EmployeeStatus status = EmployeeStatus.Active,
         EmploymentType employmentType = EmploymentType.FullTime,
         DateOnly? startDate = null,
-        Guid? managerId = null) =>
+        Guid? managerId = null,
+        string jobTitle = "Engineer") =>
         (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
         {
             FirstName = first,
             LastName = "Adeyemi",
             Email = $"{first.ToLowerInvariant()}@acme.com",
             Phone = "08012345678",
-            JobTitle = "Engineer",
+            JobTitle = jobTitle,
             DepartmentId = departmentId,
             EmploymentType = employmentType,
             Status = status,
@@ -1159,6 +1160,13 @@ public class ReportSummaryTests(PostgresFixture fixture)
     [InlineData("gender", "Female")]
     [InlineData("status", "Active")]
     [InlineData("startDate", "2026-04-03")]
+
+    // Job title joined the list when it got its own exact filter. It was declared
+    // filterable and fed to a name search that does not look at job titles, so both
+    // halves ignored it — and agreed, at three, which is how this theory would have
+    // passed on a filter that did nothing. Hence the assertion at the bottom that the
+    // narrowing happened at all.
+    [InlineData("jobTitle", "Site Engineer")]
     public async Task TheTotalsCountTheSamePeopleTheRowsShow(string column, string value)
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
@@ -1170,7 +1178,8 @@ public class ReportSummaryTests(PostgresFixture fixture)
             "Ada",
             _engineeringId,
             employmentType: EmploymentType.PartTime,
-            startDate: new DateOnly(2026, 4, 3));
+            startDate: new DateOnly(2026, 4, 3),
+            jobTitle: "Site Engineer");
 
         await DescribeAsync(adaId, grade: "L5", gender: "Female");
 

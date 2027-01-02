@@ -42,6 +42,22 @@ public class WorkSchedule : ITenantScoped
     // overrun becoming a disciplinary data point is how a system loses the room.
     public int GraceMinutes { get; set; } = 10;
 
+    // Whose own hours these are, or null for one of the company's shared patterns.
+    //
+    // One person works different hours and the company does not want a pattern on its
+    // list for them: "Ada's hours" is not a shift anybody can be put on. Before this, HR
+    // had to create a shared pattern per person, and the list of patterns became a list
+    // of employees.
+    //
+    // The same table rather than a second one, because everything that reads a pattern —
+    // attendance judging a punch, leave pro-rating an allowance, the timesheet — asks the
+    // same question and must get the same answer. A parallel table would be a second
+    // place for the rules to live and a second place to forget them.
+    //
+    // What an owner changes: the pattern is left off the company's list, cannot be made
+    // the default, and its name need not be unique. Exactly one per person.
+    public Guid? OwnerEmployeeId { get; set; }
+
     // Given to anybody hired without a choice being made. Exactly one per tenant.
     //
     // Without a default, every new employee would have no schedule, and attendance

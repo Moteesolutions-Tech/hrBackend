@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Motee.Domain.Attendance;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
@@ -80,6 +81,16 @@ internal sealed class EmployeeConfiguration : IEntityTypeConfiguration<Employee>
             .WithMany()
             .HasForeignKey(employee => employee.BranchId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        // The hours they are held to. SetNull to match the column, which has always had
+        // this constraint in the schema — it was simply never declared here, and an
+        // undeclared foreign key is one the write ordering does not know about: saving a
+        // new set of hours and putting somebody on them in the same write sent the update
+        // to employees before the insert the update depends on.
+        builder.HasOne<WorkSchedule>()
+            .WithMany()
+            .HasForeignKey(employee => employee.WorkScheduleId)
+            .OnDelete(DeleteBehavior.SetNull);
 
         // RESTRICT, like the solid line beside it: deleting somebody who is still
         // recorded as a project manager is the deletion that should be stopped, not one

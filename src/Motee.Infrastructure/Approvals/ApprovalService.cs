@@ -836,7 +836,7 @@ internal sealed class ApprovalService(
     public async Task<IReadOnlyList<RaisableTypeDto>> DocumentTypesAsync(
         CancellationToken cancellationToken = default)
     {
-        // A type is raisable when a chain is configured for it. Without one there is
+        // A type appears here when a chain is configured for it. Without one there is
         // nobody to send the request to, and offering it would be a form that always
         // comes back "no approval chain is configured for this".
         List<ApprovalTemplate> defaults = await dbContext.ApprovalTemplates
@@ -844,10 +844,17 @@ internal sealed class ApprovalService(
             .Where(template => template.IsActive && template.IsDefault)
             .ToListAsync(cancellationToken);
 
+        // Module-driven types are listed too, marked Raisable = false, rather than left
+        // out as they used to be. Leaving them out meant a loan page or a sickness form
+        // had no way to learn that the company's chain asks the sender to sign before it
+        // posted, so the first anybody heard of the requirement was the refusal — and a
+        // refused submission is a form somebody fills in twice.
+        //
+        // POST /approvals still refuses them; see RaiseAsync, which enforces that rule
+        // rather than relying on this list to hide them.
         return
         [
             .. defaults
-                .Where(template => !ApprovalIntake.IsModuleDriven(template.DocumentType))
                 .GroupBy(template => template.DocumentType, StringComparer.OrdinalIgnoreCase)
                 .Select(group => new RaisableTypeDto
                 {
@@ -856,6 +863,7 @@ internal sealed class ApprovalService(
                     Fields = ApprovalIntake.FieldsFor(group.Key),
                     Attachments = group.First().Attachments,
                     Signatures = group.First().Signatures,
+                    Raisable = !ApprovalIntake.IsModuleDriven(group.Key),
                 })
                 .OrderBy(type => type.Label, StringComparer.OrdinalIgnoreCase),
         ];

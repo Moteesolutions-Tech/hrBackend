@@ -12,6 +12,7 @@ using Motee.Domain.Common;
 using Motee.Domain.Contracts;
 using Motee.Domain.Documents;
 using Motee.Domain.Employees;
+using Motee.Domain.Expenses;
 using Motee.Domain.Learning;
 using Motee.Domain.Offboarding;
 using Motee.Domain.Organisation;
@@ -109,14 +110,15 @@ public class ReportServiceTests(PostgresFixture fixture)
         string? grade = null,
         Guid? branchId = null,
         string? workLocation = null,
-        DateOnly? startDate = null) =>
+        DateOnly? startDate = null,
+        string jobTitle = "Engineer") =>
         (await Resolve<IEmployeeService>(provider).CreateAsync(new EmployeeRequest
         {
             FirstName = first,
             LastName = "Adeyemi",
             Email = $"{first.ToLowerInvariant()}@acme.com",
             Phone = "08012345678",
-            JobTitle = "Engineer",
+            JobTitle = jobTitle,
             DepartmentId = departmentId,
             EmploymentType = EmploymentType.FullTime,
             Status = EmployeeStatus.Active,
@@ -1074,6 +1076,124 @@ public class ReportServiceTests(PostgresFixture fixture)
         Assert.Equal(1, run.Table.Rows.TotalItems);
     }
 
+    // Job title, answering the question put to the frontend in #46: give the report its
+    // own exact filter rather than widening the staff search, which every staff list
+    // shares.
+    //
+    // It used to be handed to that search as a fallback for fullName, and the search
+    // matches first name, last name, email and department — not job title. So filtering
+    // the roster by a title returned every single person, which is the worst way to be
+    // wrong: it looks like an answer.
+    [SkippableFact]
+    public async Task AJobTitleFilterNarrowsTheRoster()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, jobTitle: "Site Engineer");
+        await HireAsync(provider, "Ben", _engineeringId, jobTitle: "Accountant");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["jobTitle"] = "Site Engineer" },
+            ["fullName", "jobTitle"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("Ada Adeyemi", Assert.Single(run.Table!.Rows.Items)["fullName"]);
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    // Capitals ignored, as grade and gender are.
+    [SkippableFact]
+    public async Task AJobTitleFilterIgnoresCapitals()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, jobTitle: "Site Engineer");
+        await HireAsync(provider, "Ben", _engineeringId, jobTitle: "Accountant");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["jobTitle"] = "site engineer" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(1, run.Table!.Rows.TotalItems);
+    }
+
+    // The whole title, not part of it. "Engineer" is not "Site Engineer": the screen
+    // offers the titles it found, so the filter is a choice from a list.
+    [SkippableFact]
+    public async Task AJobTitleFilterMatchesTheWholeTitleRatherThanPartOfIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, jobTitle: "Site Engineer");
+        await HireAsync(provider, "Ben", _engineeringId, jobTitle: "Accountant");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["jobTitle"] = "Engineer" });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
+    }
+
+    // And the staff search is left exactly as it was: fullName still searches the fields
+    // it always did, and widening it would have changed every staff list in the product.
+    [SkippableFact]
+    public async Task TheNameSearchStillWorksAndStillIgnoresJobTitle()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(provider, "Ada", _engineeringId, jobTitle: "Site Engineer");
+        await HireAsync(provider, "Ben", _engineeringId, jobTitle: "Accountant");
+
+        ReportRunResult byName = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["fullName"] = "Ada" });
+
+        Assert.Equal(1, byName.Table!.Rows.TotalItems);
+
+        ReportRunResult byTitleInTheNameBox = await RunAsync(
+            provider,
+            "employees",
+            new Dictionary<string, string?> { ["fullName"] = "Site Engineer" });
+
+        Assert.Equal(0, byTitleInTheNameBox.Table!.Rows.TotalItems);
+    }
+
+    // The joiner report declares job title too, over the same roster read.
+    [SkippableFact]
+    public async Task AJobTitleFilterNarrowsTheJoinerReport()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await HireAsync(
+            provider, "Ada", _engineeringId,
+            startDate: Pinned.AddMonths(-2), jobTitle: "Site Engineer");
+        await HireAsync(
+            provider, "Ben", _engineeringId,
+            startDate: Pinned.AddMonths(-2), jobTitle: "Accountant");
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "onboarding",
+            new Dictionary<string, string?> { ["jobTitle"] = "Site Engineer" },
+            ["employee", "jobTitle"]);
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal("Ada Adeyemi", Assert.Single(run.Table!.Rows.Items)["employee"]);
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
     [SkippableFact]
     public async Task ACycleFilterNarrowsThePerformanceReport()
     {
@@ -1898,7 +2018,10 @@ public class ReportServiceTests(PostgresFixture fixture)
     // Distinct from ActWithLevelAsync above, which grants Everything: a narrowing test
     // needs a scope that actually narrows, and granting All and then asserting a
     // narrowed result would pass for the wrong reason.
-    private async Task ActScopedToAsync(ServiceProvider provider, Guid departmentId)
+    private async Task ActScopedToAsync(
+        ServiceProvider provider,
+        Guid departmentId,
+        string module = "operations.documents")
     {
         Guid userId = Guid.NewGuid();
         Guid levelId = Guid.NewGuid();
@@ -1938,7 +2061,7 @@ public class ReportServiceTests(PostgresFixture fixture)
                 [
                     new ModulePermission
                     {
-                        Module = "operations.documents",
+                        Module = module,
                         Access = true,
                         Actions = [PermissionAction.View],
                     },
@@ -1961,5 +2084,224 @@ public class ReportServiceTests(PostgresFixture fixture)
 
         provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
             userId.ToString();
+    }
+
+    // ── expenses ────────────────────────────────────────────────────────────
+
+    // B35. HR and Finance wanted to report on claims as they do on leave or assets, and
+    // GET /reports/datasets offered thirteen datasets with expenses not among them.
+    [SkippableFact]
+    public async Task TheExpensesReportCarriesTheClaimAsTheScreenReadsIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await ClaimedAsync(
+            adaId,
+            title: "Taxi to the airport",
+            category: ExpenseCategory.Travel,
+            amount: 48.5m,
+            merchant: "Uber",
+            incurredOn: new DateOnly(2026, 6, 2),
+            status: ExpenseStatus.Reimbursed,
+            reference: "EXP-2026-00124",
+            submittedAt: new DateTimeOffset(2026, 6, 3, 9, 0, 0, TimeSpan.Zero),
+            reimbursedAt: new DateTimeOffset(2026, 6, 10, 9, 0, 0, TimeSpan.Zero));
+
+        ReportRunResult run = await RunAsync(provider, "expenses");
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
+
+        Assert.Equal("Ada Adeyemi", row["employee"]);
+        Assert.Equal("Engineering", row["department"]);
+        Assert.Equal("EXP-2026-00124", row["reference"]);
+        Assert.Equal("Taxi to the airport", row["title"]);
+        Assert.Equal("Travel", row["category"]);
+        Assert.Equal("Uber", row["merchant"]);
+        Assert.Equal("48.5", row["amount"]);
+        Assert.Equal("GBP", row["currency"]);
+        Assert.Equal("2026-06-02", row["incurredOn"]);
+        Assert.Equal("Reimbursed", row["status"]);
+        Assert.Equal("2026-06-03", row["submittedOn"]);
+        Assert.Equal("2026-06-10", row["reimbursedOn"]);
+    }
+
+    // A draft has no reference, because the reference is issued at submission — the
+    // first moment anybody else has something to quote.
+    [SkippableFact]
+    public async Task ADraftCarriesNoReferenceAndNoDates()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await ClaimedAsync(adaId, status: ExpenseStatus.Draft);
+
+        IReadOnlyDictionary<string, string?> row = Assert.Single(
+            (await RunAsync(provider, "expenses")).Table!.Rows.Items);
+
+        Assert.True(string.IsNullOrEmpty(row["reference"]));
+        Assert.True(string.IsNullOrEmpty(row["submittedOn"]));
+        Assert.True(string.IsNullOrEmpty(row["reimbursedOn"]));
+    }
+
+    [SkippableTheory]
+    [InlineData("department", "Sales")]
+    [InlineData("category", "Meals")]
+    [InlineData("status", "Approved")]
+    [InlineData("currency", "NGN")]
+    [InlineData("employee", "Ben")]
+    [InlineData("incurredOn", "2026-07-04")]
+    public async Task EveryFilterTheDatasetOffersNarrowsTheClaims(string key, string value)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+        Guid benId = await HireAsync(provider, "Ben", _salesId);
+
+        await ClaimedAsync(
+            adaId,
+            category: ExpenseCategory.Travel,
+            status: ExpenseStatus.Submitted,
+            currency: "GBP",
+            incurredOn: new DateOnly(2026, 6, 2));
+
+        await ClaimedAsync(
+            benId,
+            category: ExpenseCategory.Meals,
+            status: ExpenseStatus.Approved,
+            currency: "NGN",
+            incurredOn: new DateOnly(2026, 7, 4));
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "expenses",
+            filters: new Dictionary<string, string?>(StringComparer.Ordinal) { [key] = value });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        // Ben's, every time: each value above picks him out and leaves Ada's behind.
+        IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
+
+        Assert.Equal("Ben Adeyemi", row["employee"]);
+        Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    // Case is not part of the question: a currency typed in lower case is the same
+    // currency, and the claims service upper-cases both sides.
+    [SkippableFact]
+    public async Task ACurrencyFilterIgnoresCapitals()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ClaimedAsync(
+            await HireAsync(provider, "Ada", _engineeringId), currency: "NGN");
+
+        Assert.Single((await RunAsync(
+                provider,
+                "expenses",
+                filters: new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["currency"] = "ngn",
+                }))
+            .Table!.Rows.Items);
+    }
+
+    // A value nothing could match is an empty report, not the whole register. The filter
+    // the dataset declares has to be applied or refused, never ignored.
+    [SkippableFact]
+    public async Task AFilterNothingMatchesEmptiesTheReportRatherThanWideningIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ClaimedAsync(await HireAsync(provider, "Ada", _engineeringId));
+
+        Assert.Empty((await RunAsync(
+                provider,
+                "expenses",
+                filters: new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["department"] = "Fulfilment",
+                }))
+            .Table!.Rows.Items);
+    }
+
+    // The report is the same data in a different shape, so it carries the same narrowing
+    // as GET /expenses/claims: somebody scoped to one department sees that department's
+    // claims and nobody else's. The scope comes from the dataset's own module, which is
+    // the rule the whole catalogue turns on.
+    [SkippableFact]
+    public async Task AScopedReportCoversThatDepartmentAndNoOther()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ClaimedAsync(await HireAsync(provider, "Ada", _engineeringId));
+        await ClaimedAsync(await HireAsync(provider, "Ben", _salesId));
+
+        await ActScopedToAsync(provider, _engineeringId, "time-payroll.expenses");
+
+        ReportRunResult run = await RunAsync(provider, "expenses");
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
+
+        Assert.Equal("Ada Adeyemi", row["employee"]);
+    }
+
+    // Money somebody spent and wants back, filed straight onto the table: going through
+    // the claims service would file every one of them against the signed-in account,
+    // and these need to belong to different people in different departments.
+    private async Task ClaimedAsync(
+        Guid employeeId,
+        string title = "Taxi",
+        ExpenseCategory category = ExpenseCategory.Travel,
+        decimal amount = 20m,
+        string currency = "GBP",
+        string merchant = "Uber",
+        DateOnly? incurredOn = null,
+        ExpenseStatus status = ExpenseStatus.Submitted,
+
+        // One per claim by default: a reference is quoted in emails and chased by it, so
+        // two claims sharing one is refused by a unique index, as it should be.
+        string? reference = null,
+        DateTimeOffset? submittedAt = null,
+        DateTimeOffset? reimbursedAt = null)
+    {
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid id = Guid.NewGuid();
+
+        seed.ExpenseClaims.Add(new ExpenseClaim
+        {
+            Id = id,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            Reference = status == ExpenseStatus.Draft
+                ? null
+                : reference ?? $"EXP-2026-{id.ToString("N")[..8]}",
+            Title = title,
+            Category = category,
+            Amount = amount,
+            Currency = currency,
+            Merchant = merchant,
+            IncurredOn = incurredOn ?? new DateOnly(2026, 6, 2),
+            Status = status,
+            SubmittedAt = status == ExpenseStatus.Draft ? null : submittedAt,
+            ReimbursedAt = reimbursedAt,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
     }
 }

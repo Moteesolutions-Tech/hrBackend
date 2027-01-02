@@ -142,6 +142,7 @@ public class ExpenseClaimsController(IExpenseClaimService claims) : ApiControlle
     {
         ExpenseOutcome.NotFound or ExpenseOutcome.EmployeeNotFound => MoteeStatusCodes.NotFound,
         ExpenseOutcome.NotAllowed => MoteeStatusCodes.Conflict,
+        ExpenseOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -159,6 +160,8 @@ public class ExpenseClaimsController(IExpenseClaimService claims) : ApiControlle
         ExpenseOutcome.NoApprovalChain =>
             "No approval chain could be started, so nobody can review this claim. "
             + "It has been left as a draft — check the expense workflow in Settings.",
+        ExpenseOutcome.SignatureRequired =>
+            "This claim has to be signed before it can be submitted.",
         ExpenseOutcome.ReasonRequired =>
             "Say what needs fixing, or the person has to guess and will send the "
             + "same claim back.",

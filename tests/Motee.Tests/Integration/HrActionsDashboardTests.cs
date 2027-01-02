@@ -5,9 +5,12 @@ using Motee.Application.Auth;
 using Motee.Application.Dashboard;
 using Motee.Application.Employees;
 using Motee.Application.Organisation;
+using Motee.Application.Sickness;
 using Motee.Domain.Employees;
 using Motee.Domain.Organisation;
+using Motee.Domain.Leave;
 using Motee.Domain.Performance;
+using Motee.Domain.Sickness;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
 
@@ -365,6 +368,182 @@ public class HrActionsDashboardTests(PostgresFixture fixture)
         Assert.Equal(1, board.Info);
     }
 
+    // ── leave and attendance: B47 ───────────────────────────────────────────
+    //
+    // Two complaints from the frontend, both about this category being quieter than the
+    // registers beneath it. Pending leave only appeared once it was about to start, and
+    // fit notes were not in the Action Centre at all — they were on the sickness alerts
+    // endpoint, which is a different screen.
+
+    [SkippableFact]
+    public async Task EveryPendingLeaveRequestIsListedNotOnlyTheImminentOnes()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid who = await HireAsync(provider, "Ada");
+
+        await BookAsync(who, Today.AddDays(2));
+        await BookAsync(who, Today.AddDays(90));
+
+        HrActionCategoryDto leave = await CategoryAsync(provider, "leave");
+
+        // Both. It used to be one: the request ninety days out was undecided, and nobody
+        // was told about it until the week it started.
+        Assert.Equal(2, leave.Count);
+    }
+
+    [SkippableFact]
+    public async Task LeaveStartingSoonIsWordedDifferentlyFromLeaveInTheQueue()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid who = await HireAsync(provider, "Ada");
+
+        await BookAsync(who, Today.AddDays(2));
+        await BookAsync(who, Today.AddDays(90));
+
+        HrActionCategoryDto leave = await CategoryAsync(provider, "leave");
+
+        Assert.Contains(leave.Actions, action =>
+            action.Title == "Leave starting without a decision");
+
+        Assert.Contains(leave.Actions, action =>
+            action.Title == "Leave request awaiting a decision");
+    }
+
+    // A decided request is not an action. Obvious, and the reason to say it: the filter
+    // that used to narrow by date now narrows by status alone.
+    [SkippableFact]
+    public async Task ADecidedLeaveRequestIsNotAnAction()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid who = await HireAsync(provider, "Ada");
+
+        await BookAsync(who, Today.AddDays(30), LeaveRequestStatus.Approved);
+        await BookAsync(who, Today.AddDays(40), LeaveRequestStatus.Rejected);
+        await BookAsync(who, Today.AddDays(50), LeaveRequestStatus.Cancelled);
+
+        Assert.Equal(0, (await CategoryAsync(provider, "leave")).Count);
+    }
+
+    [SkippableFact]
+    public async Task AFitNoteNobodySentIsChasedInTheActionCentre()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid who = await HireAsync(provider, "Ada");
+
+        // Three weeks off, which is past any self-certification window.
+        await OffSickAsync(provider, who, Today.AddDays(-21));
+
+        HrActionDto note = Assert.Single(
+            (await CategoryAsync(provider, "leave")).Actions,
+            action => action.Title == "Fit note outstanding");
+
+        Assert.Equal(who, note.EmployeeId);
+
+        // Still off and still unevidenced is the one to ring today.
+        Assert.Equal(HrActionSeverity.Critical, note.Severity);
+
+        // No countdown. A fit note is late from the day it was needed, and there is no
+        // deadline to count down to.
+        Assert.Null(note.DueInDays);
+    }
+
+    // Expired and never-sent are different errands, so they are different rows.
+    [SkippableFact]
+    public async Task AFitNoteThatHasRunOutIsChasedAsExpiredRatherThanMissing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid who = await HireAsync(provider, "Ada");
+
+        Guid absence = await OffSickAsync(provider, who, Today.AddDays(-40));
+
+        // A note that covered the first fortnight and has since run out.
+        Assert.True((await Resolve<ISicknessService>(provider).AddDocumentAsync(
+            absence,
+            new SicknessDocumentRequest
+            {
+                Kind = SicknessDocumentKind.FitNote,
+                Name = "Fit note",
+                ValidFrom = Today.AddDays(-40),
+                ValidTo = Today.AddDays(-26),
+            })).Succeeded);
+
+        IReadOnlyList<HrActionDto> actions = (await CategoryAsync(provider, "leave")).Actions;
+
+        Assert.Contains(actions, action => action.Title == "Fit note expired");
+        Assert.DoesNotContain(actions, action => action.Title == "Fit note outstanding");
+    }
+
+    // A note that is still in date is not chased, and neither is a short absence inside
+    // the self-certification window. Without these two the category would simply list
+    // every absence, which is a register rather than an action list.
+    [SkippableFact]
+    public async Task AnAbsenceInsideSelfCertificationIsNotChased()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OffSickAsync(provider, await HireAsync(provider, "Ada"), Today.AddDays(-2));
+
+        Assert.DoesNotContain(
+            (await CategoryAsync(provider, "leave")).Actions,
+            action => action.Title.StartsWith("Fit note", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task AndNeitherIsOneThatIsStillInDate()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid absence = await OffSickAsync(
+            provider, await HireAsync(provider, "Ada"), Today.AddDays(-21));
+
+        Assert.True((await Resolve<ISicknessService>(provider).AddDocumentAsync(
+            absence,
+            new SicknessDocumentRequest
+            {
+                Kind = SicknessDocumentKind.FitNote,
+                Name = "Fit note",
+                ValidFrom = Today.AddDays(-21),
+                ValidTo = Today.AddDays(14),
+            })).Succeeded);
+
+        Assert.DoesNotContain(
+            (await CategoryAsync(provider, "leave")).Actions,
+            action => action.Title.StartsWith("Fit note", StringComparison.Ordinal));
+    }
+
+    // The Action Centre says a note is outstanding and who from. Why somebody is off is
+    // not a thing this screen carries, whoever is reading it.
+    [SkippableFact]
+    public async Task TheFitNoteRowCarriesNoMedicalDetail()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await OffSickAsync(
+            provider,
+            await HireAsync(provider, "Ada"),
+            Today.AddDays(-21),
+            detail: "Chemotherapy, third cycle");
+
+        HrActionDto note = Assert.Single(
+            (await CategoryAsync(provider, "leave")).Actions,
+            action => action.Title == "Fit note outstanding");
+
+        Assert.DoesNotContain("hemotherapy", note.Detail!, StringComparison.Ordinal);
+    }
+
     // The count is the truth; the list is a sample. A company with forty
     // incomplete records needs to be told forty, not sent forty rows.
     [SkippableFact]
@@ -382,5 +561,63 @@ public class HrActionsDashboardTests(PostgresFixture fixture)
 
         Assert.Equal(12, compliance.Count);
         Assert.Equal(10, compliance.Actions.Count);
+    }
+
+    // A pending request, seeded rather than submitted: the dashboard reads the table, and
+    // going through the booking service would drag in the policy, the notice period and
+    // the company's holidays — none of which this category is about.
+    private async Task<Guid> BookAsync(
+        Guid employeeId,
+        DateOnly start,
+        LeaveRequestStatus status = LeaveRequestStatus.Pending)
+    {
+        Guid id = Guid.NewGuid();
+
+        await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
+
+        Guid leaveTypeId = await seed.LeaveTypes.Select(type => type.Id).FirstAsync();
+
+        seed.LeaveRequests.Add(new LeaveRequest
+        {
+            Id = id,
+            TenantId = _tenantId,
+            EmployeeId = employeeId,
+            LeaveTypeId = leaveTypeId,
+            StartDate = start,
+            EndDate = start.AddDays(4),
+            TotalDays = 5m,
+            LeaveYearStart = new DateOnly(Today.Year, 1, 1),
+            Status = status,
+            SubmittedAt = DateTimeOffset.UtcNow,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        });
+
+        await seed.SaveChangesAsync();
+
+        return id;
+    }
+
+    // Reported through the service, unlike the leave above, because whether a fit note is
+    // outstanding is derived from the spell length against the scheme's window — and the
+    // scheme lookup is the service's job.
+    private static async Task<Guid> OffSickAsync(
+        ServiceProvider provider,
+        Guid employeeId,
+        DateOnly start,
+        string? detail = null)
+    {
+        SicknessResult reported = await Resolve<ISicknessService>(provider)
+            .ReportAsync(new SicknessRequest
+            {
+                EmployeeId = employeeId,
+                StartDate = start,
+                Reason = SicknessReason.Other,
+                ReasonDetail = detail,
+            });
+
+        Assert.True(reported.Succeeded, reported.Outcome.ToString());
+
+        return reported.Record!.Id;
     }
 }

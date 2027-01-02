@@ -1,11 +1,13 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Motee.Application.Approvals;
+using Motee.Application.Audit;
 using Motee.Application.Common;
 using Motee.Application.Sickness;
 using Motee.Application.Tenancy;
 using Motee.Domain.Approvals;
 using Motee.Domain.Attendance;
+using Motee.Domain.Audit;
 using Motee.Domain.Authorization;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
@@ -38,6 +40,10 @@ internal sealed class SicknessService(
     // statutory floor. Estimating it from a day rate would give payroll one number and
     // the absence report another.
     ISickPayService sickPay,
+
+    // Reading why somebody was off is recorded. It is the one field on this table where
+    // "who has read this" is a question somebody may have to answer.
+    IAuditTrail audit,
     TimeProvider timeProvider) : ISicknessService
 {
     // Whose absences this caller may see, which no filter on the query can widen.
@@ -95,6 +101,7 @@ internal sealed class SicknessService(
         SicknessQuery query,
         Viewer viewer,
         bool canViewMedical = false,
+        bool includeReasonDetail = false,
         CancellationToken cancellationToken = default)
     {
         DateOnly today = await TodayAsync(cancellationToken);
@@ -184,7 +191,8 @@ internal sealed class SicknessService(
 
             return new PagedResult<SicknessRecordDto>
             {
-                Items = await DescribeAsync(page, today, canViewMedical, cancellationToken),
+                Items = await DescribeAsync(
+                    page, today, canViewMedical, includeReasonDetail, cancellationToken),
                 Page = query.Page,
                 PageSize = query.PageSize,
                 TotalItems = total,
@@ -192,7 +200,11 @@ internal sealed class SicknessService(
         }
 
         List<SicknessRecordDto> described = await DescribeAsync(
-            await rows.ToListAsync(cancellationToken), today, canViewMedical, cancellationToken);
+            await rows.ToListAsync(cancellationToken),
+            today,
+            canViewMedical,
+            includeReasonDetail,
+            cancellationToken);
 
         if (query.FitNoteOutstanding is bool chase)
         {
@@ -221,6 +233,7 @@ internal sealed class SicknessService(
         Guid id,
         Viewer viewer,
         bool canViewMedical = false,
+        bool includeReasonDetail = false,
         CancellationToken cancellationToken = default)
     {
         // Out of reach reads as not found. "You may not see this" confirms the absence
@@ -235,7 +248,53 @@ internal sealed class SicknessService(
         }
 
         return (await DescribeAsync(
-            [record], await TodayAsync(cancellationToken), canViewMedical, cancellationToken))[0];
+            [record],
+            await TodayAsync(cancellationToken),
+            canViewMedical,
+            includeReasonDetail,
+            cancellationToken))[0];
+    }
+
+    public async Task<MedicalDetailDto?> MedicalDetailAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        // Narrowed before the id, like every other read here: out of reach is not found,
+        // because "you may not see this" confirms the absence exists.
+        SicknessRecord? record = await Narrow(
+                dbContext.SicknessRecords.AsNoTracking(), viewer)
+            .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+
+        if (record is null)
+        {
+            return null;
+        }
+
+        string who = (await PeopleAsync(cancellationToken))
+            .GetValueOrDefault(record.EmployeeId)?.Name ?? "Unknown";
+
+        // Recorded before it is returned, and saved, so the row exists whether or not the
+        // response ever reaches the screen. An access log written optimistically after
+        // the fact is not an access log.
+        audit.Record(
+            AuditAction.View,
+            "time-payroll.sickness",
+            $"Read the medical detail of {who}'s absence from {record.StartDate:d MMM yyyy}",
+            entityId: record.Id,
+            entityType: nameof(SicknessRecord));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return new MedicalDetailDto
+        {
+            Id = record.Id,
+            EmployeeId = record.EmployeeId,
+            EmployeeName = who,
+            Reason = record.Reason,
+            ReasonDetail = record.ReasonDetail,
+            Hospitalised = record.Hospitalised,
+        };
     }
 
     public async Task<SicknessSummaryDto> SummaryAsync(
@@ -271,7 +330,8 @@ internal sealed class SicknessService(
         // per department. Medical detail is never wanted here: the breakdown by reason
         // reads record.Reason directly, under its own check below.
         Dictionary<Guid, SicknessRecordDto> described =
-            (await DescribeAsync(records, today, canViewMedical: false, cancellationToken))
+            (await DescribeAsync(
+                records, today, canViewMedical: false, includeReasonDetail: false, cancellationToken))
                 .ToDictionary(record => record.Id);
 
         List<AbsenceFact> facts =
@@ -642,7 +702,8 @@ internal sealed class SicknessService(
             DateOnly.MinValue, today, viewer, cancellationToken: cancellationToken);
 
         List<SicknessRecordDto> described =
-            await DescribeAsync(records, today, canViewMedical: false, cancellationToken);
+            await DescribeAsync(
+                records, today, canViewMedical: false, includeReasonDetail: false, cancellationToken);
 
         List<SicknessAlertDto> alerts = [];
 
@@ -748,6 +809,64 @@ internal sealed class SicknessService(
             cancellationToken);
     }
 
+    public async Task<PagedResult<SicknessRecordDto>> ListMineAsync(
+        SicknessQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return new PagedResult<SicknessRecordDto>
+            {
+                Items = [],
+                Page = query.Page,
+                PageSize = query.PageSize,
+                TotalItems = 0,
+            };
+        }
+
+        // Said twice on purpose. The query is pinned to them, and the viewer narrows to
+        // them as well — so the answer does not depend on the filter still being here if
+        // somebody edits this method later.
+        return await ListAsync(
+            query with { EmployeeId = me },
+            Viewer.Themselves(me),
+
+            // Their own words about themselves. Withholding them from the person who
+            // wrote them would be theatre, and the screen has to show somebody what they
+            // told the company they were off with.
+            canViewMedical: true,
+
+            // Their own words, about them, written by them. Withholding them from the
+            // person they are about would be theatre, and there is nobody for them to
+            // account to for reading it.
+            includeReasonDetail: true,
+            cancellationToken);
+    }
+
+    public async Task<SicknessResult> AddMyDocumentAsync(
+        Guid id,
+        SicknessDocumentRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return SicknessResult.Failed(SicknessOutcome.EmployeeNotFound);
+        }
+
+        // Not theirs reads as not found rather than as refused, the same way the leave
+        // register answers: "you may not touch absence 7c4f" tells somebody an absence
+        // 7c4f exists, which on this table is already more than they should learn.
+        if (!await dbContext.SicknessRecords
+            .AnyAsync(record => record.Id == id && record.EmployeeId == me, cancellationToken))
+        {
+            return SicknessResult.Failed(SicknessOutcome.NotFound);
+        }
+
+        // Every other rule — the document name, the fit-note dates, the recalculation —
+        // is the one HR's own route applies.
+        return await AddDocumentAsync(id, request, cancellationToken);
+    }
+
     public async Task<SicknessResult> ReportAsync(
         SicknessRequest request,
         CancellationToken cancellationToken = default)
@@ -794,7 +913,23 @@ internal sealed class SicknessService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        await StartChainAsync(record, request.SignatureFileId, cancellationToken);
+        if (await StartChainAsync(record, request.SignatureFileId, cancellationToken)
+            is ApprovalResult refused)
+        {
+            // Withdrawn rather than left standing, which is the opposite of what this
+            // method does for a chain nobody can run — see StartChainAsync. The absence
+            // is a fact that has happened and normally outranks a misconfigured workflow,
+            // but a declaration the company asked the reporter for is not misconfiguration
+            // and the reporter is the one person who can supply it.
+            dbContext.SicknessRecords.Remove(record);
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            return SicknessResult.Failed(
+                ApprovalStartFailures.NeedsSignature(refused.Outcome)
+                    ? SicknessOutcome.SignatureRequired
+                    : SicknessOutcome.CouldNotStartApproval,
+                refused.Reason);
+        }
 
         await TellAboutSicknessAsync(record, cancellationToken);
 
@@ -847,7 +982,12 @@ internal sealed class SicknessService(
     // the record. Leave withdraws a booking in that case because the days are the point;
     // here the person is already off, and deleting the only record of it to punish a
     // misconfigured workflow would lose the fact entirely.
-    private async Task StartChainAsync(
+    //
+    // The exception is a requirement the reporter can satisfy — a declaration the company
+    // asked them to sign. Returning the failure rather than swallowing it is what lets
+    // CreateAsync refuse those: the rest still fall through, because an administrator has
+    // to fix them and the person reporting the absence cannot.
+    private async Task<ApprovalResult?> StartChainAsync(
         SicknessRecord record,
         Guid? signatureFileId,
         CancellationToken cancellationToken)
@@ -871,12 +1011,14 @@ internal sealed class SicknessService(
 
         if (!chain.Succeeded)
         {
-            return;
+            return ApprovalStartFailures.SubmitterCanFix(chain.Outcome) ? chain : null;
         }
 
         record.ApprovalInstanceId = chain.Approval!.Id;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        return null;
     }
 
     // Dates and length only. The reason is deliberately absent: an approver decides
@@ -1324,7 +1466,10 @@ internal sealed class SicknessService(
         DateOnly today,
         CancellationToken cancellationToken) =>
         SicknessResult.Ok(
-            (await DescribeAsync([record], today, canViewMedical: true, cancellationToken))[0]);
+            // The echo of a write. Whoever just typed this detail may read it back
+            // without it counting as an access somebody has to account for.
+            (await DescribeAsync(
+                [record], today, canViewMedical: true, includeReasonDetail: true, cancellationToken))[0]);
 
     private static void Apply(SicknessRecord record, SicknessRequest request, DateTimeOffset now)
     {
@@ -1464,6 +1609,7 @@ internal sealed class SicknessService(
         IReadOnlyList<SicknessRecord> records,
         DateOnly today,
         bool canViewMedical,
+        bool includeReasonDetail,
         CancellationToken cancellationToken)
     {
         if (records.Count == 0)
@@ -1508,8 +1654,14 @@ internal sealed class SicknessService(
                 // Withheld rather than softened. A redacted category that
                 // looks like a recorded one would be counted by a report.
                 Reason = canViewMedical ? record.Reason : null,
-                ReasonDetail = canViewMedical ? record.ReasonDetail : null,
+
+                // Not on this read, whatever the caller holds — except on their own
+                // absences and on the echo of a write they just made, where there is
+                // nobody to account to. Everybody else asks MedicalDetailAsync, which
+                // writes a row saying they did.
+                ReasonDetail = includeReasonDetail ? record.ReasonDetail : null,
                 MedicalDetailWithheld = !canViewMedical,
+                HasReasonDetail = !string.IsNullOrWhiteSpace(record.ReasonDetail),
 
                 Hospitalised = record.Hospitalised,
                 NotifiedAt = record.NotifiedAt,

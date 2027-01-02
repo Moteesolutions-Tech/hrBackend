@@ -18,6 +18,12 @@ internal sealed class WorkScheduleService(
     {
         List<WorkSchedule> schedules = await dbContext.WorkSchedules
             .AsNoTracking()
+
+            // The company's shared patterns. Somebody's own hours are not a pattern
+            // anybody can be put on, and listing them here is what turned the list of
+            // patterns into a list of employees.
+            .Where(schedule => schedule.OwnerEmployeeId == null)
+
             // Default first: it is the one most people are on and the one a company
             // edits most, so it should not be alphabetised into the middle.
             .OrderByDescending(schedule => schedule.IsDefault)
@@ -25,6 +31,19 @@ internal sealed class WorkScheduleService(
             .ToListAsync(cancellationToken);
 
         return await WithCountsAsync(schedules, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<WorkScheduleDto>> ChoicesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        List<WorkSchedule> schedules = await dbContext.WorkSchedules
+            .AsNoTracking()
+            .Where(schedule => schedule.OwnerEmployeeId == null && schedule.IsActive)
+            .OrderByDescending(schedule => schedule.IsDefault)
+            .ThenBy(schedule => schedule.Name)
+            .ToListAsync(cancellationToken);
+
+        return [.. schedules.Select(schedule => Describe(schedule, 0))];
     }
 
     public async Task<WorkScheduleDto?> GetAsync(
@@ -89,7 +108,8 @@ internal sealed class WorkScheduleService(
         string name = request.Name.Trim();
 
         if (await dbContext.WorkSchedules.AnyAsync(
-                schedule => schedule.Name == name, cancellationToken))
+                schedule => schedule.Name == name && schedule.OwnerEmployeeId == null,
+                cancellationToken))
         {
             return WorkScheduleResult.Failed(WorkScheduleOutcome.DuplicateName);
         }
@@ -132,6 +152,14 @@ internal sealed class WorkScheduleService(
             return WorkScheduleResult.Failed(WorkScheduleOutcome.NotFound);
         }
 
+        // Renaming or reshaping somebody's own hours goes through their own record,
+        // where the employee is known and the change can be narrowed to whoever may see
+        // them. Through here it would be an edit to a pattern with no reach check.
+        if (schedule.OwnerEmployeeId is not null)
+        {
+            return WorkScheduleResult.Failed(WorkScheduleOutcome.PersonalSchedule);
+        }
+
         if (Validate(request) is WorkScheduleOutcome problem)
         {
             return WorkScheduleResult.Failed(problem);
@@ -140,7 +168,10 @@ internal sealed class WorkScheduleService(
         string name = request.Name.Trim();
 
         if (await dbContext.WorkSchedules.AnyAsync(
-                candidate => candidate.Name == name && candidate.Id != id, cancellationToken))
+                candidate => candidate.Name == name
+                    && candidate.OwnerEmployeeId == null
+                    && candidate.Id != id,
+                cancellationToken))
         {
             return WorkScheduleResult.Failed(WorkScheduleOutcome.DuplicateName);
         }
@@ -174,6 +205,14 @@ internal sealed class WorkScheduleService(
             return WorkScheduleOutcome.IsDefault;
         }
 
+        // Somebody's own hours are taken away by moving them onto a pattern, not by
+        // deleting the row under them — which would leave them on a schedule id that
+        // resolves to nothing.
+        if (schedule.OwnerEmployeeId is not null)
+        {
+            return WorkScheduleOutcome.PersonalSchedule;
+        }
+
         // Refused rather than cascading them onto the default. Moving people between
         // schedules changes what counts as late for them, and doing that as a side
         // effect of a delete is a change nobody would find afterwards.
@@ -204,6 +243,13 @@ internal sealed class WorkScheduleService(
         if (incoming.IsDefault)
         {
             return WorkScheduleOutcome.Succeeded;
+        }
+
+        // The default catches everybody with no choice recorded, so it cannot be hours
+        // belonging to one person — every new hire would be put on Ada's week.
+        if (incoming.OwnerEmployeeId is not null)
+        {
+            return WorkScheduleOutcome.PersonalSchedule;
         }
 
         // Cleared before it is set. A unique index allows one default per tenant, so
@@ -260,15 +306,233 @@ internal sealed class WorkScheduleService(
             {
                 return WorkScheduleOutcome.NotFound;
             }
+
+            // Their own hours, assigned to them, is what SaveOwnHoursAsync does and is
+            // allowed. Somebody else's own hours is not a pattern: two people held to
+            // one personal pattern is the thing the owner column exists to prevent.
+            if (await dbContext.WorkSchedules.AnyAsync(
+                    schedule => schedule.Id == id
+                        && schedule.OwnerEmployeeId != null
+                        && schedule.OwnerEmployeeId != employeeId,
+                    cancellationToken))
+            {
+                return WorkScheduleOutcome.PersonalSchedule;
+            }
         }
+
+        // The personal pattern they are leaving behind goes with them: a pattern
+        // belonging to somebody no longer on it is a row nothing will ever read again,
+        // and leaving it would make the one-per-person index refuse their next set of
+        // hours. Kept when they are being put back on their own, which is a no-op.
+        WorkSchedule? abandoned = await dbContext.WorkSchedules
+            .FirstOrDefaultAsync(
+                schedule => schedule.OwnerEmployeeId == employeeId
+                    && schedule.Id != scheduleId,
+                cancellationToken);
 
         employee.WorkScheduleId = scheduleId;
         employee.UpdatedAt = timeProvider.GetUtcNow();
+
+        if (abandoned is not null)
+        {
+            dbContext.WorkSchedules.Remove(abandoned);
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return WorkScheduleOutcome.Succeeded;
     }
+
+    public async Task<WorkScheduleResult> SaveOwnHoursAsync(
+        Guid employeeId,
+        OwnHoursRequest request,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await reach.Of(viewer)
+            .FirstOrDefaultAsync(candidate => candidate.Id == employeeId, cancellationToken);
+
+        if (employee is null)
+        {
+            return WorkScheduleResult.Failed(WorkScheduleOutcome.EmployeeNotFound);
+        }
+
+        if (await StageOwnHoursAsync(
+                employee, request, timeProvider.GetUtcNow(), cancellationToken)
+            is WorkScheduleOutcome problem and not WorkScheduleOutcome.Succeeded)
+        {
+            return WorkScheduleResult.Failed(problem);
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return WorkScheduleResult.Ok(
+            (await GetAsync(employee.WorkScheduleId!.Value, cancellationToken))!);
+    }
+
+    // The same work without the save, so an approval that grants somebody's request for
+    // new hours writes the hours and the decision as one thing. Two saves would leave a
+    // window where the hours had changed and nothing recorded why.
+    //
+    // The caller has already decided this employee may be touched: this does no reach
+    // check of its own.
+    internal async Task<WorkScheduleOutcome> StageOwnHoursAsync(
+        Employee employee,
+        OwnHoursRequest request,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        // The same rules a shared pattern is held to. A personal pattern that could skip
+        // them would be a way to record hours nothing can judge a punch against.
+        WorkScheduleRequest shaped = new()
+        {
+            Name = Named(employee),
+            Days = request.Days,
+            BreakMinutes = request.BreakMinutes,
+            GraceMinutes = request.GraceMinutes,
+        };
+
+        if (Validate(shaped) is WorkScheduleOutcome problem)
+        {
+            return problem;
+        }
+
+        WorkSchedule? own = await dbContext.WorkSchedules
+            .FirstOrDefaultAsync(
+                schedule => schedule.OwnerEmployeeId == employee.Id, cancellationToken);
+
+        if (own is null)
+        {
+            own = new WorkSchedule
+            {
+                Id = Guid.NewGuid(),
+                OwnerEmployeeId = employee.Id,
+                Name = shaped.Name,
+                Days = Days(shaped),
+                BreakMinutes = request.BreakMinutes,
+                GraceMinutes = request.GraceMinutes,
+                IsDefault = false,
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            dbContext.WorkSchedules.Add(own);
+        }
+        else
+        {
+            // Renamed too, so somebody who married between one edit and the next is not
+            // left with their old name on their own hours.
+            own.Name = shaped.Name;
+            own.Days = Days(shaped);
+            own.BreakMinutes = request.BreakMinutes;
+            own.GraceMinutes = request.GraceMinutes;
+
+            // Hours the company had retired come back into force by being saved again.
+            own.IsActive = true;
+            own.UpdatedAt = now;
+        }
+
+        // Put on them in the same write. Saving hours somebody is not held to would be a
+        // screen that says it saved and an attendance record that disagrees.
+        employee.WorkScheduleId = own.Id;
+        employee.UpdatedAt = now;
+
+        return WorkScheduleOutcome.Succeeded;
+    }
+
+    // Moving onto one of the company's patterns, without the save, for the same reason.
+    internal async Task<WorkScheduleOutcome> StageSharedPatternAsync(
+        Employee employee,
+        Guid? scheduleId,
+        CancellationToken cancellationToken)
+    {
+        if (scheduleId is Guid id
+            && !await dbContext.WorkSchedules.AnyAsync(
+                schedule => schedule.Id == id
+                    && schedule.IsActive
+                    && schedule.OwnerEmployeeId == null,
+                cancellationToken))
+        {
+            return WorkScheduleOutcome.NotFound;
+        }
+
+        WorkSchedule? abandoned = await dbContext.WorkSchedules
+            .FirstOrDefaultAsync(
+                schedule => schedule.OwnerEmployeeId == employee.Id, cancellationToken);
+
+        employee.WorkScheduleId = scheduleId;
+        employee.UpdatedAt = timeProvider.GetUtcNow();
+
+        if (abandoned is not null)
+        {
+            dbContext.WorkSchedules.Remove(abandoned);
+        }
+
+        return WorkScheduleOutcome.Succeeded;
+    }
+
+    public async Task<WorkScheduleDto?> OwnHoursAsync(
+        Guid employeeId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        // Out of reach reads as nothing, like every other narrowed read: somebody's
+        // hours say where they are on a Tuesday afternoon.
+        if (!await reach.Of(viewer)
+            .AnyAsync(candidate => candidate.Id == employeeId, cancellationToken))
+        {
+            return null;
+        }
+
+        WorkSchedule? own = await dbContext.WorkSchedules
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                schedule => schedule.OwnerEmployeeId == employeeId, cancellationToken);
+
+        return own is null ? null : Describe(own, assignedCount: 1);
+    }
+
+    public async Task<WorkScheduleOutcome> ClearOwnHoursAsync(
+        Guid employeeId,
+        Guid? scheduleId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
+    {
+        Employee? employee = await reach.Of(viewer)
+            .FirstOrDefaultAsync(candidate => candidate.Id == employeeId, cancellationToken);
+
+        if (employee is null)
+        {
+            return WorkScheduleOutcome.EmployeeNotFound;
+        }
+
+        // The pattern they are being moved onto is checked before anything is taken
+        // away: a named pattern that does not exist must not leave them with no hours.
+        if (await StageSharedPatternAsync(employee, scheduleId, cancellationToken)
+            is WorkScheduleOutcome problem and not WorkScheduleOutcome.Succeeded)
+        {
+            return problem;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return WorkScheduleOutcome.Succeeded;
+    }
+
+    // "Ada Okafor's hours". Derived rather than asked for: a personal pattern is not a
+    // choice somebody names, and the name is only ever read beside the person.
+    private static string Named(Employee employee)
+    {
+        string full = $"{employee.FirstName} {employee.LastName}".Trim();
+        string suffix = full.EndsWith('s') ? "'" : "'s";
+
+        return Shorten($"{full}{suffix} hours");
+    }
+
+    // The column is 100 characters and a name can be longer.
+    private static string Shorten(string name) =>
+        name.Length <= 100 ? name : name[..100];
 
     private static Dictionary<DayOfWeek, WorkingHours> Days(WorkScheduleRequest request) =>
         request.Days.ToDictionary(
@@ -346,6 +610,7 @@ internal sealed class WorkScheduleService(
         GraceMinutes = schedule.GraceMinutes,
         IsDefault = schedule.IsDefault,
         IsActive = schedule.IsActive,
+        OwnerEmployeeId = schedule.OwnerEmployeeId,
         WeeklyHours = WorkSchedules.WeeklyHours(schedule),
 
         // Those explicitly on it. People on the default sit here as zero, because they

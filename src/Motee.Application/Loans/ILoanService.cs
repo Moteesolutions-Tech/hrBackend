@@ -291,6 +291,12 @@ public enum LoanOutcome
     // The chain could not be started: no template for loan_request, or the
     // engine refused it.
     CouldNotStartApproval,
+
+    // The loan chain asks the borrower to sign a declaration and none was sent. Its own
+    // outcome rather than CouldNotStartApproval because the two need opposite answers:
+    // that one means go and ask an administrator, and this one means sign and send the
+    // same request again.
+    SignatureRequired,
 }
 
 public sealed record LoanResult
@@ -301,9 +307,15 @@ public sealed record LoanResult
 
     public LoanRefusal Refusal { get; init; }
 
+    // The approval engine's own sentence when it has one — "No line manager is recorded
+    // for this employee" rather than the category. Whoever has to fix it needs the
+    // specific sentence.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == LoanOutcome.Succeeded;
 
-    public static LoanResult Failed(LoanOutcome outcome) => new() { Outcome = outcome };
+    public static LoanResult Failed(LoanOutcome outcome, string? reason = null) =>
+        new() { Outcome = outcome, Reason = reason };
 
     public static LoanResult Refused(LoanRefusal refusal) =>
         new() { Outcome = LoanOutcome.Refused, Refusal = refusal };

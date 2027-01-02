@@ -157,15 +157,24 @@ internal sealed class ReportSummaryProviders(
                 && EF.Functions.ILike(employee.Gender, ReportFilterReading.Escaped(gender), "\\"));
         }
 
-        // The same search the roster report runs, and deliberately the same imperfect
-        // one: the employee service has a single search box matching first name, last
-        // name, email and department, and the report feeds it whichever of fullName or
-        // jobTitle was sent. Job title is not among the fields it searches — see the note
-        // in ReportRowProviders — so a jobTitle filter finds little. Reproduced rather
-        // than improved, because a total that narrowed better than its own rows would
-        // disagree with the table under it, which is the failure these figures exist to
-        // prevent.
-        if ((Filter(filters, "fullName") ?? Filter(filters, "jobTitle")) is string search)
+        // Its own exact match, beside grade and gender and by the same rule: the whole
+        // title, ignoring capitals. It used to be folded into the search below, which
+        // matches first name, last name, email and department and not job title — so the
+        // filter narrowed nothing and the figures counted the whole roster.
+        //
+        // The rows apply the identical rule, in ReportRowProviders. They have to: a total
+        // that narrowed differently from the table under it is the failure these figures
+        // exist to prevent.
+        if (Filter(filters, "jobTitle") is string jobTitle)
+        {
+            people = people.Where(employee => employee.JobTitle != null
+                && EF.Functions.ILike(
+                    employee.JobTitle, ReportFilterReading.Escaped(jobTitle), "\\"));
+        }
+
+        // The same search the roster report runs, on the same single box: first name,
+        // last name, email and department.
+        if (Filter(filters, "fullName") is string search)
         {
             string pattern = $"%{ReportFilterReading.Escaped(search)}%";
 

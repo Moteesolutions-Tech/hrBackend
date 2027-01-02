@@ -18,15 +18,31 @@ internal sealed class ApprovalTemplateConfiguration : IEntityTypeConfiguration<A
 
         // Owned rather than a table of its own: three columns describing this template,
         // with no meaning apart from it and never queried on their own.
+        //
+        // None of these booleans declares HasDefaultValue(false), and that is deliberate
+        // — it is the bug reported as "signing cannot be turned off once it is on".
+        //
+        // HasDefaultValue makes a property value-generated. These are owned types sharing
+        // the template's table, so assigning a new instance of the record replaces the
+        // owned entry, and on a replaced entry a value-generated property whose value
+        // equals the CLR default is left out of the statement for the store default to
+        // supply. On a table-sharing UPDATE there is no insert for a store default to
+        // apply to, so the column simply keeps what it had.
+        //
+        // The arithmetic of that: setting one to true wrote (true is not the default), and
+        // setting it back to false wrote nothing at all. A company that switched
+        // "submitter must sign" on could never switch it off, and the same held for
+        // "attachments required" — one bug, two rule sets, and only one of them noticed.
+        //
+        // The columns are NOT NULL DEFAULT false in the schema, which is what existing
+        // rows need. EF does not have to know that, and telling it makes false unwritable.
         builder.OwnsOne(template => template.Attachments, attachments =>
         {
             attachments.Property(rules => rules.Allowed)
-                .HasColumnName("attachments_allowed")
-                .HasDefaultValue(false);
+                .HasColumnName("attachments_allowed");
 
             attachments.Property(rules => rules.Required)
-                .HasColumnName("attachments_required")
-                .HasDefaultValue(false);
+                .HasColumnName("attachments_required");
 
             attachments.Property(rules => rules.Note)
                 .HasColumnName("attachment_note")
@@ -39,16 +55,13 @@ internal sealed class ApprovalTemplateConfiguration : IEntityTypeConfiguration<A
         builder.OwnsOne(template => template.Signatures, signatures =>
         {
             signatures.Property(rules => rules.SubmitterSigns)
-                .HasColumnName("submitter_signs")
-                .HasDefaultValue(false);
+                .HasColumnName("submitter_signs");
 
             signatures.Property(rules => rules.ReviewerSigns)
-                .HasColumnName("reviewer_signs")
-                .HasDefaultValue(false);
+                .HasColumnName("reviewer_signs");
 
             signatures.Property(rules => rules.PlaceOnDocument)
-                .HasColumnName("place_signature_on_document")
-                .HasDefaultValue(false);
+                .HasColumnName("place_signature_on_document");
         });
 
         builder.Navigation(template => template.Signatures).IsRequired();

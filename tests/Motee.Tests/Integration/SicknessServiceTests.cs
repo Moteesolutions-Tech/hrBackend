@@ -7,6 +7,7 @@ using Motee.Application.Employees;
 using Motee.Application.Organisation;
 using Motee.Application.Sickness;
 using Motee.Domain.Approvals;
+using Motee.Domain.Audit;
 using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Domain.Leave;
@@ -469,8 +470,11 @@ public class SicknessServiceTests(PostgresFixture fixture)
         Assert.Equal(AbsenceState.Ongoing, redacted.AbsenceState);
     }
 
+    // The category, yes: a register that cannot be grouped by reason cannot be managed.
+    // The sentence somebody typed, no — not on this read, whatever the caller holds. That
+    // is GET /sickness/{id}/medical, which records who asked.
     [SkippableFact]
-    public async Task WithTheMedicalGrantTheClinicalDetailIsThere()
+    public async Task WithTheMedicalGrantTheCategoryIsThereButTheirOwnWordsAreNot()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -479,8 +483,106 @@ public class SicknessServiceTests(PostgresFixture fixture)
         SicknessRecordDto full = (await ReadAsync(provider, record.Id))!;
 
         Assert.Equal(SicknessReason.ColdOrFlu, full.Reason);
-        Assert.Equal("Streaming cold, lost my voice", full.ReasonDetail);
         Assert.False(full.MedicalDetailWithheld);
+
+        Assert.Null(full.ReasonDetail);
+
+        // And the screen is told there is something behind the other endpoint, so it
+        // offers the link only where there is something to read.
+        Assert.True(full.HasReasonDetail);
+    }
+
+    [SkippableFact]
+    public async Task AnAbsenceWithNothingWrittenSaysSo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(provider, Illness(detail: null));
+
+        Assert.False((await ReadAsync(provider, record.Id))!.HasReasonDetail);
+    }
+
+    // B33. The access that is logged has to be an access somebody performed. With the
+    // detail riding along on every list, the only thing loggable was "HR opened the
+    // register", which is not a record of reading anything in particular.
+    [SkippableFact]
+    public async Task TheirOwnWordsComeBackFromTheirOwnEndpoint()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(provider, Illness());
+
+        MedicalDetailDto detail = (await Sickness(provider)
+            .MedicalDetailAsync(record.Id, Viewer.Everything))!;
+
+        Assert.Equal("Streaming cold, lost my voice", detail.ReasonDetail);
+        Assert.Equal(SicknessReason.ColdOrFlu, detail.Reason);
+        Assert.Equal("Bola Okafor", detail.EmployeeName);
+        Assert.True(detail.AccessRecorded);
+    }
+
+    [SkippableFact]
+    public async Task AndReadingThemIsRecorded()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(provider, Illness());
+
+        await using (MoteeDbContext before = fixture.CreateContext(_tenantId))
+        {
+            Assert.DoesNotContain(
+                await before.AuditEntries.ToListAsync(),
+                entry => entry.EntityId == record.Id && entry.Action == AuditAction.View);
+        }
+
+        await Sickness(provider).MedicalDetailAsync(record.Id, Viewer.Everything);
+
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        AuditEntry logged = Assert.Single(
+            await context.AuditEntries.ToListAsync(),
+            entry => entry.EntityId == record.Id && entry.Action == AuditAction.View);
+
+        Assert.Contains("Bola Okafor", logged.Description, StringComparison.Ordinal);
+        Assert.Equal("time-payroll.sickness", logged.Module);
+    }
+
+    // Out of reach is not found, the same as every other read here. Otherwise an id is a
+    // guess away from confirming somebody has a sickness record at all.
+    [SkippableFact]
+    public async Task AbsenceOutOfReachHasNoMedicalDetailEither()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto elsewhere = await ReportedAsync(
+            provider, Illness(employeeId: _deleId));
+
+        Assert.Null(await Sickness(provider)
+            .MedicalDetailAsync(elsewhere.Id, Managing(_caraId)));
+    }
+
+    // And nothing is logged against a read that answered nothing, or the trail fills with
+    // rows saying somebody looked at an absence they never saw.
+    [SkippableFact]
+    public async Task AndNothingIsLoggedForAReadThatAnsweredNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto elsewhere = await ReportedAsync(
+            provider, Illness(employeeId: _deleId));
+
+        await Sickness(provider).MedicalDetailAsync(elsewhere.Id, Managing(_caraId));
+
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        Assert.DoesNotContain(
+            await context.AuditEntries.ToListAsync(),
+            entry => entry.EntityId == elsewhere.Id && entry.Action == AuditAction.View);
     }
 
     [SkippableFact]
@@ -496,6 +598,129 @@ public class SicknessServiceTests(PostgresFixture fixture)
 
         Assert.Null(listed.Reason);
         Assert.True(listed.MedicalDetailWithheld);
+    }
+
+    // ── their own absences ──────────────────────────────────────────────────
+
+    // B30. The self-service screen filtered the whole company's register in the browser
+    // and was gated on the module's View permission to do it — so an employee could
+    // report themselves ill and then not see the record, and the only way to let them see
+    // it was to hand them everybody else's medical history.
+    [SkippableFact]
+    public async Task SomebodyCanReadTheirOwnAbsences()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ReportedAsync(provider, Illness());
+        await ReportedAsync(provider, Illness(employeeId: _deleId, start: "2026-06-22"));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        PagedResult<SicknessRecordDto> mine = await Sickness(provider)
+            .ListMineAsync(new SicknessQuery());
+
+        SicknessRecordDto only = Assert.Single(mine.Items);
+
+        Assert.Equal(_bolaId, only.EmployeeId);
+    }
+
+    // Their own words, about them, written by them. Withholding them from the person
+    // they are about would be theatre.
+    [SkippableFact]
+    public async Task AndTheirOwnWordsAreTheirsToRead()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ReportedAsync(provider, Illness());
+
+        await SignInAsAsync(provider, _bolaId);
+
+        SicknessRecordDto only = Assert.Single(
+            (await Sickness(provider).ListMineAsync(new SicknessQuery())).Items);
+
+        Assert.Equal("Streaming cold, lost my voice", only.ReasonDetail);
+        Assert.Equal(SicknessReason.ColdOrFlu, only.Reason);
+        Assert.False(only.MedicalDetailWithheld);
+    }
+
+    // The id is never an argument, so there is no shape of this call that reads somebody
+    // else's — but a query naming them has to come back empty rather than ignored.
+    [SkippableFact]
+    public async Task AskingForSomebodyElsesOnTheirOwnRouteAnswersNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ReportedAsync(provider, Illness(employeeId: _deleId));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        Assert.Empty((await Sickness(provider)
+            .ListMineAsync(new SicknessQuery { EmployeeId = _deleId })).Items);
+    }
+
+    // An account on the company that is nobody on the payroll — the owner's shape.
+    // Nothing rather than everything.
+    [SkippableFact]
+    public async Task SomebodyWhoIsNotAnEmployeeHasNoAbsencesOfTheirOwn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await ReportedAsync(provider, Illness());
+
+        Assert.Empty((await Sickness(provider).ListMineAsync(new SicknessQuery())).Items);
+    }
+
+    // A fit note comes from the employee's GP and is chased from the employee, so needing
+    // Edit on the whole module to attach one meant emailing it to somebody who had that.
+    [SkippableFact]
+    public async Task SomebodyCanSendTheirOwnFitNote()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto record = await ReportedAsync(
+            provider, Illness(start: "2026-06-08"));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        SicknessResult sent = await Sickness(provider).AddMyDocumentAsync(
+            record.Id,
+            new SicknessDocumentRequest
+            {
+                Kind = SicknessDocumentKind.FitNote,
+                Name = "Fit note",
+                ValidFrom = new DateOnly(2026, 6, 8),
+                ValidTo = new DateOnly(2026, 7, 8),
+            });
+
+        Assert.True(sent.Succeeded, sent.Outcome.ToString());
+        Assert.Equal(FitNoteStatus.Received, sent.Record!.FitNoteStatus);
+    }
+
+    [SkippableFact]
+    public async Task ButNotOntoSomebodyElsesAbsence()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SicknessRecordDto theirs = await ReportedAsync(
+            provider, Illness(employeeId: _deleId, start: "2026-06-08"));
+
+        await SignInAsAsync(provider, _bolaId);
+
+        Assert.Equal(
+            SicknessOutcome.NotFound,
+            (await Sickness(provider).AddMyDocumentAsync(
+                theirs.Id,
+                new SicknessDocumentRequest
+                {
+                    Kind = SicknessDocumentKind.FitNote,
+                    Name = "Fit note",
+                })).Outcome);
     }
 
     // ── fit notes ───────────────────────────────────────────────────────────
@@ -1101,6 +1326,43 @@ public class SicknessServiceTests(PostgresFixture fixture)
         Assert.True(created.Succeeded, created.Outcome.ToString());
 
         return managerUserId;
+    }
+
+    // Signs the provider in as the account behind an employee, which is what
+    // ICurrentEmployee resolves from: a user, a membership on this company, and the
+    // employee id on that membership.
+    private async Task SignInAsAsync(ServiceProvider provider, Guid employeeId)
+    {
+        Guid userId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            seed.Users.Add(new Motee.Infrastructure.Identity.ApplicationUser
+            {
+                Id = userId,
+                FirstName = "Signed",
+                LastName = "In",
+                Email = $"user-{userId:N}@acme.com",
+                NormalizedEmail = $"USER-{userId:N}@ACME.COM",
+                EmailConfirmed = true,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            seed.TenantMemberships.Add(new Motee.Domain.Tenants.TenantMembership
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                TenantId = _tenantId,
+                EmployeeId = employeeId,
+                Status = Motee.Domain.Tenants.MembershipStatus.Active,
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+
+            await seed.SaveChangesAsync();
+        }
+
+        provider.GetRequiredService<PostgresFixture.StubRequestContext>().UserId =
+            userId.ToString();
     }
 
     private async Task SeedAsync<T>(T row) where T : class

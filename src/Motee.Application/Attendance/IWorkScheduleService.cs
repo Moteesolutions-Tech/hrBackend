@@ -11,6 +11,14 @@ public interface IWorkScheduleService
 {
     Task<IReadOnlyList<WorkScheduleDto>> ListAsync(CancellationToken cancellationToken = default);
 
+    // The patterns an employee may ask to be put on.
+    //
+    // Separate from ListAsync because an employee holds no attendance grant, and the
+    // company's list is behind one. What they are choosing between is not confidential —
+    // "Standard" and "Late shift" are on the wall — but how many people are on each and
+    // which ones the company has retired are not their business, so neither is here.
+    Task<IReadOnlyList<WorkScheduleDto>> ChoicesAsync(CancellationToken cancellationToken = default);
+
     Task<WorkScheduleDto?> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
     Task<WorkScheduleResult> CreateAsync(
@@ -37,6 +45,39 @@ public interface IWorkScheduleService
     // their direct reports could put anybody in the company on a night shift by putting
     // their id in the URL — the same gap the employee writes had, reported as B19.
     Task<WorkScheduleOutcome> AssignAsync(
+        Guid employeeId,
+        Guid? scheduleId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+
+    // Hours for one person, without putting a pattern on the company's list.
+    //
+    // B34. The only way to give somebody different hours was to create a shared pattern
+    // for them, so a company with four part-timers had a list of patterns that was a list
+    // of employees — and "who is on lates?" stopped being a question with an answer.
+    //
+    // Creates their own pattern or rewrites it, and puts them on it. Checked by the same
+    // rules a shared pattern is: at least one working day, no zero-hour day, no break
+    // longer than the shift.
+    Task<WorkScheduleResult> SaveOwnHoursAsync(
+        Guid employeeId,
+        OwnHoursRequest request,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+
+    // Their own hours, or null when they are on one of the company's patterns. Distinct
+    // from EffectiveForAsync, which always answers with something: this answers "have
+    // they got hours of their own", which is what a profile screen needs to decide
+    // between showing a pattern picker and showing the hours.
+    Task<WorkScheduleDto?> OwnHoursAsync(
+        Guid employeeId,
+        Viewer viewer,
+        CancellationToken cancellationToken = default);
+
+    // Takes their own hours away and puts them back on a shared pattern, or on the
+    // company default when none is named. The personal pattern goes with them: a pattern
+    // belonging to somebody who is no longer on it is a row nothing will ever read again.
+    Task<WorkScheduleOutcome> ClearOwnHoursAsync(
         Guid employeeId,
         Guid? scheduleId,
         Viewer viewer,
@@ -80,6 +121,12 @@ public sealed record WorkScheduleDto
 
     public required bool IsActive { get; init; }
 
+    // Whose own hours these are, or null for one of the company's shared patterns. A
+    // personal pattern never appears on GET /attendance/schedules, so a client reading
+    // this off an effective-hours answer is how it tells "their own hours" from "the
+    // pattern they are on".
+    public Guid? OwnerEmployeeId { get; init; }
+
     // Derived from the days, never stored beside them. A stored total is a second
     // answer to the same question, and the two disagree the first time one is edited.
     public required decimal WeeklyHours { get; init; }
@@ -93,6 +140,18 @@ public sealed record WorkScheduleRequest
 {
     public required string Name { get; init; }
 
+    public required IReadOnlyDictionary<string, WorkingHoursDto> Days { get; init; }
+
+    public int BreakMinutes { get; init; }
+
+    public int GraceMinutes { get; init; } = 10;
+}
+
+// One person's own hours. The same shape as a shared pattern without the name: a personal
+// pattern is named after whoever it belongs to, and asking HR to type "Ada's hours" would
+// be asking them to name something that is not a choice.
+public sealed record OwnHoursRequest
+{
     public required IReadOnlyDictionary<string, WorkingHoursDto> Days { get; init; }
 
     public int BreakMinutes { get; init; }
@@ -127,6 +186,14 @@ public enum WorkScheduleOutcome
     IsDefault,
 
     EmployeeNotFound,
+
+    // Asked of a personal pattern through a route that manages the company's shared
+    // ones: making it the default, or renaming it. Those hours belong to one person and
+    // are managed on their own record.
+    //
+    // Not NotFound, because the caller reached it deliberately — an HR screen showing
+    // somebody's hours has the id and would otherwise be told they do not exist.
+    PersonalSchedule,
 }
 
 public sealed record WorkScheduleResult

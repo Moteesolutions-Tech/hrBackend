@@ -135,12 +135,23 @@ public static class DependencyInjection
         // submitted in one place and decided in another.
         services.AddScoped<Leave.LeaveNotices>();
         services.AddScoped<Leave.HolidayLookup>();
+
+        // Who else is off, whether the cover is away, whether the team would be left
+        // short. Shared by the quote the form asks for and the rows the review screen
+        // reads, so the warning somebody sees before submitting is the one the approver
+        // sees afterwards.
+        services.AddScoped<Leave.LeaveWarnings>();
         services.AddScoped<Application.Leave.ILeaveBalanceService, Leave.LeaveBalanceService>();
         services.AddScoped<Application.Leave.ILeaveRequestService, Leave.LeaveRequestService>();
         services.AddScoped<Application.Leave.ILeavePolicyService, Leave.LeavePolicyService>();
         services.AddScoped<Application.Leave.ILeaveSchemeService, Leave.LeaveSchemeService>();
-        services.AddScoped<
-            Application.Attendance.IWorkScheduleService, Attendance.WorkScheduleService>();
+        // Registered as itself as well as behind its interface, and resolved to the one
+        // instance either way. Approving a request for new hours needs the staging half,
+        // which saves nothing so that the hours and the decision go in as one write —
+        // and that is not something to put on the interface the API talks to.
+        services.AddScoped<Attendance.WorkScheduleService>();
+        services.AddScoped<Application.Attendance.IWorkScheduleService>(
+            provider => provider.GetRequiredService<Attendance.WorkScheduleService>());
         services.AddScoped<
             Application.Attendance.IAttendanceService, Attendance.AttendanceService>();
         services.AddScoped<

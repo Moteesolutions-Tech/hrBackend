@@ -403,4 +403,362 @@ public class WorkScheduleServiceTests(PostgresFixture fixture)
         Assert.Equal(1, all.Single(schedule => schedule.Id == nightsId).AssignedCount);
         Assert.Equal(0, all.Single(schedule => schedule.IsDefault).AssignedCount);
     }
+
+    // ── one person's own hours ───────────────────────────────────────────────
+    //
+    // Not everybody fits a pattern the company would write down. The person on four
+    // mornings, the one who starts at seven because of the school run: before this there
+    // was no way to record either without adding "Bola's hours" to the list everybody
+    // else chooses from.
+
+    private static OwnHoursRequest Mornings() => new()
+    {
+        Days = new Dictionary<string, WorkingHoursDto>(StringComparer.Ordinal)
+        {
+            ["monday"] = new() { Start = new TimeOnly(7, 0), End = new TimeOnly(12, 0) },
+            ["tuesday"] = new() { Start = new TimeOnly(7, 0), End = new TimeOnly(12, 0) },
+            ["wednesday"] = new() { Start = new TimeOnly(7, 0), End = new TimeOnly(12, 0) },
+            ["thursday"] = new() { Start = new TimeOnly(7, 0), End = new TimeOnly(12, 0) },
+        },
+        BreakMinutes = 0,
+        GraceMinutes = 5,
+    };
+
+    [SkippableFact]
+    public async Task SomebodysOwnHoursAreWhatAttendanceHoldsThemTo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+
+        WorkScheduleResult saved = await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything);
+
+        Assert.True(saved.Succeeded, saved.Outcome.ToString());
+
+        // The same read attendance uses, so a punch at 07:05 is judged by these.
+        WorkScheduleDto effective = (await schedules.EffectiveForAsync(employeeId))!;
+
+        Assert.Equal(saved.Schedule!.Id, effective.Id);
+        Assert.Equal(employeeId, effective.OwnerEmployeeId);
+        Assert.Equal(20m, effective.WeeklyHours);
+        Assert.Equal(5, effective.GraceMinutes);
+    }
+
+    [SkippableFact]
+    public async Task TheirOwnHoursAreNotOnTheCompanysListOfPatterns()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid ownId = (await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything)).Schedule!.Id;
+
+        // The whole reason it is not a shared pattern: a company of two hundred would
+        // otherwise have two hundred entries on the screen that configures shifts.
+        Assert.DoesNotContain(await schedules.ListAsync(), schedule => schedule.Id == ownId);
+        Assert.DoesNotContain(await schedules.ChoicesAsync(), schedule => schedule.Id == ownId);
+    }
+
+    [SkippableFact]
+    public async Task TheirOwnHoursAreNamedAfterThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+
+        // Bola Okafor — a surname ending in r, so the possessive is the ordinary one.
+        Assert.Equal(
+            "Bola Okafor's hours",
+            (await schedules.SaveOwnHoursAsync(
+                employeeId, Mornings(), Viewer.Everything)).Schedule!.Name);
+    }
+
+    [SkippableFact]
+    public async Task SavingThemAgainRewritesTheSameHoursRatherThanAddingASecondSet()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+
+        Guid first = (await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything)).Schedule!.Id;
+
+        WorkScheduleResult second = await schedules.SaveOwnHoursAsync(
+            employeeId,
+            Mornings() with { BreakMinutes = 30 },
+            Viewer.Everything);
+
+        Assert.True(second.Succeeded, second.Outcome.ToString());
+
+        // The same row, edited. A second one would leave the first behind as hours
+        // nothing reads and the one-per-person rule would refuse the third.
+        Assert.Equal(first, second.Schedule!.Id);
+        Assert.Equal(18m, second.Schedule.WeeklyHours);
+
+        await using MoteeDbContext check = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(
+            1,
+            await check.WorkSchedules.CountAsync(row => row.OwnerEmployeeId == employeeId));
+    }
+
+    // Validated by the same rules, because hours nothing can judge a punch against are
+    // no more usable for being one person's.
+    [SkippableTheory]
+    [InlineData(0, 0, WorkScheduleOutcome.NoWorkingDays)]
+    [InlineData(4, 600, WorkScheduleOutcome.BreakLongerThanShift)]
+    public async Task TheSameRulesAsASharedPatternApply(
+        int days, int breakMinutes, WorkScheduleOutcome expected)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+
+        OwnHoursRequest request = Mornings() with
+        {
+            Days = Mornings().Days.Take(days).ToDictionary(StringComparer.Ordinal),
+            BreakMinutes = breakMinutes,
+        };
+
+        Assert.Equal(
+            expected,
+            (await schedules.SaveOwnHoursAsync(employeeId, request, Viewer.Everything)).Outcome);
+
+        // And nothing written, so a refused save does not leave them on half a week.
+        Assert.Null(await schedules.OwnHoursAsync(employeeId, Viewer.Everything));
+    }
+
+    // The name is derived, so it can collide with one a company typed. The uniqueness
+    // rule covers the shared list only, which is the list a name has to be unique on.
+    [SkippableFact]
+    public async Task TheirOwnHoursMayShareANameWithACompanyPattern()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+
+        Assert.True((await schedules.CreateAsync(
+            Nights("Bola Okafor's hours"))).Succeeded);
+
+        WorkScheduleResult saved = await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything);
+
+        Assert.True(saved.Succeeded, saved.Outcome.ToString());
+    }
+
+    // ── and what may be done to them ─────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task TheirOwnHoursAreNotManagedAsACompanyPattern()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid ownId = (await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything)).Schedule!.Id;
+
+        // Told what it is rather than that it does not exist: the screen that asked has
+        // the id in front of it, so denying the row would read as a bug.
+        Assert.Equal(
+            WorkScheduleOutcome.PersonalSchedule,
+            (await schedules.UpdateAsync(ownId, Nights())).Outcome);
+
+        Assert.Equal(
+            WorkScheduleOutcome.PersonalSchedule,
+            await schedules.MakeDefaultAsync(ownId));
+
+        Assert.Equal(
+            WorkScheduleOutcome.PersonalSchedule,
+            await schedules.DeleteAsync(ownId));
+
+        // Still theirs, after all three.
+        Assert.Equal(ownId, (await schedules.EffectiveForAsync(employeeId))!.Id);
+    }
+
+    [SkippableFact]
+    public async Task NobodyElseCanBePutOnSomebodysOwnHours()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid otherId = await HireAsync(provider, "cara@acme.com");
+
+        Guid ownId = (await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything)).Schedule!.Id;
+
+        Assert.Equal(
+            WorkScheduleOutcome.PersonalSchedule,
+            await schedules.AssignAsync(otherId, ownId, Viewer.Everything));
+
+        Assert.NotEqual(ownId, (await schedules.EffectiveForAsync(otherId))!.Id);
+    }
+
+    [SkippableFact]
+    public async Task PuttingThemBackOnASharedPatternTakesTheirOwnHoursAway()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
+
+        await schedules.SaveOwnHoursAsync(employeeId, Mornings(), Viewer.Everything);
+
+        Assert.Equal(
+            WorkScheduleOutcome.Succeeded,
+            await schedules.ClearOwnHoursAsync(employeeId, nightsId, Viewer.Everything));
+
+        Assert.Equal(nightsId, (await schedules.EffectiveForAsync(employeeId))!.Id);
+        Assert.Null(await schedules.OwnHoursAsync(employeeId, Viewer.Everything));
+
+        // Taken away rather than left behind: a set of hours belonging to somebody no
+        // longer on them is a row nothing will read again.
+        await using MoteeDbContext check = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(
+            0,
+            await check.WorkSchedules.CountAsync(row => row.OwnerEmployeeId == employeeId));
+    }
+
+    [SkippableFact]
+    public async Task OrBackOnTheCompanyDefaultWhenNoPatternIsNamed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+
+        await schedules.SaveOwnHoursAsync(employeeId, Mornings(), Viewer.Everything);
+
+        Assert.Equal(
+            WorkScheduleOutcome.Succeeded,
+            await schedules.ClearOwnHoursAsync(employeeId, null, Viewer.Everything));
+
+        Assert.True((await schedules.EffectiveForAsync(employeeId))!.IsDefault);
+    }
+
+    // The checked-before-taken-away rule. A pattern that does not exist must not leave
+    // somebody with no hours at all, which is attendance with nothing to judge.
+    [SkippableFact]
+    public async Task ClearingOntoAPatternThatDoesNotExistChangesNothing()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid ownId = (await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything)).Schedule!.Id;
+
+        Assert.Equal(
+            WorkScheduleOutcome.NotFound,
+            await schedules.ClearOwnHoursAsync(employeeId, Guid.NewGuid(), Viewer.Everything));
+
+        Assert.Equal(ownId, (await schedules.EffectiveForAsync(employeeId))!.Id);
+    }
+
+    // The one-per-person rule is about what is in force, not what ever existed. Without
+    // the row going with them, the index would refuse their next set of hours.
+    [SkippableFact]
+    public async Task AfterAMoveTheirOwnHoursCanBeSetAgain()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
+
+        await schedules.SaveOwnHoursAsync(employeeId, Mornings(), Viewer.Everything);
+
+        // Moved by the ordinary assign route this time, rather than by clearing.
+        Assert.Equal(
+            WorkScheduleOutcome.Succeeded,
+            await schedules.AssignAsync(employeeId, nightsId, Viewer.Everything));
+
+        Assert.Null(await schedules.OwnHoursAsync(employeeId, Viewer.Everything));
+
+        WorkScheduleResult again = await schedules.SaveOwnHoursAsync(
+            employeeId, Mornings(), Viewer.Everything);
+
+        Assert.True(again.Succeeded, again.Outcome.ToString());
+        Assert.Equal(again.Schedule!.Id, (await schedules.EffectiveForAsync(employeeId))!.Id);
+    }
+
+    [SkippableFact]
+    public async Task SomebodyOnASharedPatternHasNoOwnHoursToRead()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid employeeId = await HireAsync(provider);
+        Guid nightsId = (await schedules.CreateAsync(Nights())).Schedule!.Id;
+
+        await schedules.AssignAsync(employeeId, nightsId, Viewer.Everything);
+
+        // Null rather than the pattern they are on: the question is "has this person
+        // hours of their own", and answering with a shared pattern would have the screen
+        // offering to edit everybody's nights on one person's record.
+        Assert.Null(await schedules.OwnHoursAsync(employeeId, Viewer.Everything));
+    }
+
+    [SkippableFact]
+    public async Task SomebodyOutsideTheCallersReachHasNoHoursToSaveOrRead()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        IWorkScheduleService schedules = Resolve<IWorkScheduleService>(provider);
+
+        Guid strangerId = await HireAsync(provider);
+
+        Viewer manager = Viewer.Of(
+            new DataScope { Kind = DataScopeKind.DirectReports }, Guid.NewGuid());
+
+        Assert.Equal(
+            WorkScheduleOutcome.EmployeeNotFound,
+            (await schedules.SaveOwnHoursAsync(strangerId, Mornings(), manager)).Outcome);
+
+        Assert.Null(await schedules.OwnHoursAsync(strangerId, manager));
+
+        Assert.Equal(
+            WorkScheduleOutcome.EmployeeNotFound,
+            await schedules.ClearOwnHoursAsync(strangerId, null, manager));
+
+        // And the refusal wrote nothing.
+        Assert.True((await schedules.EffectiveForAsync(strangerId))!.IsDefault);
+    }
 }

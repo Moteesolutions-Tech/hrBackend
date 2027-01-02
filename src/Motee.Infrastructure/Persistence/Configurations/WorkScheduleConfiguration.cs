@@ -45,8 +45,19 @@ internal sealed class WorkScheduleConfiguration : IEntityTypeConfiguration<WorkS
                         JsonSerializer.Serialize(value, Json), Json)!))
             .IsRequired();
 
+        // Shared patterns only. A personal pattern is named after the person it belongs
+        // to, and two colleagues sharing a name is common enough that the company's
+        // uniqueness rule must not reach into their own hours.
         builder.HasIndex(schedule => new { schedule.TenantId, schedule.Name })
-            .IsUnique();
+            .IsUnique()
+            .HasFilter("owner_employee_id IS NULL");
+
+        // One set of own hours per person. Two would be a coin toss over which the
+        // employee is held to, exactly like two defaults.
+        builder.HasIndex(schedule => schedule.OwnerEmployeeId)
+            .IsUnique()
+            .HasFilter("owner_employee_id IS NOT NULL")
+            .HasDatabaseName("ix_work_schedules_one_per_owner");
 
         // One default per company, enforced here rather than in a service. Two of them
         // is not a validation failure somebody can see — it is a silent coin toss over

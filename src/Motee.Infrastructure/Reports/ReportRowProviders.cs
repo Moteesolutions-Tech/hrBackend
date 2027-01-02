@@ -4,6 +4,7 @@ using Motee.Application.Assets;
 using Motee.Application.Attendance;
 using Motee.Application.Common;
 using Motee.Application.Employees;
+using Motee.Application.Expenses;
 using Motee.Application.Leave;
 using Motee.Application.Learning;
 using Motee.Application.Offboarding;
@@ -22,6 +23,7 @@ using Motee.Domain.Authorization;
 using Motee.Domain.Contracts;
 using Motee.Domain.Documents;
 using Motee.Domain.Employees;
+using Motee.Domain.Expenses;
 using Motee.Domain.Leave;
 using Motee.Domain.Organisation;
 using Motee.Infrastructure.Persistence;
@@ -33,6 +35,7 @@ internal sealed class ReportRowProviders(
     MoteeDbContext dbContext,
     IEmployeeService employees,
     ILeaveRequestService leave,
+    IExpenseClaimService expenses,
     IAssetService assets,
     IAttendanceService attendance,
     IPerformanceReviewService reviews,
@@ -76,6 +79,8 @@ internal sealed class ReportRowProviders(
                 dataset, CaseGroup.Disciplinary, filters, page, cancellationToken),
             "grievance" => await CasesAsync(
                 dataset, CaseGroup.Grievance, filters, page, cancellationToken),
+            "expenses" => await ExpensesAsync(
+                dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
             "assets" => await AssetsAsync(
                 dataset, scope, viewerEmployeeId, filters, page, cancellationToken),
             "document-acknowledgement" => await AcknowledgementsAsync(
@@ -161,7 +166,11 @@ internal sealed class ReportRowProviders(
                 // changing what the search covers changes every screen that uses it;
                 // raised with the frontend instead. The comment that used to sit here
                 // claimed it matched across both, which is how this went unnoticed.
-                Search = Filter(filters, "fullName") ?? Filter(filters, "jobTitle"),
+                // fullName only. Job title used to be fed in here as a fallback, and
+                // the employee service's search box matches first name, last name, email
+                // and department — not job title — so a jobTitle filter quietly returned
+                // the whole roster. It has its own exact match below instead.
+                Search = Filter(filters, "fullName"),
                 DepartmentId = departmentId,
                 Status = status,
                 EmploymentType = employmentType,
@@ -221,7 +230,13 @@ internal sealed class ReportRowProviders(
             Narrow(
                 ("workMode", workMode?.ToString()),
                 ("grade", Filter(filters, "grade")),
-                ("gender", Filter(filters, "gender"))));
+                ("gender", Filter(filters, "gender")),
+
+                // The whole title, ignoring capitals, which is the rule grade and gender
+                // already use. "Engineer" does not match "Senior Engineer": the screen
+                // offers the titles it found, so a filter is a choice from a list rather
+                // than something typed.
+                ("jobTitle", Filter(filters, "jobTitle"))));
     }
 
     // The fields the roster report needs that the employee list DTO does not carry.
@@ -731,7 +746,8 @@ internal sealed class ReportRowProviders(
             {
                 Scope = scope,
                 ViewerEmployeeId = viewerEmployeeId,
-                Search = Filter(filters, "employee") ?? Filter(filters, "jobTitle"),
+                // employee only, for the reason the roster read gives.
+                Search = Filter(filters, "employee"),
                 DepartmentId = departmentId,
                 EmploymentType = employmentType,
 
@@ -758,9 +774,11 @@ internal sealed class ReportRowProviders(
             })),
             page,
 
-            // The joiner report declares grade as well, over the same unpaged roster
-            // read, and had the same omission. Two datasets, one each.
-            Narrow(("grade", Filter(filters, "grade"))));
+            // The joiner report declares grade and job title as well, over the same
+            // unpaged roster read, and had the same omission. Two datasets, one each.
+            Narrow(
+                ("grade", Filter(filters, "grade")),
+                ("jobTitle", Filter(filters, "jobTitle"))));
     }
 
     // ── offboarding ─────────────────────────────────────────────────────────
@@ -1108,6 +1126,101 @@ internal sealed class ReportRowProviders(
                     // been recorded as worthless, and a total that counts it as zero
                     // understates the replacement cost.
                     "value" => asset.Value is decimal worth ? Amount(worth) : null,
+
+                    _ => null,
+                })),
+            ],
+            Page = rows.Page,
+            PageSize = rows.PageSize,
+            TotalItems = rows.TotalItems,
+        };
+    }
+
+    // ── expenses ────────────────────────────────────────────────────────────
+
+    // B35. Claims as a report, narrowed to the ones the caller already sees on
+    // GET /expenses/claims — a viewer narrowing rather than a department filter, so a
+    // team-scoped manager's expense report covers their team and nobody else's.
+    //
+    // Every filter this offers is applied in SQL by the claims service, including the
+    // claimant's name and the currency, which were added for it. Nothing is narrowed over
+    // the built rows: the service pages, and an in-memory filter over a paged read drops
+    // rows from a page under a total that still counts them.
+    private async Task<PagedResult<IReadOnlyDictionary<string, string?>>> ExpensesAsync(
+        ReportDataset dataset,
+        DataScope scope,
+        Guid? viewerEmployeeId,
+        IReadOnlyDictionary<string, string?>? filters,
+        PagedQuery page,
+        CancellationToken cancellationToken)
+    {
+        Guid? departmentId = await DepartmentIdAsync(
+            Filter(filters, "department"), cancellationToken);
+
+        // A department nobody has is not everybody's claims.
+        if (Filter(filters, "department") is not null && departmentId is null)
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<ExpenseStatus>(Filter(filters, "status"), out ExpenseStatus? status))
+        {
+            return Empty(page);
+        }
+
+        if (!TryParse<ExpenseCategory>(
+                Filter(filters, "category"), out ExpenseCategory? category))
+        {
+            return Empty(page);
+        }
+
+        // An exact day, as on the employees dataset: one value cannot express two bounds,
+        // and this column is headed "Date Incurred" and means a day. The claims query
+        // takes a range, so both ends are the same date.
+        DateOnly? incurredOn = Date(Filter(filters, "incurredOn"));
+
+        if (Filter(filters, "incurredOn") is not null && incurredOn is null)
+        {
+            return Empty(page);
+        }
+
+        PagedResult<ExpenseClaimDto> rows = await expenses.ListAsync(
+            new ExpenseQuery
+            {
+                DepartmentId = departmentId,
+                Status = status,
+                Category = category,
+                Currency = Filter(filters, "currency"),
+                Search = Filter(filters, "employee"),
+                From = incurredOn,
+                To = incurredOn,
+                Page = page.Page,
+                PageSize = page.PageSize,
+            },
+            Viewer.Of(scope, viewerEmployeeId),
+            cancellationToken);
+
+        return new PagedResult<IReadOnlyDictionary<string, string?>>
+        {
+            Items =
+            [
+                .. rows.Items.Select(claim => Row(dataset, key => key switch
+                {
+                    "employee" => claim.EmployeeName,
+                    "department" => claim.DepartmentName,
+
+                    // Empty on a draft: the reference is issued at submission, and
+                    // inventing one here would put a number on a claim nobody has seen.
+                    "reference" => claim.Reference,
+                    "title" => claim.Title,
+                    "category" => claim.Category.ToString(),
+                    "merchant" => claim.Merchant,
+                    "amount" => Amount(claim.Amount),
+                    "currency" => claim.Currency,
+                    "incurredOn" => Day(claim.IncurredOn),
+                    "status" => claim.Status.ToString(),
+                    "submittedOn" => Day(claim.SubmittedAt),
+                    "reimbursedOn" => Day(claim.ReimbursedAt),
 
                     _ => null,
                 })),

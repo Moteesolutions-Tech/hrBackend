@@ -203,7 +203,11 @@ internal sealed class ExpenseClaimService(
         // reviewer means it sits unpaid with nothing to chase.
         if (!review.Succeeded)
         {
-            return ExpenseResult.Failed(ExpenseOutcome.NoApprovalChain, review.Reason);
+            return ExpenseResult.Failed(
+                ApprovalStartFailures.NeedsSignature(review.Outcome)
+                    ? ExpenseOutcome.SignatureRequired
+                    : ExpenseOutcome.NoApprovalChain,
+                review.Reason);
         }
 
         claim.ApprovalInstanceId = review.Approval!.Id;
@@ -503,6 +507,25 @@ internal sealed class ExpenseClaimService(
         if (query.Category is ExpenseCategory category)
         {
             source = source.Where(claim => claim.Category == category);
+        }
+
+        if (query.Currency is string currency && !string.IsNullOrWhiteSpace(currency))
+        {
+            string wanted = currency.Trim().ToUpperInvariant();
+
+            source = source.Where(claim => claim.Currency.ToUpper() == wanted);
+        }
+
+        if (query.Search is string search && !string.IsNullOrWhiteSpace(search))
+        {
+            string term = $"%{search.Trim()}%";
+
+            source = source.Where(claim => dbContext.Employees
+                .Any(employee => employee.Id == claim.EmployeeId
+                    && (EF.Functions.ILike(employee.FirstName, term)
+                        || EF.Functions.ILike(employee.LastName, term)
+                        || EF.Functions.ILike(
+                            employee.FirstName + " " + employee.LastName, term))));
         }
 
         if (query.From is DateOnly from)

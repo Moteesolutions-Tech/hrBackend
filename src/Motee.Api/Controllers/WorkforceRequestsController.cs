@@ -135,6 +135,8 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
         WorkforceRequestOutcome.NotFound or WorkforceRequestOutcome.DepartmentNotFound =>
             MoteeStatusCodes.NotFound,
 
+        WorkforceRequestOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
+
         WorkforceRequestOutcome.CouldNotStartApproval
             or WorkforceRequestOutcome.CouldNotCreateVacancy => MoteeStatusCodes.Conflict,
 
@@ -167,6 +169,11 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
             string.IsNullOrWhiteSpace(result.Reason)
                 ? "No approval route is set up for headcount requests. "
                   + "Add one under approval workflows first."
+                : result.Reason,
+
+        WorkforceRequestOutcome.SignatureRequired =>
+            string.IsNullOrWhiteSpace(result.Reason)
+                ? "This request has to be signed before it can be sent."
                 : result.Reason,
 
         WorkforceRequestOutcome.CouldNotCreateVacancy =>
