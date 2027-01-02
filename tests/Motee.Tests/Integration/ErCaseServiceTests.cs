@@ -405,15 +405,19 @@ public class ErCaseServiceTests(PostgresFixture fixture)
 
     // ── the employee's own view ─────────────────────────────────────────────
 
+    // The one they raised, and nothing that has not been put to them.
+    //
+    // This used to assert the opposite, and the opposite was the bug: a case reached its
+    // subject the moment it was raised. See ErCaseVisibilityTests for the whole of it.
     [SkippableFact]
-    public async Task SomebodySeesTheCaseTheyRaisedAndTheOnesAboutThem()
+    public async Task SomebodySeesTheCaseTheyRaisedAndNotOneNobodyHasPutToThem()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
 
         await using ServiceProvider provider = await ArrangeAsync();
 
         // Ada raises one about Bola.
-        await Cases(provider).RaiseAsync(Raising());
+        Guid hers = (await Cases(provider).RaiseAsync(Raising())).Case!.Case.Id;
 
         // And Chidi raises one about Ada.
         ActAs(provider, await UserForAsync(_chidiId));
@@ -424,8 +428,8 @@ public class ErCaseServiceTests(PostgresFixture fixture)
 
         PagedResult<CaseRowDto> mine = await Cases(provider).MineAsync(new CaseQuery());
 
-        // Both: the one she raised, and the one about her.
-        Assert.Equal(2, mine.TotalItems);
+        Assert.Equal(hers, Assert.Single(mine.Items).Id);
+        Assert.Equal(1, mine.TotalItems);
     }
 
     [SkippableFact]

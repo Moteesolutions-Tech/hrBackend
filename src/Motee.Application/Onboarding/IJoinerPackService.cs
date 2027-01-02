@@ -100,6 +100,13 @@ public interface IJoinerPackService
 
     // Signs the pack off and records the attestation. Refuses while anything required is
     // outstanding, naming what — "incomplete" alone sends somebody hunting.
+    //
+    // Also hands the pack in, but only where it has been reviewed once before. That is
+    // the correction round trip: HR sends a pack back, which reopens it and tears up the
+    // declaration, and signing again is what puts it in front of them once more. On the
+    // first pass accepting the invitation is what commits the record and starts the
+    // review, so this deliberately leaves the submission alone there — and it never
+    // starts a chain, because a correction belongs with the approvers who asked for it.
     Task<JoinerPackResult> DeclareAsync(
         Guid onboardingRecordId,
         string signedName,

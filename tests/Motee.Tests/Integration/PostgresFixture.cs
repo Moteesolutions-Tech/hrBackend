@@ -255,6 +255,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             + "announcement_views, announcement_acknowledgements, announcements, "
             + "calendar_event_attendees, calendar_events, "
             + "sickness_scheme_enrolments, sickness_schemes, sickness_records, "
+            + "statutory_sick_pay_rates, "
             + "absence_review_cases, sickness_settings, headcount_plans, headcount_scenarios, "
             + "budget_categories, cost_centres, "
             + "diversity_declarations, workforce_requests, employment_type_configs, positions, "

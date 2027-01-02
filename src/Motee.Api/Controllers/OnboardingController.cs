@@ -160,6 +160,10 @@ public class OnboardingController(
 
     // Submitting it again after a correction. DeclareAsync is what puts the submission
     // back in front of HR, and OnboardingLifecycle already allows the round trip.
+    //
+    // It does not restart the review. The chain the joiner is correcting for is still
+    // there, and POST /approvals/{id}/resubmit is what sends it round again — a second
+    // chain would ask a fresh set of approvers to read work the first set asked for.
     [HttpPost("mine/pack/declare")]
     [RequiresEmployee]
     [ProducesResponseType<JoinerPackDto>(StatusCodes.Status200OK)]

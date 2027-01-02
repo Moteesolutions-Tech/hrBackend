@@ -20,6 +20,7 @@ namespace Motee.Infrastructure.Employees;
 internal sealed class EmployeeNoteService(
     MoteeDbContext dbContext,
     ICurrentTenant currentTenant,
+    ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
     IAuditTrail audit,
     Authorization.EmployeeReach reach,
@@ -300,6 +301,28 @@ internal sealed class EmployeeNoteService(
             .ToListAsync(cancellationToken);
 
         return [.. mine.Select(note => Describe(note, today))];
+    }
+
+    public async Task<IReadOnlyList<EmployeeNoteDto>> SharedWithMeAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return [];
+        }
+
+        // Narrowed in the query rather than filtered after it. The alternative reads
+        // every note on somebody's file into memory to throw most of them away, and the
+        // one time that matters is the time somebody forgets the throwing-away part.
+        List<EmployeeNote> shared = await dbContext.EmployeeNotes
+            .AsNoTracking()
+            .Where(note => note.EmployeeId == me
+                && note.Audience == NoteAudience.EmployeeVisible)
+            .ToListAsync(cancellationToken);
+
+        DateOnly today = await _calendar.TodayAsync(cancellationToken);
+
+        return [.. EmployeeNotes.InReadingOrder(shared).Select(note => Describe(note, today))];
     }
 
     private static EmployeeNoteDto Describe(EmployeeNote note, DateOnly today) => new()

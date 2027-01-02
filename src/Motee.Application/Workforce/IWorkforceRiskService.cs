@@ -139,6 +139,18 @@ public enum RiskRefusal
     // A plan is already running. Finish or cancel it before starting another.
     PlanAlreadyRunning,
 
+    // Closing a risk whose plan still has steps nobody has settled. The client's own
+    // dialog has always said the result is verified before the risk can be closed.
+    PlanUnfinished,
+
+    // The same person named to own a step and to verify it. Verification by the person
+    // who did the work is not verification.
+    OwnerIsVerifier,
+
+    // The person the risk is about, named to own or verify a step of it. They are the
+    // subject of the finding; they cannot also be the one who reports it dealt with.
+    SubjectCannotAct,
+
     NoTasks,
     TooManyTasks,
     TaskNotFound,

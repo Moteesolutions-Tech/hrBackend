@@ -250,7 +250,12 @@ public sealed record CaseRowDto
 
     public required CaseStage Stage { get; init; }
 
-    public required CasePriority Priority { get; init; }
+    // Nullable because of who else reads a row. A case shared with the person it is
+    // about comes back with the priority left off: how urgently the company is treating
+    // an allegation is not part of the allegation, and telling somebody their case is
+    // Urgent before anybody has put the allegation to them tells them how worried to be
+    // and nothing they can answer. Null only there — every register row sets it.
+    public CasePriority? Priority { get; init; }
 
     public required ConfidentialityLevel ConfidentialityLevel { get; init; }
 

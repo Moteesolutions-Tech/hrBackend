@@ -33,13 +33,13 @@ public class LoansController(
     public async Task<IActionResult> List(
         [FromQuery] LoanQuery query,
         CancellationToken cancellationToken) =>
-        Ok(await loans.ListAsync(query, cancellationToken));
+        Ok(await loans.ListAsync(query, Caller(), cancellationToken));
 
     [HttpGet("summary")]
     [ProducesResponseType<LoanBookDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Summary(CancellationToken cancellationToken) =>
-        Ok(await loans.SummaryAsync(cancellationToken));
+        Ok(await loans.SummaryAsync(Caller(), cancellationToken));
 
     // The signed-in employee's own. Resolved from the session rather than from
     // a route id, so there is nothing to change to read somebody else's — and
@@ -60,14 +60,14 @@ public class LoansController(
     public async Task<IActionResult> ForEmployee(
         Guid employeeId,
         CancellationToken cancellationToken) =>
-        Ok(await loans.ForEmployeeAsync(employeeId, cancellationToken));
+        Ok(await loans.ForEmployeeAsync(employeeId, Caller(), cancellationToken));
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType<LoanDetailDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
     {
-        LoanDetailDto? found = await loans.GetAsync(id, cancellationToken);
+        LoanDetailDto? found = await loans.GetAsync(id, Caller(), cancellationToken);
 
         return found is null
             ? Failure<LoanDetailDto>(MoteeStatusCodes.NotFound, "Loan not found.")
@@ -108,14 +108,16 @@ public class LoansController(
         ApproveLoanRequest? request,
         CancellationToken cancellationToken) =>
         Respond(
-            await loans.ApproveAsync(id, request?.IssuedOn, cancellationToken),
+            await loans.ApproveAsync(id, request?.IssuedOn, Caller(), cancellationToken),
             "Loan approved and issued.");
 
     [HttpPost("{id:guid}/reject")]
     [ProducesResponseType<LoanDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Approve)]
     public async Task<IActionResult> Reject(Guid id, CancellationToken cancellationToken) =>
-        Respond(await loans.RejectAsync(id, cancellationToken), "Loan request rejected.");
+        Respond(
+            await loans.RejectAsync(id, Caller(), cancellationToken),
+            "Loan request rejected.");
 
     [HttpPost("{id:guid}/repayments")]
     [ProducesResponseType<LoanDto>(StatusCodes.Status201Created)]
@@ -125,7 +127,8 @@ public class LoansController(
         LoanRepaymentRequest request,
         CancellationToken cancellationToken)
     {
-        LoanResult result = await loans.RecordRepaymentAsync(id, request, cancellationToken);
+        LoanResult result = await loans.RecordRepaymentAsync(
+            id, request, Caller(), cancellationToken);
 
         return result.Succeeded
             ? CreatedEnvelope(
@@ -146,7 +149,7 @@ public class LoansController(
         Guid repaymentId,
         CancellationToken cancellationToken) =>
         Respond(
-            await loans.ReverseRepaymentAsync(id, repaymentId, cancellationToken),
+            await loans.ReverseRepaymentAsync(id, repaymentId, Caller(), cancellationToken),
             "Repayment reversed.");
 
     [HttpPost("{id:guid}/default")]
@@ -156,14 +159,16 @@ public class LoansController(
         Guid id,
         CancellationToken cancellationToken) =>
         Respond(
-            await loans.MarkDefaultedAsync(id, cancellationToken),
+            await loans.MarkDefaultedAsync(id, Caller(), cancellationToken),
             "Loan marked as defaulted. Repayments can still be recorded against it.");
 
     [HttpPost("{id:guid}/reinstate")]
     [ProducesResponseType<LoanDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
     public async Task<IActionResult> Reinstate(Guid id, CancellationToken cancellationToken) =>
-        Respond(await loans.ReinstateAsync(id, cancellationToken), "Loan reinstated.");
+        Respond(
+            await loans.ReinstateAsync(id, Caller(), cancellationToken),
+            "Loan reinstated.");
 
     // Resolved here rather than as an attribute because one endpoint serves
     // both cases: an employee applying for themselves and HR recording a loan

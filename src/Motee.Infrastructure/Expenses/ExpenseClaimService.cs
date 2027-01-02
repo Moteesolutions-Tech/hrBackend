@@ -154,6 +154,7 @@ internal sealed class ExpenseClaimService(
 
     public async Task<ExpenseResult> SubmitAsync(
         Guid id,
+        Guid? signatureFileId = null,
         CancellationToken cancellationToken = default)
     {
         if (await MineOrNullAsync(id, cancellationToken) is not ExpenseClaim claim)
@@ -190,6 +191,7 @@ internal sealed class ExpenseClaimService(
                 Title = claim.Title,
                 Summary = $"{claim.Reference} · {claim.Currency} {claim.Amount:N2} · "
                     + claim.Merchant,
+                SignatureFileId = signatureFileId,
             },
             cancellationToken);
 

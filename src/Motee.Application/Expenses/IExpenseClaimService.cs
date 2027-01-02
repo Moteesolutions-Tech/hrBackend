@@ -37,7 +37,15 @@ public interface IExpenseClaimService
 
     // Hands it to the chain. Issues the reference, because that is the first moment
     // anybody else sees the claim and has something to quote.
-    Task<ExpenseResult> SubmitAsync(Guid id, CancellationToken cancellationToken = default);
+    //
+    // The signature is the filer's own, where the chain asks for one: an uploaded
+    // ApprovalSignature file, as POST /approvals takes. The claim itself never requires
+    // it — only a chain set to "the submitter must sign" does, and without somewhere to
+    // carry it such a chain refused every claim outright.
+    Task<ExpenseResult> SubmitAsync(
+        Guid id,
+        Guid? signatureFileId = null,
+        CancellationToken cancellationToken = default);
 
     // The filer taking it back before anybody has decided. Returns it to a draft,
     // keeping the reference — the claim is the same claim.

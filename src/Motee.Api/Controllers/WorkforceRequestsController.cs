@@ -76,8 +76,13 @@ public class WorkforceRequestsController(IWorkforceRequestService requests) : Ap
     [HttpPost("{id:guid}/submit")]
     [ProducesResponseType<WorkforceRequestDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]
-    public async Task<IActionResult> Submit(Guid id, CancellationToken cancellationToken) =>
-        Respond(await requests.SubmitAsync(id, cancellationToken), "Sent for approval.");
+    public async Task<IActionResult> Submit(
+        Guid id,
+        [FromBody] SignedSubmissionRequest? request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await requests.SubmitAsync(id, request?.SignatureFileId, cancellationToken),
+            "Sent for approval.");
 
     [HttpPost("{id:guid}/cancel")]
     [ProducesResponseType<WorkforceRequestDto>(StatusCodes.Status200OK)]

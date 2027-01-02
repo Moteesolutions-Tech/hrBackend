@@ -170,3 +170,25 @@ public class MyRemindersController(IEmployeeNoteService notes) : ApiControllerBa
     public async Task<IActionResult> Mine(CancellationToken cancellationToken) =>
         Ok(await notes.MyRemindersAsync(cancellationToken));
 }
+
+// Notes about the caller that somebody deliberately shared with them.
+//
+// Its own controller for the same reason as the reminders: no employee in the route,
+// because the person is the session rather than an id anybody could supply.
+//
+// Deliberately not gated on employee.notes. That key is HR's register of private notes
+// about other people, and an ordinary employee holds none of it — gating this on it
+// would mean the only people who could read notes shared with them are the people who
+// never needed them shared. What may be read is decided by the note's own audience, and
+// only EmployeeVisible reaches here.
+[ApiController]
+[ApiVersion("1.0")]
+[Route("api/v{version:apiVersion}/my-notes")]
+public class MyNotesController(IEmployeeNoteService notes) : ApiControllerBase
+{
+    [HttpGet]
+    [ProducesResponseType<IReadOnlyList<EmployeeNoteDto>>(StatusCodes.Status200OK)]
+    [RequiresEmployee]
+    public async Task<IActionResult> Mine(CancellationToken cancellationToken) =>
+        Ok(await notes.SharedWithMeAsync(cancellationToken));
+}

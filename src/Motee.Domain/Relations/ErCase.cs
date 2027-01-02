@@ -614,6 +614,25 @@ public static class CaseAccess
                 || row.AppealReviewerEmployeeId == viewer);
     }
 
+    // Whether a case somebody else raised about this person has been put in front of
+    // them yet.
+    //
+    // Being the subject is not the same as being told. A case used to reach its subject
+    // the moment it was raised, at every level but Restricted — so somebody could read
+    // the complaint against them, the name of the colleague who made it and the witness
+    // statements, before anybody had investigated anything. Standard is the default, so
+    // that was most cases. It exposes a whistleblower and it warns the subject in time
+    // to act on the warning.
+    //
+    // Sharing is an act HR performs, and an employee-visible note is the act: it is the
+    // one thing on a case that is written deliberately for the person it is about. The
+    // alternative - a flag on the case - says a case was shared without saying what was
+    // shared, and a fair hearing needs the allegation put in words somebody can answer.
+    //
+    // A case they raised themselves is theirs throughout and never passes through here.
+    public static bool SharedWithSubject(bool hasEmployeeVisibleNote) =>
+        hasEmployeeVisibleNote;
+
     // Who may read one note, stated in full rather than left half to the caller.
     //
     // The service used to let anybody who was not the subject past, and relied on the

@@ -250,6 +250,18 @@ public static class RiskRegister
     public static bool IsSettled(RunTaskState state) =>
         state is RunTaskState.Completed or RunTaskState.Skipped;
 
+    // The people a risk is about, who may not be named to own or verify a step of its
+    // plan. Separation of duties: the subject of a finding cannot also be the one who
+    // reports it dealt with.
+    //
+    // Employee scope only, which is the line the client's own dialog draws — see
+    // action-plan-dialog.tsx. A branch risk's Ids are branch ids, and the people named
+    // behind one are not treated as its subjects: asking somebody at that branch to chase
+    // a document of theirs is ordinary work, and refusing it would refuse plans the screen
+    // itself offers.
+    public static IReadOnlyList<Guid> SubjectsOf(RiskAffected affected) =>
+        affected.Scope == RiskScope.Employee ? affected.Ids : [];
+
     public static RunState StateOf(
         IReadOnlyList<WorkforceRiskTask> tasks,
         DateTimeOffset? cancelledAt)

@@ -85,6 +85,37 @@ internal sealed class EmployeeReach(MoteeDbContext dbContext)
 
     public IQueryable<Guid> IdsOf(Viewer viewer) => Of(viewer).Select(employee => employee.Id);
 
+    // Which departments a viewer reaches.
+    //
+    // For the figures reported per department rather than per person — hiring, turnover —
+    // where narrowing by employee is not enough on its own. A department recruiting for a
+    // role it has nobody in yet has no employees to reach it through, and that is the
+    // department somebody is most likely to be looking at.
+    //
+    // So the two scopes that name departments structurally are read off the scope, and the
+    // rest fall back to the departments of the people the viewer reaches. A branch-scoped
+    // viewer gets the latter because a vacancy carries a department and no branch: the
+    // departments their site actually staffs is the closest true answer.
+    public IQueryable<Guid> DepartmentIdsOf(Viewer viewer) =>
+        viewer.Scope.Kind switch
+        {
+            DataScopeKind.All => dbContext.Departments.Select(department => department.Id),
+
+            DataScopeKind.Department => dbContext.Departments
+                .Where(department => viewer.Scope.DepartmentIds.Contains(department.Id))
+                .Select(department => department.Id),
+
+            DataScopeKind.BusinessUnit => dbContext.Departments
+                .Where(department => department.BusinessUnitId != null
+                    && viewer.Scope.BusinessUnitIds.Contains(department.BusinessUnitId.Value))
+                .Select(department => department.Id),
+
+            _ => Of(viewer)
+                .Where(employee => employee.DepartmentId != null)
+                .Select(employee => employee.DepartmentId!.Value)
+                .Distinct(),
+        };
+
     // Whether one particular employee is within reach.
     //
     // For reading a single record by its id, which is where this class's other half was

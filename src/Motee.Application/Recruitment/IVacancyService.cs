@@ -40,8 +40,14 @@ public interface IVacancyService
     // A company with no chain configured has it approved outright rather than
     // parked in a queue nobody owns — the same rule leave follows, and the
     // reason every vacancy published so far could go straight out.
+    //
+    // The signature is the submitter's own, where the chain asks for one: an
+    // uploaded ApprovalSignature file, as POST /approvals takes. Ignored on a
+    // vacancy converted from an approved workforce request, which skips the
+    // chain entirely because the headcount was already signed off.
     Task<VacancyResult> SubmitAsync(
         Guid id,
+        Guid? signatureFileId = null,
         CancellationToken cancellationToken = default);
 
     Task<VacancyResult> PublishAsync(Guid id, CancellationToken cancellationToken = default);

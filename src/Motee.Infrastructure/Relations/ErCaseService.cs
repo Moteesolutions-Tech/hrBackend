@@ -73,15 +73,24 @@ internal sealed class ErCaseService(
             return PagedResult<CaseRowDto>.Empty(query.Page, query.PageSize);
         }
 
-        // Raised by me, or about me. A restricted case about somebody is not
-        // for them — but one they raised themselves always is.
+        // Raised by me, or shared with me. A restricted case about somebody is not for
+        // them — and nor is any other case about them until HR has put it to them.
+        //
+        // The sharing test is in the query rather than applied to the page, so the
+        // totals and the paging are the caller's own rather than a count of cases they
+        // cannot see. One they raised themselves is theirs throughout.
         IQueryable<ErCase> cases = Filtered(dbContext.ErCases.AsNoTracking(), query)
             .Where(row =>
                 row.RaisedByEmployeeId == me
                 || (row.SubjectEmployeeId == me
-                    && row.ConfidentialityLevel != ConfidentialityLevel.Restricted));
+                    && row.ConfidentialityLevel != ConfidentialityLevel.Restricted
+                    && dbContext.CaseNotes.Any(note =>
+                        note.CaseId == row.Id
+                        && note.Visibility == NoteVisibility.EmployeeVisible)));
 
-        return await PageAsync(cases, query, cancellationToken);
+        PagedResult<CaseRowDto> page = await PageAsync(cases, query, cancellationToken);
+
+        return page with { Items = await SharedWithMeAsync(page.Items, me, cancellationToken) };
     }
 
     public async Task<CaseDto?> MineByIdAsync(
@@ -97,14 +106,43 @@ internal sealed class ErCaseService(
             .AsNoTracking()
             .FirstOrDefaultAsync(found => found.Id == id, cancellationToken);
 
-        // The same reach MineAsync uses, so the list and the detail cannot disagree: a
-        // case they raised is always theirs, and a restricted case about them is not.
-        bool mine = row is not null
-            && (row.RaisedByEmployeeId == me
-                || (row.SubjectEmployeeId == me
-                    && row.ConfidentialityLevel != ConfidentialityLevel.Restricted));
+        if (row is null)
+        {
+            return null;
+        }
 
-        return mine ? await DescribeAsync(row!, holdsModule: false, cancellationToken) : null;
+        // A case they raised is theirs throughout, whatever else is on it.
+        if (row.RaisedByEmployeeId == me)
+        {
+            return await DescribeAsync(row, holdsModule: false, cancellationToken);
+        }
+
+        // The same reach MineAsync uses, so the list and the detail cannot disagree. A
+        // restricted case about somebody is not for them, and no other case about them
+        // is either until HR has shared it.
+        bool aboutMe = row.SubjectEmployeeId == me
+            && row.ConfidentialityLevel != ConfidentialityLevel.Restricted;
+
+        if (!aboutMe)
+        {
+            return null;
+        }
+
+        bool shared = CaseAccess.SharedWithSubject(
+            await dbContext.CaseNotes.AnyAsync(
+                note => note.CaseId == row.Id
+                    && note.Visibility == NoteVisibility.EmployeeVisible,
+                cancellationToken));
+
+        // Indistinguishable from a case that does not exist, on purpose. "You may not
+        // read this yet" confirms there is something to read, which is most of what the
+        // subject of an unshared allegation would want to know.
+        if (!shared)
+        {
+            return null;
+        }
+
+        return Shared(await DescribeAsync(row, holdsModule: false, cancellationToken));
     }
 
     // Reach on top of confidentiality rather than instead of it. The two narrow
@@ -1216,6 +1254,119 @@ internal sealed class ErCaseService(
                 }),
             ],
         };
+    }
+
+    // ── what the subject of a case may read ──────────────────────────────────
+    //
+    // Everything below strips a case down to what HR has actually put to the person it
+    // is about: the case number, what kind of case it is, where it has got to, the notes
+    // written for them, the hearing date once there is a hearing, and the outcome once
+    // one is issued.
+    //
+    // Written as a subtraction from the register's own shape rather than as a second
+    // smaller one, because the alternative loses the list: "my cases" holds cases they
+    // raised beside cases about them, and two shapes in one page is a worse answer than
+    // one shape with fields left off. The cost is that a field added to CaseRowDto is
+    // visible by default, which is how this went wrong in the first place - so the
+    // ErCaseVisibilityTests inventory names every field and fails when one is added.
+    private static CaseRowDto Shared(CaseRowDto row, int sharedNotes) => row with
+    {
+        // Who complained, and when the incident was said to have happened. Both are the
+        // allegation rather than the case, and naming the colleague who raised it is the
+        // single most damaging thing here.
+        RaisedByEmployeeId = null,
+        RaisedByName = null,
+        IncidentOn = null,
+
+        // What was alleged and who saw it. An employee-visible note is how HR puts an
+        // allegation to somebody, in words chosen for that purpose.
+        Description = string.Empty,
+        Witnesses = [],
+        WitnessCount = 0,
+
+        // Who is handling it. An investigator's name invites the subject to go and
+        // talk to them, which is the conversation an investigation is meant to hold.
+        InvestigatorEmployeeId = null,
+        InvestigatorName = null,
+        CaseOwnerEmployeeId = null,
+        CaseOwnerName = null,
+
+        // How urgently the company is treating it, and how it is tracking against its
+        // own targets. Internal management of the case, none of it answerable.
+        Priority = null,
+        TargetResolutionOn = null,
+        SlaState = SlaState.None,
+
+        // Only what was written for them.
+        NoteCount = sharedNotes,
+        MeetingCount = 0,
+        EvidenceCount = 0,
+    };
+
+    private static CaseDto Shared(CaseDto detail) => detail with
+    {
+        Case = Shared(detail.Case, detail.Notes.Count),
+        Description = string.Empty,
+        Witnesses = [],
+
+        // The date, once there is a hearing to attend. Earlier than that it is a plan,
+        // and a date that moves is worse than no date.
+        HearingOn = detail.Case.Stage >= CaseStage.Hearing ? detail.HearingOn : null,
+
+        // Who will hear it, and who would hear an appeal. The same reason the
+        // investigator is left off.
+        HearingPanel = [],
+        AppealReviewerEmployeeId = null,
+        AppealReviewerName = null,
+
+        // The case's own working record.
+        InvestigationDueOn = null,
+        OutcomeDueOn = null,
+        Meetings = [],
+        Evidence = [],
+
+        // Notes are already filtered to the employee-visible ones by CanSeeNote, and
+        // that is the one part of this record written to be read by them.
+        //
+        // Stages goes, because its blockers narrate what the case is waiting for - "no
+        // investigator assigned", "no outcome recorded" - which is the case's internal
+        // state in sentences. Flow stays: it is the shape every case of this kind
+        // follows and says nothing about this one.
+        Stages = [],
+    };
+
+    // The rows of "my cases" that are about the caller rather than raised by them. Those
+    // are the ones HR has shared, and sharing is not the same as handing over the file.
+    private async Task<IReadOnlyList<CaseRowDto>> SharedWithMeAsync(
+        IReadOnlyList<CaseRowDto> rows,
+        Guid me,
+        CancellationToken cancellationToken)
+    {
+        List<Guid> aboutMe =
+        [
+            .. rows
+                .Where(row => row.SubjectEmployeeId == me && row.RaisedByEmployeeId != me)
+                .Select(row => row.Id),
+        ];
+
+        if (aboutMe.Count == 0)
+        {
+            return rows;
+        }
+
+        Dictionary<Guid, int> sharedNotes = await CountsAsync(
+            dbContext.CaseNotes
+                .Where(note => aboutMe.Contains(note.CaseId)
+                    && note.Visibility == NoteVisibility.EmployeeVisible)
+                .Select(note => note.CaseId),
+            cancellationToken);
+
+        return
+        [
+            .. rows.Select(row => aboutMe.Contains(row.Id)
+                ? Shared(row, sharedNotes.GetValueOrDefault(row.Id))
+                : row),
+        ];
     }
 
     private static Person? Named(Dictionary<Guid, Person> people, Guid? employeeId) =>

@@ -27,6 +27,8 @@ internal sealed class SicknessSchemeSeeder(MoteeDbContext dbContext, TimeProvide
         DateTimeOffset now = timeProvider.GetUtcNow();
         bool nigeria = countryCode == CountryCode.Nigeria;
 
+        SeedStatutoryRates(tenantId, nigeria, now);
+
         dbContext.SicknessSchemes.Add(new SicknessScheme
         {
             Id = Guid.NewGuid(),
@@ -102,5 +104,58 @@ internal sealed class SicknessSchemeSeeder(MoteeDbContext dbContext, TimeProvide
             CreatedAt = now,
             UpdatedAt = now,
         });
+    }
+
+    // The statutory rates a new company starts with.
+    //
+    // Nothing at all for Nigeria, which has no statutory sick pay: its entitlement is
+    // stated in the scheme's own step instead, and a table of UK figures sitting behind
+    // it would be a payment waiting to be made by mistake.
+    //
+    // The historic versions are seeded as well as the current one, not only the latest.
+    // A company importing last year's absences has to be able to price them, and a
+    // version list that starts at today answers every earlier day with nothing.
+    private void SeedStatutoryRates(Guid tenantId, bool nigeria, DateTimeOffset now)
+    {
+        if (nigeria)
+        {
+            return;
+        }
+
+        // Figures to confirm against GOV.UK each April. Held here rather than in the
+        // pay engine precisely so that confirming them is an edit to a row, not a
+        // release: the engine reads whatever version was in force on the day.
+        (string From, decimal Weekly, int Waiting, decimal? Floor, decimal? Cap, string Note)[]
+            versions =
+            [
+                ("2024-04-06", 116.75m, 3, 123m, null, "2024/25 rates"),
+                ("2025-04-06", 118.75m, 3, 125m, null, "2025/26 rates"),
+
+                // The Employment Rights Act 2025 changed statutory sick pay from 6 April
+                // 2026: no waiting days, no earnings floor, and the weekly figure capped
+                // at 80% of normal earnings.
+                ("2026-04-06", 123.25m, 0, null, 80m, "Employment Rights Act 2025"),
+            ];
+
+        foreach ((string from, decimal weekly, int waiting, decimal? floor, decimal? cap,
+            string note) in versions)
+        {
+            dbContext.StatutorySickPayRates.Add(new StatutorySickPayRate
+            {
+                Id = Guid.NewGuid(),
+
+                // Set explicitly: registration runs before any tenant is current, so the
+                // context has nothing to stamp this from.
+                TenantId = tenantId,
+                EffectiveFrom = DateOnly.Parse(from, System.Globalization.CultureInfo.InvariantCulture),
+                WeeklyRate = weekly,
+                WaitingDays = waiting,
+                LowerEarningsLimit = floor,
+                EarningsPercentCap = cap,
+                Note = note,
+                CreatedAt = now,
+                UpdatedAt = now,
+            });
+        }
     }
 }

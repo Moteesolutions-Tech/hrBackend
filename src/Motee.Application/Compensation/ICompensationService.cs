@@ -132,6 +132,11 @@ public sealed record SalaryChangeRequest
     public required SalaryChangeType ChangeType { get; init; }
 
     public string? Reason { get; init; }
+
+    // Whoever is proposing the change, signing it, where the chain asks for one. An
+    // uploaded ApprovalSignature file, as POST /approvals takes, and required only by
+    // the chain rather than by this request.
+    public Guid? SignatureFileId { get; init; }
 }
 
 public sealed record SalaryChangeResult

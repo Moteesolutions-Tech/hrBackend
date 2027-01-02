@@ -33,6 +33,11 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
     private Guid _ownerUserId;
     private Guid _adaId;
     private Guid _bisiId;
+
+    // A third person, so a plan can name an owner and a verifier who are not each other
+    // and neither of whom is the person the risk is about. Carries no checks of her own,
+    // so she adds nobody to the register.
+    private Guid _chikaId;
     private Guid _manchesterId;
     private Guid _londonId;
 
@@ -69,6 +74,7 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
         _londonId = Guid.NewGuid();
         _adaId = Guid.NewGuid();
         _bisiId = Guid.NewGuid();
+        _chikaId = Guid.NewGuid();
 
         await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
         {
@@ -79,6 +85,7 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
 
             seed.Employees.Add(Person(_adaId, "Ada", "Okafor", _manchesterId));
             seed.Employees.Add(Person(_bisiId, "Bisi", "Eze", _londonId));
+            seed.Employees.Add(Person(_chikaId, "Chika", "Nwosu", _londonId));
 
             // Saved before the checks. The model does not carry the relationship between
             // a check and its employee, so EF cannot order the two inserts itself and
@@ -539,6 +546,170 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
                 Viewer.Everything)).Refusal);
     }
 
+    // ── Who may be named on a plan ──────────────────────────────────────────
+    //
+    // The screen has refused all of this from the start and the service accepted it, so
+    // anything that is not their form could write a plan that marks itself off. Both rules
+    // are the client's own, matched deliberately: see action-plan-dialog.tsx.
+
+    [SkippableFact]
+    public async Task AStepCannotBeOwnedAndVerifiedByTheSamePerson()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            RiskRefusal.OwnerIsVerifier,
+            (await Service(provider).PlanAsync(
+                AdasRisk,
+                new RiskPlanRequest
+                {
+                    Tasks =
+                    [
+                        new RiskTaskInput
+                        {
+                            Title = "Chase the share code",
+                            AssigneeEmployeeId = _bisiId,
+                            ReviewerEmployeeId = _bisiId,
+                        },
+                    ],
+                },
+                Viewer.Everything)).Refusal);
+
+        // And nothing was written on the way to refusing.
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        Assert.Equal(0, await context.WorkforceRiskRecords.CountAsync());
+    }
+
+    // Per step, not across the plan. The client's own plan has the verifier signing step
+    // one off and then holding a "verify the result" step of their own — a rule that
+    // refused one person appearing in both roles anywhere would refuse every plan the
+    // screen sends.
+    [SkippableFact]
+    public async Task ButTheOwnerOfOneStepMayVerifyAnother()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryResult result = await Service(provider).PlanAsync(
+            AdasRisk,
+            new RiskPlanRequest
+            {
+                Tasks =
+                [
+                    new RiskTaskInput
+                    {
+                        Title = "Act on: right to work lapsed",
+                        AssigneeEmployeeId = _bisiId,
+                        ReviewerEmployeeId = _chikaId,
+                    },
+                    new RiskTaskInput
+                    {
+                        Title = "Verify: right to work lapsed",
+                        AssigneeEmployeeId = _chikaId,
+                    },
+                ],
+            },
+            Viewer.Everything);
+
+        Assert.True(result.Succeeded, result.Refusal.ToString());
+        Assert.Equal(2, result.Entry!.Plan!.Tally.Tasks);
+    }
+
+    // Ada's lapsed right-to-work check is Ada's risk. Handing her the step that chases it
+    // makes her the person who reports whether it was dealt with.
+    [SkippableFact]
+    public async Task ThePersonARiskIsAboutCannotOwnAStepOfIt()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            RiskRefusal.SubjectCannotAct,
+            (await Service(provider).PlanAsync(
+                AdasRisk,
+                new RiskPlanRequest
+                {
+                    Tasks =
+                    [
+                        new RiskTaskInput
+                        {
+                            Title = "Ask Ada for her share code",
+                            AssigneeEmployeeId = _adaId,
+                        },
+                    ],
+                },
+                Viewer.Everything)).Refusal);
+    }
+
+    [SkippableFact]
+    public async Task NorVerifyOne()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.Equal(
+            RiskRefusal.SubjectCannotAct,
+            (await Service(provider).PlanAsync(
+                AdasRisk,
+                new RiskPlanRequest
+                {
+                    Tasks =
+                    [
+                        new RiskTaskInput
+                        {
+                            Title = "Record the fresh check",
+                            AssigneeEmployeeId = _bisiId,
+                            ReviewerEmployeeId = _adaId,
+                        },
+                    ],
+                },
+                Viewer.Everything)).Refusal);
+    }
+
+    // Both rules hold on the edit route as well. Enforcing them only where the plan is
+    // created is not enforcing them: this is the route that reassigns a step.
+    [SkippableFact]
+    public async Task AStepCannotBeReassignedToTheSubjectAfterwards()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto planned = await PlanAsync(provider);
+        RiskTaskDto step = planned.Plan!.Tasks[0];
+
+        Assert.Equal(
+            RiskRefusal.SubjectCannotAct,
+            (await Service(provider).UpdateTaskAsync(
+                AdasRisk,
+                step.Id,
+                new RiskTaskRequest
+                {
+                    AssigneeEmployeeId = _adaId,
+                    RowVersion = step.RowVersion,
+                },
+                Viewer.Everything)).Refusal);
+    }
+
+    // Judged on who the step would end up with. The request says nothing about the owner,
+    // and the verifier it names is already holding it.
+    [SkippableFact]
+    public async Task NorVerifiedByWhoeverAlreadyOwnsIt()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto planned = await PlanAsync(provider);
+        RiskTaskDto step = planned.Plan!.Tasks[0];
+
+        Assert.Equal(
+            RiskRefusal.OwnerIsVerifier,
+            (await Service(provider).UpdateTaskAsync(
+                AdasRisk,
+                step.Id,
+                new RiskTaskRequest
+                {
+                    ReviewerEmployeeId = _bisiId,
+                    RowVersion = step.RowVersion,
+                },
+                Viewer.Everything)).Refusal);
+    }
+
     // ── Closing, dismissing, coming back ────────────────────────────────────
 
     [SkippableFact]
@@ -603,6 +774,118 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
                 Viewer.Everything)).Refusal);
     }
 
+    // ── Closing while the plan is still running ─────────────────────────────
+    //
+    // The client's own dialog says "The result is verified before the risk can be closed",
+    // and only the dialog checked it. A closure while steps are outstanding also cancelled
+    // the plan on its way out, so the work was both unfinished and called off, and the
+    // register reported the risk resolved.
+
+    [SkippableFact]
+    public async Task ClosingIsRefusedWhileThePlanStillHasStepsOutstanding()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await PlanAsync(provider);
+
+        Assert.Equal(
+            RiskRefusal.PlanUnfinished,
+            (await Service(provider).CloseAsync(
+                AdasRisk,
+                new RiskClosureRequest
+                {
+                    Outcome = RiskOutcome.Resolved,
+                    Evidence = "Sorted it.",
+                },
+                Viewer.Everything)).Refusal);
+
+        // Still in action, and the plan was not cancelled on the way to refusing.
+        RiskEntryDto entry = await GetAsync(provider);
+
+        Assert.Equal(RiskStatus.InAction, entry.Status);
+        Assert.Equal(RunState.Active, entry.Plan!.State);
+        Assert.Null(entry.Closure);
+    }
+
+    [SkippableFact]
+    public async Task AndGoesThroughOnceEveryStepIsSettled()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto planned = await PlanAsync(provider);
+
+        await SettleAsync(provider, planned, RunTaskState.Completed);
+
+        await CloseAsync(provider);
+
+        Assert.Equal(RiskStatus.Closed, (await GetAsync(provider)).Status);
+    }
+
+    // Skipped is settled too. Somebody decided that step was not worth doing, which is a
+    // judgement on the record — not an open step.
+    [SkippableFact]
+    public async Task ASkippedStepIsSettledForThisPurpose()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        RiskEntryDto planned = await PlanAsync(provider);
+
+        await SettleAsync(provider, planned, RunTaskState.Skipped);
+
+        await CloseAsync(provider);
+
+        Assert.Equal(RiskStatus.Closed, (await GetAsync(provider)).Status);
+    }
+
+    // The escape hatch, and the one that matters most in practice: the problem went away
+    // before anybody got round to the paperwork. Holding the closure open until somebody
+    // ticks off steps for a risk the rules no longer detect is asking for a tidy-up of
+    // records nobody is reading.
+    [SkippableFact]
+    public async Task ARiskTheRulesNoLongerDetectCanBeClosedWithStepsOutstanding()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await PlanAsync(provider);
+
+        await using (MoteeDbContext context = fixture.CreateContext(_tenantId))
+        {
+            EmployeeBackgroundCheck check = await context.EmployeeBackgroundChecks
+                .SingleAsync(candidate => candidate.EmployeeId == _adaId);
+
+            check.Status = BackgroundCheckStatus.Cleared;
+            check.ExpiresOn = Pinned.AddYears(2);
+
+            await context.SaveChangesAsync();
+        }
+
+        await CloseAsync(provider);
+
+        RiskEntryDto entry = await GetAsync(provider);
+
+        Assert.Equal(RiskStatus.Closed, entry.Status);
+        Assert.False(entry.Detected);
+    }
+
+    // Dismissing is not closing. "This is not a risk here" is a judgement about the
+    // finding itself, and making somebody finish a plan before they may say the plan was
+    // unnecessary is the wrong way round.
+    [SkippableFact]
+    public async Task DismissingIsStillAllowedWithStepsOutstanding()
+    {
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await PlanAsync(provider);
+
+        RiskEntryResult result = await Service(provider).DismissAsync(
+            AdasRisk,
+            new RiskDismissRequest { Reason = "She is a British citizen; the visa is historic." },
+            Viewer.Everything);
+
+        Assert.True(result.Succeeded, result.Refusal.ToString());
+        Assert.Equal(RiskStatus.Dismissed, result.Entry!.Status);
+    }
+
     [SkippableFact]
     public async Task ADecisionSurvivesTheRuleGoingQuiet()
     {
@@ -660,7 +943,11 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
     {
         await using ServiceProvider provider = await ArrangeAsync();
 
-        await PlanAsync(provider);
+        RiskEntryDto planned = await PlanAsync(provider);
+
+        // Finished before it is closed, which is now the only way round.
+        await SettleAsync(provider, planned, RunTaskState.Completed);
+
         await CloseAsync(provider);
 
         await using (MoteeDbContext context = fixture.CreateContext(_tenantId))
@@ -788,7 +1075,11 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
                     new RiskTaskInput
                     {
                         Title = "Ask Ada for her share code",
-                        AssigneeEmployeeId = _adaId,
+
+                        // Bisi, not Ada. The step chases Ada's own lapsed check, and the
+                        // person a risk is about may not be the one who reports whether
+                        // it was dealt with.
+                        AssigneeEmployeeId = _bisiId,
                         DueOn = due,
                     },
                 ],
@@ -798,6 +1089,22 @@ public class WorkforceRiskServiceTests(PostgresFixture fixture)
         Assert.True(result.Succeeded, result.Refusal.ToString());
 
         return result.Entry!;
+    }
+
+    private async Task SettleAsync(
+        ServiceProvider provider,
+        RiskEntryDto planned,
+        RunTaskState state)
+    {
+        RiskTaskDto step = planned.Plan!.Tasks[0];
+
+        RiskEntryResult result = await Service(provider).UpdateTaskAsync(
+            AdasRisk,
+            step.Id,
+            new RiskTaskRequest { State = state, RowVersion = step.RowVersion },
+            Viewer.Everything);
+
+        Assert.True(result.Succeeded, result.Refusal.ToString());
     }
 
     private async Task CloseAsync(ServiceProvider provider)

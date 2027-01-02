@@ -59,8 +59,13 @@ public class ExpenseClaimsController(IExpenseClaimService claims) : ApiControlle
     [HttpPost("mine/{id:guid}/submit")]
     [RequiresEmployee]
     [ProducesResponseType<ExpenseClaimDto>(StatusCodes.Status200OK)]
-    public async Task<IActionResult> Submit(Guid id, CancellationToken cancellationToken) =>
-        Respond(await claims.SubmitAsync(id, cancellationToken), "Claim submitted.");
+    public async Task<IActionResult> Submit(
+        Guid id,
+        [FromBody] SignedSubmissionRequest? request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await claims.SubmitAsync(id, request?.SignatureFileId, cancellationToken),
+            "Claim submitted.");
 
     [HttpPost("mine/{id:guid}/withdraw")]
     [RequiresEmployee]

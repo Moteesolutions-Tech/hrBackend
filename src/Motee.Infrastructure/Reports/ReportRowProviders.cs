@@ -987,7 +987,7 @@ internal sealed class ReportRowProviders(
                         "employee" => row.SubjectName,
                         "department" => row.SubjectDepartmentName,
                         "stage" or "status" => row.Stage.ToString(),
-                        "priority" or "severity" => row.Priority.ToString(),
+                        "priority" or "severity" => row.Priority?.ToString(),
                         "confidentiality" => row.ConfidentialityLevel.ToString(),
 
                         // Whoever owns it, or the investigator when nobody owns it yet.

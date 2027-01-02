@@ -429,6 +429,7 @@ internal sealed class SicknessService(
                 ExpectedReturnDate = request.ExpectedReturnDate,
                 Reason = request.Reason,
                 ReasonDetail = request.ReasonDetail,
+                SignatureFileId = request.SignatureFileId,
 
                 // Who said so, which the absence report itself records. HR reading the
                 // register can tell a self-report from one a manager logged.
@@ -483,7 +484,7 @@ internal sealed class SicknessService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        await StartChainAsync(record, cancellationToken);
+        await StartChainAsync(record, request.SignatureFileId, cancellationToken);
 
         await TellAboutSicknessAsync(record, cancellationToken);
 
@@ -538,6 +539,7 @@ internal sealed class SicknessService(
     // misconfigured workflow would lose the fact entirely.
     private async Task StartChainAsync(
         SicknessRecord record,
+        Guid? signatureFileId,
         CancellationToken cancellationToken)
     {
         ApprovalResult chain = await approvals.StartAsync(
@@ -553,6 +555,7 @@ internal sealed class SicknessService(
                 // read by people who have no business knowing the diagnosis.
                 Title = "Sickness absence",
                 Summary = Describe(record),
+                SignatureFileId = signatureFileId,
             },
             cancellationToken);
 

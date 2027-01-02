@@ -324,7 +324,7 @@ internal sealed class OffboardingService(
         // The company's own exit chain, where it has one. The workflow that used to fire
         // here now waits for the exit to be approved — see ExitWorkflow — so a resignation
         // that is refused or withdrawn leaves no tasks behind for a person who is staying.
-        await StartChainAsync(created, cancellationToken);
+        await StartChainAsync(created, request.SignatureFileId, cancellationToken);
 
         return OffboardingResult.Ok((await GetAsync(created.Id, cancellationToken))!);
     }
@@ -339,6 +339,7 @@ internal sealed class OffboardingService(
     // the record. Somebody has resigned whatever the workflow screen says.
     private async Task StartChainAsync(
         OffboardingRecord record,
+        Guid? signatureFileId,
         CancellationToken cancellationToken)
     {
         ApprovalResult chain = await approvals.StartAsync(
@@ -350,6 +351,7 @@ internal sealed class OffboardingService(
                 SubjectEmployeeId = record.EmployeeId,
                 Title = "Exit approval",
                 Summary = Describe(record),
+                SignatureFileId = signatureFileId,
             },
             cancellationToken);
 

@@ -27,6 +27,7 @@ internal sealed class LoanService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     IApprovalService approvals,
+    Authorization.EmployeeReach reach,
     TimeProvider timeProvider) : ILoanService
 {
     private const string SubjectType = "employee_loan";
@@ -35,9 +36,17 @@ internal sealed class LoanService(
 
     public async Task<PagedResult<LoanDto>> ListAsync(
         LoanQuery query,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         IQueryable<EmployeeLoan> loans = dbContext.EmployeeLoans.AsNoTracking();
+
+        // Before the caller's own filters: reach is not something a filter can widen.
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            loans = loans.Where(loan => reachable.Contains(loan.EmployeeId));
+        }
 
         if (query.LoanType is LoanType type)
         {
@@ -105,6 +114,7 @@ internal sealed class LoanService(
 
     public async Task<LoanDetailDto?> GetAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
         EmployeeLoan? loan = await dbContext.EmployeeLoans
@@ -112,6 +122,14 @@ internal sealed class LoanService(
             .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
 
         if (loan is null)
+        {
+            return null;
+        }
+
+        // Null rather than a refusal, and checked after the row is found so both answers
+        // are the same: a 403 here would confirm that somebody at this company holds the
+        // loan with that id, which is most of what the id was worth.
+        if (!await reach.ReachesAsync(viewer, loan.EmployeeId, cancellationToken))
         {
             return null;
         }
@@ -151,11 +169,19 @@ internal sealed class LoanService(
         };
     }
 
-    public async Task<LoanBookDto> SummaryAsync(CancellationToken cancellationToken = default)
+    public async Task<LoanBookDto> SummaryAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken = default)
     {
-        List<EmployeeLoan> rows = await dbContext.EmployeeLoans
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        IQueryable<EmployeeLoan> book = dbContext.EmployeeLoans.AsNoTracking();
+
+        if (!viewer.ReachesEveryone)
+        {
+            IQueryable<Guid> reachable = reach.IdsOf(viewer);
+            book = book.Where(loan => reachable.Contains(loan.EmployeeId));
+        }
+
+        List<EmployeeLoan> rows = await book.ToListAsync(cancellationToken);
 
         List<LoanDto> described = await DescribeAsync(rows, cancellationToken);
 
@@ -270,6 +296,7 @@ internal sealed class LoanService(
                 Title = $"Loan {loan.Reference}",
                 Summary = $"{loan.Currency} {loan.Amount:N2} · {loan.Purpose}",
                 FileIds = request.FileIds,
+                SignatureFileId = request.SignatureFileId,
             },
             cancellationToken);
 
@@ -288,10 +315,11 @@ internal sealed class LoanService(
 
     public async Task<LoanResult> ApproveAsync(
         Guid id,
-        DateOnly? issuedOn = null,
+        DateOnly? issuedOn,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        EmployeeLoan? loan = await FindAsync(id, cancellationToken);
+        EmployeeLoan? loan = await FindAsync(id, viewer, cancellationToken);
 
         if (loan is null)
         {
@@ -309,9 +337,10 @@ internal sealed class LoanService(
 
     public async Task<LoanResult> RejectAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        EmployeeLoan? loan = await FindAsync(id, cancellationToken);
+        EmployeeLoan? loan = await FindAsync(id, viewer, cancellationToken);
 
         if (loan is null)
         {
@@ -329,9 +358,10 @@ internal sealed class LoanService(
 
     public async Task<LoanResult> MarkDefaultedAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        EmployeeLoan? loan = await FindAsync(id, cancellationToken);
+        EmployeeLoan? loan = await FindAsync(id, viewer, cancellationToken);
 
         if (loan is null)
         {
@@ -357,9 +387,10 @@ internal sealed class LoanService(
 
     public async Task<LoanResult> ReinstateAsync(
         Guid id,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        EmployeeLoan? loan = await FindAsync(id, cancellationToken);
+        EmployeeLoan? loan = await FindAsync(id, viewer, cancellationToken);
 
         if (loan is null)
         {
@@ -377,9 +408,10 @@ internal sealed class LoanService(
     public async Task<LoanResult> RecordRepaymentAsync(
         Guid id,
         LoanRepaymentRequest request,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        EmployeeLoan? loan = await FindAsync(id, cancellationToken);
+        EmployeeLoan? loan = await FindAsync(id, viewer, cancellationToken);
 
         if (loan is null)
         {
@@ -425,9 +457,10 @@ internal sealed class LoanService(
     public async Task<LoanResult> ReverseRepaymentAsync(
         Guid id,
         Guid repaymentId,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
-        EmployeeLoan? loan = await FindAsync(id, cancellationToken);
+        EmployeeLoan? loan = await FindAsync(id, viewer, cancellationToken);
 
         if (loan is null)
         {
@@ -456,8 +489,14 @@ internal sealed class LoanService(
 
     public async Task<IReadOnlyList<LoanDto>> ForEmployeeAsync(
         Guid employeeId,
+        Viewer viewer,
         CancellationToken cancellationToken = default)
     {
+        if (!await reach.ReachesAsync(viewer, employeeId, cancellationToken))
+        {
+            return [];
+        }
+
         List<EmployeeLoan> rows = await dbContext.EmployeeLoans
             .AsNoTracking()
             .Where(loan => loan.EmployeeId == employeeId)
@@ -475,15 +514,33 @@ internal sealed class LoanService(
         // caller can read somebody else's by changing an id.
         Guid? mine = await currentEmployee.IdAsync(cancellationToken);
 
+        // Themselves, which reaches exactly the one person this already asked for. Saying
+        // it rather than waving the check through means the narrowing does not depend on
+        // remembering that the id above came from the session and not from a caller.
         return mine is Guid employeeId
-            ? await ForEmployeeAsync(employeeId, cancellationToken)
+            ? await ForEmployeeAsync(
+                employeeId, Viewer.Themselves(employeeId), cancellationToken)
             : [];
     }
 
     // ── shared ──────────────────────────────────────────────────────────────
 
-    private Task<EmployeeLoan?> FindAsync(Guid id, CancellationToken cancellationToken) =>
-        dbContext.EmployeeLoans.FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+    // The one way every decision below reaches its loan, which is why the reach check
+    // lives here rather than six times over. A loan out of reach comes back null and each
+    // caller answers NotFound, the same as for an id that belongs to nobody.
+    private async Task<EmployeeLoan?> FindAsync(
+        Guid id,
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        EmployeeLoan? loan = await dbContext.EmployeeLoans
+            .FirstOrDefaultAsync(row => row.Id == id, cancellationToken);
+
+        return loan is not null
+            && await reach.ReachesAsync(viewer, loan.EmployeeId, cancellationToken)
+                ? loan
+                : null;
+    }
 
     private Task<List<LoanRepayment>> LedgerAsync(
         Guid loanId,

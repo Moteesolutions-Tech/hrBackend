@@ -33,11 +33,21 @@ internal sealed class SicknessEntitlementReader(
         DayOfWeek.Friday,
     ];
 
-    public async Task<EmployeeSicknessSchemeDto> ForAsync(
+    // Everything the day-walk needs about one employee as at a day, resolved once.
+    //
+    // Shared with the sick pay read rather than worked out twice. Which scheme covers
+    // somebody, whether they are on probation, and which days they are contracted to
+    // work are the same questions whichever screen is asking, and two resolutions would
+    // be two chances for the entitlement page and the payslip to disagree about the
+    // person rather than about the arithmetic.
+    public async Task<SicknessBasis> BasisAsync(
         Guid employeeId,
         DateOnly asOf,
         CancellationToken cancellationToken = default)
     {
+        SicknessSchemeEmployee employee = await EmployeeAsync(employeeId, asOf, cancellationToken);
+        IReadOnlySet<DayOfWeek> workingDays = await WorkingDaysAsync(employeeId, cancellationToken);
+
         List<SicknessSchemeEnrolment> enrolments = await dbContext.SicknessSchemeEnrolments
             .AsNoTracking()
             .Where(enrolment => enrolment.EmployeeId == employeeId)
@@ -49,7 +59,7 @@ internal sealed class SicknessEntitlementReader(
         {
             // On no scheme is not an error: they get statutory pay alone, and no company
             // scheme answers for them.
-            return Nothing(employeeId, asOf, "Not enrolled on a sick pay scheme.");
+            return Bare(employee, workingDays, asOf, "Not enrolled on a sick pay scheme.");
         }
 
         // Archived schemes included on purpose. Somebody enrolled on one still has the
@@ -61,10 +71,46 @@ internal sealed class SicknessEntitlementReader(
 
         if (scheme is null)
         {
-            return Nothing(employeeId, asOf, "The enrolled scheme no longer exists.");
+            return Bare(employee, workingDays, asOf, "The enrolled scheme no longer exists.");
         }
 
-        SicknessSchemeEmployee employee = await EmployeeAsync(employeeId, asOf, cancellationToken);
+        string? reason = SicknessSchemes.IneligibleBecause(scheme, employee, asOf);
+
+        return new SicknessBasis
+        {
+            Scheme = scheme,
+            Enrolment = covering,
+            Employee = employee,
+            Steps = SicknessSchemes.StepsFor(scheme, employee, asOf),
+            WindowStart = SicknessSchemes.PeriodStart(
+                scheme, employee, asOf, await LeaveYearMonthAsync(cancellationToken)),
+            Eligible = reason is null,
+            Reason = reason,
+            WorkingDays = workingDays,
+        };
+    }
+
+    // The days a company treats as public holidays. Exposed for the sick pay read, which
+    // asks the same question over a different stretch.
+    public async Task<IReadOnlySet<DateOnly>> PublicHolidaysAsync(
+        DateOnly from,
+        DateOnly to,
+        CancellationToken cancellationToken = default) =>
+        await HolidaysAsync(from, to, cancellationToken);
+
+    public async Task<EmployeeSicknessSchemeDto> ForAsync(
+        Guid employeeId,
+        DateOnly asOf,
+        CancellationToken cancellationToken = default)
+    {
+        SicknessBasis basis = await BasisAsync(employeeId, asOf, cancellationToken);
+
+        if (basis.Scheme is not SicknessScheme scheme)
+        {
+            return Nothing(employeeId, asOf, basis.Reason!);
+        }
+
+        SicknessSchemeEmployee employee = basis.Employee;
 
         int enrolledCount = await dbContext.SicknessSchemeEnrolments
             .CountAsync(
@@ -73,13 +119,9 @@ internal sealed class SicknessEntitlementReader(
 
         SicknessSchemeDto described = SicknessSchemeService.Describe(scheme, enrolledCount);
 
-        string? reason = SicknessSchemes.IneligibleBecause(scheme, employee, asOf);
-
-        DateOnly windowStart = SicknessSchemes.PeriodStart(
-            scheme, employee, asOf, await LeaveYearMonthAsync(cancellationToken));
-
-        IReadOnlyList<SicknessSchemeStep> steps =
-            SicknessSchemes.StepsFor(scheme, employee, asOf);
+        string? reason = basis.Reason;
+        DateOnly windowStart = basis.WindowStart;
+        IReadOnlyList<SicknessSchemeStep> steps = basis.Steps;
 
         if (reason is not null)
         {
@@ -90,8 +132,8 @@ internal sealed class SicknessEntitlementReader(
                 EmployeeId = employeeId,
                 On = asOf,
                 Scheme = described,
-                EffectiveFrom = covering.EffectiveFrom,
-                EffectiveTo = covering.EffectiveTo,
+                EffectiveFrom = basis.Enrolment!.EffectiveFrom,
+                EffectiveTo = basis.Enrolment.EffectiveTo,
                 Eligible = false,
                 Reason = reason,
                 PeriodStart = windowStart,
@@ -110,7 +152,7 @@ internal sealed class SicknessEntitlementReader(
             windowStart,
             asOf,
             asOf,
-            await WorkingDaysAsync(employeeId, cancellationToken),
+            basis.WorkingDays,
             await HolidaysAsync(windowStart, asOf, cancellationToken));
 
         List<SicknessEntitlementLineDto> lines = [];
@@ -139,8 +181,8 @@ internal sealed class SicknessEntitlementReader(
             EmployeeId = employeeId,
             On = asOf,
             Scheme = described,
-            EffectiveFrom = covering.EffectiveFrom,
-            EffectiveTo = covering.EffectiveTo,
+            EffectiveFrom = basis.Enrolment!.EffectiveFrom,
+            EffectiveTo = basis.Enrolment.EffectiveTo,
             Eligible = true,
             PeriodStart = windowStart,
             PeriodEnd = asOf,
@@ -149,6 +191,23 @@ internal sealed class SicknessEntitlementReader(
             Remaining = Math.Max(0m, granted - usage.Used),
         };
     }
+
+    // On no scheme, or on one that has since been deleted. Their own working week and
+    // start date still answer — statutory pay divides by their days, so those facts
+    // matter even with no company scheme behind them.
+    private static SicknessBasis Bare(
+        SicknessSchemeEmployee employee,
+        IReadOnlySet<DayOfWeek> workingDays,
+        DateOnly asOf,
+        string reason) => new()
+        {
+            Employee = employee,
+            Steps = [],
+            WindowStart = asOf,
+            Eligible = false,
+            Reason = reason,
+            WorkingDays = workingDays,
+        };
 
     private static EmployeeSicknessSchemeDto Nothing(
         Guid employeeId,
@@ -386,4 +445,30 @@ internal sealed class SicknessEntitlementReader(
 
         return month is < 1 or > 12 ? 1 : month;
     }
+}
+
+// One employee's sick pay footing as at a day.
+//
+// Scheme is null where they are on none — which is not an error, and is why the rest of
+// the record is still filled in: statutory pay divides by their own working week whether
+// or not a company scheme covers them.
+internal sealed record SicknessBasis
+{
+    public SicknessScheme? Scheme { get; init; }
+
+    public SicknessSchemeEnrolment? Enrolment { get; init; }
+
+    public required SicknessSchemeEmployee Employee { get; init; }
+
+    // Service band chosen and part-time ratio applied. Empty where there is no scheme.
+    public required IReadOnlyList<SicknessSchemeStep> Steps { get; init; }
+
+    public required DateOnly WindowStart { get; init; }
+
+    public required bool Eligible { get; init; }
+
+    // Why the scheme pays nothing, where it does not.
+    public string? Reason { get; init; }
+
+    public required IReadOnlySet<DayOfWeek> WorkingDays { get; init; }
 }

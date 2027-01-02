@@ -53,6 +53,18 @@ public interface IEmployeeNoteService
     // reminder is something a particular person asked to be told.
     Task<IReadOnlyList<EmployeeNoteDto>> MyRemindersAsync(
         CancellationToken cancellationToken = default);
+
+    // Notes about the caller that were deliberately shared with them.
+    //
+    // No Viewer and no employee id: the person is read from the session, so there is
+    // nothing to narrow and no id anybody could put in a URL. Only EmployeeVisible notes
+    // come back — an HrOnly note is the frank one and a ManagerAndHr note is not for them
+    // either, and both stay out however this is called.
+    //
+    // Empty for somebody with no employee record, which is an account that has not
+    // joined a company rather than an error.
+    Task<IReadOnlyList<EmployeeNoteDto>> SharedWithMeAsync(
+        CancellationToken cancellationToken = default);
 }
 
 public sealed record NoteResult
@@ -108,6 +120,11 @@ public sealed record EmployeeNoteRequest
 
     // Private unless somebody says otherwise. A note written without thinking
     // about the setting is the one most likely to need protecting.
+    //
+    // EmployeeVisible shares it with the person it is about, who then reads it through
+    // GET /me/notes. Sharing is a choice on every kind of note, including a one-to-one:
+    // agreed actions are worth sharing and the manager's own read of the conversation
+    // usually is not, and the setting is how the two are told apart.
     public NoteAudience Audience { get; init; } = NoteAudience.HrOnly;
 
     public bool Pinned { get; init; }

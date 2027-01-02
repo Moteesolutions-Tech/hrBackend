@@ -463,6 +463,10 @@ public sealed record SicknessRequest
     public SicknessSource Source { get; init; } = SicknessSource.Hr;
 
     public Guid? LinkedRecordId { get; init; }
+
+    // The reporter's own signature, where the absence chain asks for one. An uploaded
+    // ApprovalSignature file, as POST /approvals takes, and required only by the chain.
+    public Guid? SignatureFileId { get; init; }
 }
 
 // Somebody telling the company they are ill.
@@ -495,6 +499,9 @@ public sealed record SelfSicknessRequest
     public SicknessReason Reason { get; init; } = SicknessReason.Other;
 
     public string? ReasonDetail { get; init; }
+
+    // Their own signature, where the absence chain asks for one.
+    public Guid? SignatureFileId { get; init; }
 }
 
 public sealed record ReturnRequest

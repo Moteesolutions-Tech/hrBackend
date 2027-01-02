@@ -170,6 +170,7 @@ internal sealed class BranchMoveService(
                 SubjectEmployeeId = employeeId,
                 Title = "Branch move",
                 Summary = await SummaryOfAsync(move, cancellationToken),
+                SignatureFileId = request.SignatureFileId,
             },
             cancellationToken);
 

@@ -258,6 +258,7 @@ internal sealed class CompensationService(
                 SubjectEmployeeId = employeeId,
                 Title = TitleFor(request.ChangeType),
                 Summary = SummaryOf(change),
+                SignatureFileId = request.SignatureFileId,
             },
             cancellationToken);
 

@@ -405,15 +405,11 @@ public static class SicknessSchemes
 
     // How much of the entitlement a set of absences has consumed, step by step.
     //
-    // Walked day by day in date order rather than summed, because what a day consumes
-    // depends on everything before it: which step it falls in, whether the spell's
-    // waiting days are spent, and whether any entitlement is left at all. Two rules here
-    // are easy to miss and both inflate the figure if forgotten:
-    //
-    //   · A waiting day consumes nothing. It is unpaid, so counting it would charge
-    //     somebody for a day the scheme deliberately did not give them.
-    //   · A day past the last step consumes nothing either. It is unpaid for want of
-    //     entitlement, and adding it would push "used" above what was ever granted.
+    // The same day-walk that prices an absence, with the money ignored: what a day
+    // consumes and what it is paid are answers to one question asked from two ends, and
+    // a second loop over the same days would be a second chance to disagree about a
+    // figure somebody is disputing on a payslip. SickPay.Walk holds the rules; this
+    // reads off the entitlement half of its answer.
     //
     // Records are expected already filtered to one employee and to the statuses that
     // count — a rejected absence is not an absence.
@@ -426,92 +422,22 @@ public static class SicknessSchemes
         DateOnly windowEnd,
         DateOnly asOf,
         IReadOnlySet<DayOfWeek> workingDays,
-        IReadOnlySet<DateOnly> holidays)
-    {
-        decimal[] perStep = new decimal[steps.Count];
-        decimal used = 0m;
-
-        foreach (SicknessRecord record in records.OrderBy(record => record.StartDate))
+        IReadOnlySet<DateOnly> holidays) =>
+        SickPay.Walk(new SickPayRequest
         {
-            (DateOnly start, DateOnly end) = Absences.Span(record, asOf);
+            Scheme = scheme,
+            Steps = steps,
+            Employee = employee,
+            Records = [.. records],
+            WindowStart = windowStart,
+            WindowEnd = windowEnd,
+            AsOf = asOf,
+            WorkingDays = workingDays,
+            Holidays = holidays,
 
-            // Waiting days are per spell, not per window: each new absence starts the
-            // unpaid stretch again, which is what makes them a deterrent to short
-            // repeated absences rather than a one-off.
-            int waitingLeft = scheme.WaitingDays;
-
-            for (DateOnly day = start; day <= end; day = day.AddDays(1))
-            {
-                // The working week first, then the scheme's own holiday rule — in that
-                // order, and not through Absences.IsWorked, which drops every holiday
-                // unconditionally. Asking it would make PublicHolidayDuringSickness.Ignore
-                // unreachable, so a tenant who said "count bank holidays inside a sick
-                // spell" would be quietly overruled. (The client's engine does exactly
-                // that: its isWorkingDay removes holidays before the setting is read.)
-                if (!workingDays.Contains(day.DayOfWeek))
-                {
-                    continue;
-                }
-
-                // A bank holiday inside a spell is not a sick day where the holiday
-                // takes precedence, so it consumes nothing.
-                if (scheme.PublicHolidays == PublicHolidayDuringSickness.HolidayPrecedence
-                    && holidays.Contains(day))
-                {
-                    continue;
-                }
-
-                decimal portion = Absences.Weight(record, day, start, end, halfDaysAsHalf: true);
-
-                if (waitingLeft > 0)
-                {
-                    waitingLeft--;
-                    continue;
-                }
-
-                // Outside the window the day still spends the spell's waiting days —
-                // they were served — but it does not count against this window's
-                // entitlement.
-                if (day < windowStart || day > windowEnd)
-                {
-                    continue;
-                }
-
-                int index = IndexOfStepAfter(scheme, steps, employee, used);
-
-                if (index < 0)
-                {
-                    continue;
-                }
-
-                perStep[index] += portion;
-                used += portion;
-            }
-        }
-
-        return new SicknessUsage { Used = used, PerStep = perStep };
-    }
-
-    private static int IndexOfStepAfter(
-        SicknessScheme scheme,
-        IReadOnlyList<SicknessSchemeStep> steps,
-        SicknessSchemeEmployee employee,
-        decimal used)
-    {
-        decimal cursor = 0m;
-
-        for (int index = 0; index < steps.Count; index++)
-        {
-            cursor += ToDays(scheme, steps[index], employee);
-
-            if (used < cursor)
-            {
-                return index;
-            }
-        }
-
-        return -1;
-    }
+            // No earnings and no statutory rates: every amount comes back zero, which
+            // this caller does not read.
+        }).Usage;
 
     private static DateOnly LeaveYearStart(DateOnly on, int startMonth)
     {

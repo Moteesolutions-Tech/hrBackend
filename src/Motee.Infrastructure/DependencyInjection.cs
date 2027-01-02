@@ -79,6 +79,12 @@ public static class DependencyInjection
         services.AddScoped<ILoginService, LoginService>();
         services.AddScoped<IRefreshTokenService, RefreshTokenService>();
         services.AddScoped<IPasswordResetService, PasswordResetService>();
+        services.AddScoped<IPasswordChangeService, PasswordChangeService>();
+
+        // Shared by both of those: one copy of the validator pass, the history trimming
+        // and the stamp rotation, so a reuse policy cannot apply to one route and not
+        // the other.
+        services.AddScoped<Auth.PasswordWriter>();
         services.AddScoped<ISessionIssuer, SessionIssuer>();
         services.AddScoped<IDepartmentService, DepartmentService>();
         services.AddScoped<IDepartmentBudgetService, Organisation.DepartmentBudgetService>();
@@ -205,6 +211,8 @@ public static class DependencyInjection
         services.AddScoped<Notifications.SchemeNotifier>();
         services.AddScoped<
             Application.Sickness.ISicknessSchemeService, Sickness.SicknessSchemeService>();
+        services.AddScoped<
+            Application.Sickness.ISickPayService, Sickness.SickPayService>();
         services.AddScoped<
             Application.Headcount.IHeadcountService, Headcount.HeadcountService>();
         services.AddScoped<

@@ -239,12 +239,22 @@ internal sealed class AuditTrail(
                 entry.HttpStatus >= lower && entry.HttpStatus < lower + 100);
         }
 
-        if (query.From is DateTimeOffset from)
+        // Both ends moved to UTC before they reach the database.
+        //
+        // Npgsql refuses to write a DateTimeOffset whose offset is not zero to a
+        // timestamptz column, and throws rather than converting — so "2026-12-31T00:00:00
+        // +01:00" was a 500 while the same instant sent as UTC worked. A client in Lagos
+        // or on British Summer Time sends its own offset and has no reason to think it
+        // should not.
+        //
+        // The instant is unchanged by this: the offset is part of how the moment was
+        // written down, not part of which moment it is.
+        if (query.From?.ToUniversalTime() is DateTimeOffset from)
         {
             matching = matching.Where(entry => entry.CreatedAt >= from);
         }
 
-        if (query.To is DateTimeOffset to)
+        if (query.To?.ToUniversalTime() is DateTimeOffset to)
         {
             matching = matching.Where(entry => entry.CreatedAt <= to);
         }

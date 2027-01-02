@@ -547,6 +547,76 @@ public class AuditTrailTests(PostgresFixture fixture)
             (await audit.ListAsync(new AuditQuery { Module = "operations.assets" })).TotalItems);
     }
 
+    // A date range sent with its own offset.
+    //
+    // Npgsql refuses to write a DateTimeOffset whose offset is not zero to a timestamptz
+    // column and throws rather than converting it, so "2026-12-31T00:00:00+01:00" was a
+    // 500 while the same instant in UTC worked. A client in Lagos or on British Summer
+    // Time sends its own offset and has no reason to think it should not.
+    [SkippableFact]
+    public async Task ADateRangeInAnotherOffsetIsTheSameRange()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Departments(provider).CreateAsync(new DepartmentRequest
+        {
+            Name = "Human Resources", Code = "HR",
+        });
+
+        IAuditTrail audit = Audit(provider);
+
+        // A day either side of now, which the entry just written falls inside.
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+
+        PagedResult<AuditEntryDto> inUtc = await audit.ListAsync(new AuditQuery
+        {
+            From = now.AddDays(-1),
+            To = now.AddDays(1),
+        });
+
+        Assert.Equal(1, inUtc.TotalItems);
+
+        // The same two instants, written down in Lagos and in Los Angeles. Both are the
+        // same moments as the UTC pair, so both have to give the same answer.
+        PagedResult<AuditEntryDto> inLagos = await audit.ListAsync(new AuditQuery
+        {
+            From = now.AddDays(-1).ToOffset(TimeSpan.FromHours(1)),
+            To = now.AddDays(1).ToOffset(TimeSpan.FromHours(1)),
+        });
+
+        Assert.Equal(1, inLagos.TotalItems);
+
+        PagedResult<AuditEntryDto> behind = await audit.ListAsync(new AuditQuery
+        {
+            From = now.AddDays(-1).ToOffset(TimeSpan.FromHours(-8)),
+            To = now.AddDays(1).ToOffset(TimeSpan.FromHours(-8)),
+        });
+
+        Assert.Equal(1, behind.TotalItems);
+    }
+
+    // And it still narrows. Moving the offsets must not have quietly widened the range
+    // into one that matches everything.
+    [SkippableFact]
+    public async Task AndARangeThatEndsBeforeTheEntryStillExcludesIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Departments(provider).CreateAsync(new DepartmentRequest
+        {
+            Name = "Human Resources", Code = "HR",
+        });
+
+        PagedResult<AuditEntryDto> before = await Audit(provider).ListAsync(new AuditQuery
+        {
+            To = DateTimeOffset.UtcNow.AddDays(-1).ToOffset(TimeSpan.FromHours(1)),
+        });
+
+        Assert.Equal(0, before.TotalItems);
+    }
+
     // A change entry only exists when the change committed, so it carries a success
     // status. Without one written, the screen's 2xx/4xx/5xx filter matched nothing.
     [SkippableFact]

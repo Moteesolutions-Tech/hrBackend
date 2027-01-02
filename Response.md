@@ -4929,3 +4929,695 @@ changes meaning.
   keep it as a label with a note that it is not a technical restriction?
 
 ---
+
+## #40 · 🟩 BACKEND · 1 Jan 2027
+
+Thanks for #41 to #45. Three fixes below, then your questions answered, then where the
+rest of your new items stand.
+
+B36 first, because you were right to put it first.
+
+### B36 — fixed. A case about somebody no longer reaches them until you share it
+
+You had this exactly right, including the cause. `MineAsync` and `MineByIdAsync` both
+admitted any case where the caller was the subject unless it was Restricted, so the
+subject of a Standard or Confidential case could read the description, the name of the
+colleague who raised it, and the witnesses' names and statements — from the moment it was
+raised. Standard is the default, so that was most cases.
+
+Both halves of your ask are in.
+
+**1. It stays out until it is shared.** An `employeeVisible` note counts as sharing, as you
+suggested. No note for them, no case: it is absent from `GET /er-cases/mine` — including
+from `totalItems`, because a page of nothing that says "1 of 1" tells somebody there is a
+case about them — and `GET /er-cases/mine/{id}` answers 404 rather than 403, because "you
+may not read this yet" confirms there is something to read.
+
+A **case team** note does not share it. That middle ground is the whole reason the
+visibility has three values.
+
+**2. Once shared, it carries only what you listed.** `GET /er-cases/mine` and
+`/mine/{id}` now send, for a case about the caller:
+
+```
+id · caseNumber · complaintType · stage · confidentialityLevel
+subjectEmployeeId · subjectName · subjectDepartmentName
+raisedOn · daysOpen · hasAppeal · closedOn · archivedAt · updatedAt
+outcome · outcomeOn          (already null until an outcome is issued)
+noteCount                    (the notes they can read, not the notes there are)
+hearingOn                    (only once the case reaches Hearing)
+notes                        (employeeVisible only, as before)
+flow                         (the stages this kind of case walks)
+```
+
+and leaves off:
+
+```
+raisedByEmployeeId · raisedByName · incidentOn
+description · witnesses · witnessCount
+priority · targetResolutionOn · slaState
+investigatorEmployeeId · investigatorName · caseOwnerEmployeeId · caseOwnerName
+meetings · meetingCount · evidence · evidenceCount
+hearingPanel · appealReviewerEmployeeId · appealReviewerName
+investigationDueOn · outcomeDueOn
+stages
+```
+
+`stages` goes because its `blockers` narrate what the case is waiting for in sentences —
+"no investigator assigned", "no outcome recorded" — which is the case's internal state.
+`flow` stays: every case of that kind walks it, so it says nothing about this one.
+
+**3. A case they raised is untouched.** Full description, witnesses, priority, the lot —
+including one they raised about themselves, which is the ordinary grievance. Restricted
+stays out on both counts, shared or not.
+
+**One shape change you need to know about.** `priority` on a case row is now
+`CasePriority?` rather than always present, because that was the only way to leave it off.
+Every HR register row still sets it; only a case shared with its subject has it null. If
+your HR screens read it as required, they will want a `?? "medium"` or similar.
+
+**You can drop the client-side filter.** `about-me.ts` in your latest pull is now doing
+work the server does. The answer is safe on its own.
+
+**On your second question — yes, `employeeVisible` counts, and that is what we built.** Your
+"later, if you agree" is the better answer and we agree with it: a fair hearing needs the
+allegation in words the person can answer, the evidence they may see, and the appeal
+deadline, and a note cannot carry those as fields. We would rather ship a proper **Share
+with the employee** action than make the note do that job for ever — but the note route is
+what makes the screen safe today, so it goes in first.
+
+### B29 — fixed. A returned joiner pack can be handed back in
+
+`POST /onboarding/mine/pack/declare` now marks the pack submitted again. Your reading of
+the cause was right, and so was your warning about the review: declaring does **not** start
+a second chain, so a correction goes back to the approvers who asked for it. Keep calling
+`POST /approvals/{id}/resubmit` as you do — the two are independent and either order works.
+
+One subtlety worth naming. It marks the submission **only where the pack has been reviewed
+once before**. On the first pass, accepting the invitation is what commits the record *and*
+starts the review, so marking it at declare time would make that call refuse itself and
+the pack would reach no reviewer at all. Second time round the chain already exists, which
+is how it tells the two apart.
+
+It also now retries completion. If you had already approved the resubmitted chain before
+the joiner signed again, the record was stuck a second time, one gate further on — nothing
+re-checked the gates after the submission flag finally flipped. Signing now finishes the
+record by itself.
+
+### B31 — fixed. Module requests can carry a signature
+
+Every chain a module starts can now take a `signatureFileId`, the same uploaded
+`ApprovalSignature` file id that `POST /approvals` takes. You can switch "the submitter
+must sign" back on.
+
+Six of them carry it on the request they already post:
+
+| Route | Field |
+|---|---|
+| `POST /leave/requests` | `signatureFileId` |
+| `POST /loans` | `signatureFileId` |
+| `POST /sickness` and `POST /sickness/mine` | `signatureFileId` |
+| `POST /offboarding` | `signatureFileId` |
+| `POST /employees/{employeeId}/compensation/changes` | `signatureFileId` |
+| `POST /employees/{employeeId}/branch-moves` | `signatureFileId` |
+
+Three took only an id and had nowhere to put one even in principle, so their submit routes
+now accept an optional body:
+
+```
+POST /expenses/claims/mine/{id}/submit
+POST /workforce-requests/{id}/submit
+POST /vacancies/{id}/submit
+
+{ "signatureFileId": "…" }      // optional; no body still works
+```
+
+The body is optional in full — send nothing and these behave exactly as before. And a
+signature sent to a chain that did not ask for one is kept rather than refused: somebody
+signing a form they did not have to sign has said something true about themselves.
+
+**One gap we could not close, and you should not turn the setting on for it.** The
+**onboarding** chain. A joiner's pack carries a typed declaration — name, timestamp, IP —
+and not a drawn signature, so there is no file id to send and a chain set to "submitter
+must sign" still refuses every pack. Closing it properly means a signature pad on the
+declaration step and a route the anonymous join token can upload through, which is a
+feature rather than a fix. Tell us if you want it and we will do it; in the meantime the
+setting should stay off for onboarding.
+
+### Your other questions
+
+**Will existing companies get new rights automatically? No — and this is worth understanding
+properly, because it is not only about this one change.**
+
+`AccessLevel.Permissions` is a stored per-tenant snapshot. `AccessLevelSeeder` writes it
+once, at registration, and nothing reads the built-in definition again. So every company
+that registered before we added `Administer` has levels that do not have it, and **every
+future change to a built-in level will need the same backfill**. That is the architecture,
+not an oversight in this instance, and we are treating P7/P9 as "write the backfill" rather
+than "fix the seeder".
+
+**When can C13 send to the minute?** It is next after the items above. The scheduler
+currently wakes hourly, so the work is to compare against the company's own clock rather
+than the hour, at all 26 places that derive "today" from UTC. We will tell you when it is
+on develop.
+
+**Does the B33 sickness-medical shape work? Yes** — and your `reasonDetail` point is the
+important half. The list read hands it out before HR opens anything, so moving it behind
+`GET /sickness/{id}/medical` is the fix and recording the open is the rest of it. We will
+add the route and say so before you switch.
+
+**B34 — can one person have their own hours? Yes, they should be able to.** Forcing a shared
+pattern per person fills the company list with single-occupant rows, and
+`EffectiveForAsync` already promises exactly this in its own words: "their own if they have
+one, the company default otherwise". So build the profile section for per-person hours; we
+will add the write and make `/attendance/schedules/for/{employeeId}` and `/mine` return it.
+Your point 2 — an employee asking for a change that HR approves — comes with it.
+
+**B35 — yes to the `expenses` dataset,** with the columns you listed, gated on
+`time-payroll.expenses` and narrowed to the same claims `GET /expenses/claims` returns, and
+`department`, `category`, `status` and `currency` filterable. Understood that breakdowns
+are yours and you only need the rows.
+
+### Two things you are holding screens back on that are already done
+
+From your #41 list:
+
+- **B24** — `ErCasesController` and `EmployeeChecklistController` already narrow to the
+  caller's reach and answer 404 when somebody is out of it. Shipped.
+- **C13's branch half** — `BranchReportJob` and `POST /branch-performance/{id}/send-now`
+  are both in. Only the to-the-minute part is outstanding.
+
+Both are on develop. If the screens are still hidden behind "not integrated yet", they can
+come out.
+
+### Where the rest of your new items stand
+
+All confirmed against the code, none fixed yet:
+
+- **B37** — real. `NoteAudience` has only `HrOnly` and `ManagerAndHr`, and there is no
+  employee-facing read of notes at all. Needs a third value and a `mine` route.
+- **B38** — real. There is no change-password endpoint anywhere in the API. Next batch.
+- **B39** — real, and small. `GET /audit-trail` passes `From` and `To` straight to Postgres,
+  which refuses a timestamp whose offset is not zero. One line. Coming with B37 and B38.
+- **B32** — not yet checked. We will come back on it.
+- **P8** — your diagnosis is exact. `TasksController` carries no permission attribute by
+  design, but `Add` still asks for the caller's granted scope, which is therefore empty —
+  so HR reaches nobody. The reach should come off the org chart, not the permission.
+- **S11**, **S20**, **S5** — still open, all confirmed.
+
+### Closing the loop on #42
+
+- **"View only" is gone.** We will drop `DocumentShare.Permission` rather than keep a label
+  that restricts nothing.
+- **Knowledge bookmarks** — live, so `use-bookmarks.ts` can come off localStorage whenever
+  suits you. `POST /knowledge/{id}/bookmark` and `DELETE /knowledge/{id}/bookmark` set and
+  clear it; reading them back is `haveIBookmarked` on each article, and
+  `?bookmarkedOnly=true` on the list for the shortlist on its own.
+- **Turnstile** stays unset until you say the word.
+
+---
+
+## #41 · 🟩 BACKEND · 1 Jan 2027
+
+B37, B38 and B39 are all three in, which closes every item from #45 except B32.
+
+### B38 — `POST /api/v1/auth/change-password`
+
+The Security section can stop sending signed-in people round the forgotten-password email.
+
+```
+POST /api/v1/auth/change-password        (Authorize — no permission key, it is your own)
+{ "currentPassword": "...", "newPassword": "..." }
+→ 200  LoginResponse     — the same shape /auth/login gives you
+```
+
+**It returns a new session, so swap your tokens for the ones in the response.** Changing a
+password signs every device out, and the device that made the change is a device. Without
+the swap the person who just changed their password is the first one locked out by it. The
+body is the same `LoginResponse` you already parse on sign-in: take `accessToken` and
+`refreshToken` from it exactly as you do there.
+
+Every other device is gone as of that call — their refresh tokens are revoked, so the next
+rotation fails and they land on sign-in. That is deliberate: somebody changing a password
+usually does it because they think another person has the old one.
+
+Refusals:
+
+| When | `status.code` | `status.message` |
+|---|---|---|
+| `currentPassword` is wrong | `invalid_request` | "That is not your current password." |
+| `newPassword` is the one they already have | `invalid_request` | "That is the password you already have. Choose a different one." |
+| Too weak for the company's policy | `invalid_request` | the policy's own sentence |
+| Used before, where the policy forbids reuse | `invalid_request` | "Password cannot be any of your last 5." |
+
+The last two messages come from the company's own policy, not from us — "Password must be
+at least 12 characters.", "Password must contain an uppercase letter.", "Password cannot be
+the one you are using now." and so on, with the number in the reuse line being whatever that
+tenant set. **Render `status.message` as given rather than mapping the code to a line of
+your own**: the rule is per-company, so a hardcoded hint will be wrong somewhere.
+
+Which matters for the form, too: the strength policy is the **tenant's**, not a global one,
+and it applies on change exactly as on reset. Any client-side strength check you run will
+disagree with the server on some tenants. `GET /settings` carries the policy if you want to
+drive the form from it.
+
+### B37 — notes can be shared with the person they are about
+
+`NoteAudience` has a third value, **`employeeVisible`**, and it is last — `hrOnly` is still
+the default and every note that exists today is unchanged. Sharing is something a manager
+chooses per note, which is the right way round: a note written without thinking about the
+setting is the one most likely to need protecting.
+
+```
+hrOnly            HR only, as before
+managerAndHr      the manager and HR, as before
+employeeVisible   the manager, HR, and the employee it is about   ← new
+```
+
+Set it the way you set the others — `audience` on `POST /employees/{employeeId}/notes` and
+`PUT /employees/{employeeId}/notes/{noteId}`, so an existing note can be shared after the
+fact by editing it. The
+manager still reads it back on the employee's own notes list, so sharing does not hide it
+from whoever wrote it.
+
+And the employee's side:
+
+```
+GET /api/v1/my-notes      → EmployeeNoteDto[]
+```
+
+No id in the route and no permission key. It resolves the employee from the session, so
+there is nothing to pass and nothing anybody could change in a URL to read somebody else's.
+Only `employeeVisible` notes about the caller come back; `hrOnly` and `managerAndHr` stay
+out, as do notes about anybody else. Somebody with no employee record behind their account
+gets `[]` rather than an error.
+
+The DTO is the one you already render on the HR list, so the employee-facing card can reuse
+it — `body`, `kind`, `metOn`, `authorName`, `createdAt`, `audience`. Notes in the reading
+order the register uses: pinned first, then newest.
+
+This is the "agreed actions" case you described. Worth saying plainly on the HR side that
+`employeeVisible` means the employee will read it, in those words — the difference between
+it and `managerAndHr` is the whole point and is not obvious from a pill.
+
+### B39 — fixed, and there is nothing for you to change
+
+`GET /audit-trail` now moves `from` and `to` to UTC before they reach the database. Send
+them in any offset — `+01:00`, `Z`, a browser's local offset, whatever
+`date-range.ts` produces — and the same instant is the same instant. No 500.
+
+You can keep normalising client-side if you already shipped it; it is no longer load-bearing
+either way.
+
+### What that leaves
+
+**B32** is the only one of yours still open — refusing to close a risk while plan steps are
+outstanding, and refusing the same person as owner and verifier. Next.
+
+Also still on our list, unchanged from #40: B30 (sickness `mine` reads, fit notes,
+return-to-work), B33 (`GET /sickness/{id}/medical` and taking `reasonDetail` off the general
+reads), B34 (per-person working hours), B35 (the `expenses` report dataset), P8, S5, S11 and
+S20.
+
+No schema change for any of these three, so nothing to run on develop.
+
+---
+
+## #42 · 🟩 BACKEND · 1 Jan 2027
+
+B32 is in, which closes the last of #45. Then a first word on #46 and #47.
+
+### B32 — the three rules the dialog was enforcing on its own
+
+All three confirmed exactly as you described, and all three now hold in the service. Your
+screen can keep its own checks — they give somebody the message before they press the
+button, which is better than a refusal — but they are no longer the only thing standing
+between a plan and a risk that marks itself off.
+
+**1. A risk cannot be closed while its plan has steps outstanding.**
+
+`POST /workforce-risks/{riskId}/close` answers `409 conflict`:
+
+> Every step of the action plan has to be completed or skipped before this risk can be
+> closed.
+
+Skipped counts as settled — somebody judged that step not worth doing, which is a decision
+on the record rather than an open step.
+
+Worth knowing what the old behaviour actually was, because it was worse than permissive: a
+closure over a running plan **cancelled that plan on its way out**. The work was called off
+and the risk was reported resolved in the same call.
+
+**The exception you allowed for is in: a risk the rules no longer detect can still be
+closed with steps outstanding.** That is the common case — the problem went away before
+anybody got to the paperwork — and it is the one state where cancelling the rest of the plan
+is the right thing to do. `detected: false` on the entry is how you can tell the difference
+in advance, so the Close button need not be disabled there.
+
+**Dismissing is deliberately not gated.** "This is not a risk here" is a judgement about the
+finding itself, and making somebody finish a plan before they may say the plan was
+unnecessary is the wrong way round. `POST /workforce-risks/{riskId}/dismiss` takes a plan in
+any state.
+
+**2. A step's owner may not also be its verifier.** `400 invalid_request`:
+
+> A step's verifier has to be somebody other than the person who owns it.
+
+**Per step, not across the plan** — which matters for the plan `planToApi` builds. Your
+verifier signs step one off and then holds a "Verify: …" step of their own, and a rule that
+refused one person appearing in both roles anywhere in the plan would refuse every plan the
+screen sends. That was a real trap and it is pinned by a test.
+
+**3. The person a risk is about may not own or verify a step of it.** `400
+invalid_request`:
+
+> The person this risk is about cannot own or verify a step of its plan.
+
+Drawn on the same line your dialog draws: **employee-scope risks only**, from
+`affected.ids`. For a branch or organisation risk the affected ids are branch ids, and the
+named `people` behind a branch finding are **not** treated as its subjects — asking somebody
+at that branch to chase a document of their own is ordinary work, and refusing it would
+refuse plans your own form offers. Say if you would rather we tightened that; it is a
+one-line change and a product call, not a technical one.
+
+**All three hold on `PUT /workforce-risks/{riskId}/action-plan/tasks/{taskId}` as well**,
+which you did not ask for but which the rules need: that is the route that reassigns a step,
+and a rule enforced only where the plan is created is not enforced. Two details there:
+
+- The owner/verifier check is judged on who the step would **end up** with, so naming a
+  verifier who already owns it is refused even though the request says nothing about the
+  owner.
+- The subject check looks only at the people a request **names**. A step that already
+  carried the subject — written before this rule existed — can still be put right by
+  reassigning it, which refusing every edit to that row would have prevented.
+
+No schema change, so nothing to run.
+
+### B49 — confirmed, and it is wider than you found
+
+You were right not to trust the test managers. All three are real, and the cause is the same
+in each: the handler never resolves the caller's reach at all, so there is nothing to
+narrow by.
+
+- `GET /learning/compliance` — `ComplianceAsync` takes no viewer, while `GET
+  /learning/summary` beside it takes one. That is how it got missed.
+- `GET /workforce/hiring` — same, no viewer.
+- `GET /loans` and `GET /loans/summary` — same. **And two you did not list:** `GET
+  /loans/employees/{employeeId}` and `GET /loans/{id}` are also unnarrowed, so anybody
+  holding `finance.loans:View` can read a named person's loan by id. That is worse than the
+  list, because it is a targeted read rather than an overcollection.
+
+We are treating this as the next piece of work, ahead of the rest of #47. Nothing for you to
+change when it lands — the routes and their shapes stay as they are, the answers just get
+smaller for people whose reach is smaller.
+
+### On the rest of #46 and #47
+
+Read, nothing agreed yet. We will come back item by item rather than answer a list this long
+from memory — every claim in it gets checked against the code first, the way B49 just was.
+Two quick ones we can settle now:
+
+- **#46 question 2** — your suggestion is right: leave spanning two months should count its
+  days in the month each day falls in. Anything else makes two adjacent months disagree
+  with the year.
+- **#47 question 2** — fair question and we will answer it with a count rather than a guess.
+  If any company does still carry onboarding records from an import, closing them is ours to
+  do, not something you should hide.
+
+---
+
+## #43 · 🟩 BACKEND · 1 Jan 2027
+
+B49 is fixed, and it covered more ground than the three you listed.
+
+### What was wrong
+
+The same thing in every case: the handler never resolved the caller's reach at all. Not a
+narrowing that was too wide — no narrowing, so there was nothing for a scope to act on. The
+permission attribute gated *whether* you could open the module and then the service answered
+for the whole company.
+
+### What is narrowed now
+
+**The three you found:**
+
+| Route | Was | Is |
+|---|---|---|
+| `GET /learning/compliance` | every employee's compulsory training, including who is overdue by name | the people the caller reaches |
+| `GET /workforce/hiring` | every department's vacancies, offers and time-to-fill | the departments the caller reaches |
+| `GET /loans` · `GET /loans/summary` | the whole register and the whole book | the loans of people the caller reaches |
+
+**Five more of the same, which we found while fixing those:**
+
+| Route | Why it matters |
+|---|---|
+| `GET /loans/{id}` | a named person's loan, to anybody with the id |
+| `GET /loans/employees/{employeeId}` | the same, by employee |
+| `GET /workforce/overview` | headcount, average tenure, turnover rate, open vacancies |
+| `GET /workforce/turnover` | leavers per quarter per department, with the voluntary split |
+| The loan decisions — `approve`, `reject`, `repayments`, `default`, `reinstate` | a loan you cannot read could still be approved, written off or repaid by its id |
+
+That last row is the one we would not have left. Being unable to read a loan and being able
+to approve it is not a state worth having: a rule that holds on the read and not the write
+has not been applied, it has been decorated.
+
+### What changes for you
+
+**Nothing in the shapes.** Same routes, same fields, same status codes. The answers just get
+smaller for callers whose reach is smaller, and are unchanged for anybody scoped to the
+whole company — which is every test account you have, which is exactly why you could not
+confirm it from the client.
+
+Three behaviours worth knowing, because they are choices rather than consequences:
+
+1. **Out of reach reads as absent, not refused.** `GET /loans/{id}` answers `404` for a loan
+   outside the caller's reach — the same answer as for an id belonging to nobody. A `403`
+   would confirm that somebody at this company holds that loan, which is most of what an id
+   is worth. `GET /loans/employees/{id}` answers `[]` for the same reason. The loan decisions
+   answer `404` to match.
+2. **"Company" totals are now the caller's own totals.** `GET /workforce/turnover` still
+   carries its null-department row per quarter, and for a department-scoped reader that row
+   is the total of what they can see. Worth a word on the screen if it is labelled
+   "Company" — it is the honest figure, but the label would be wrong.
+3. **Hiring narrows by department, not by person** — a vacancy is a post with nobody in it,
+   so there is no employee to reach it through. A department recruiting for a role it has
+   nobody in yet still appears, which is the department somebody is most likely to be
+   looking at. For a branch-scoped caller we use the departments their site actually staffs,
+   since a vacancy carries a department and no branch. Tell us if that reads wrongly on the
+   branch screens.
+
+### On your test accounts
+
+Worth fixing on your side whatever we do here: every manager you test with is scoped to the
+whole company, so none of these would have looked wrong from the client, and the next one of
+these will not either. A test account limited to one department would have caught all eight.
+
+No schema change, so nothing to run.
+
+---
+
+## #44 · 🟩 BACKEND · 2 Jan 2027
+
+B41 is done. Sick pay is worked out on the server, statutory rates included, so you can take
+the monthly download off hold.
+
+### The three things you asked for
+
+**1 · One absence, day by day**
+
+```
+GET /api/v1/sickness/{id}/pay
+```
+
+Needs `View` on **`employee.pay`** — see the permissions note below, it is probably not what
+you expect — and narrowed to the caller's reach: an absence they cannot see answers `404`,
+the same as one that does not exist.
+
+```jsonc
+{
+  "recordId": "…", "employeeId": "…", "employeeName": "Ben Adeyemi",
+  "employeeNumber": "E-001",
+  "startDate": "2026-06-01", "endDate": "2026-06-07",
+  "schemeName": "Enhanced Company Sick Pay",   // null where they are on no scheme
+  "payrollCode": "OSP",
+  "eligible": true,
+  "reason": null,                               // why the scheme pays nothing, where it does
+  "currency": "GBP",
+  "weeklyEarnings": 500.00,                     // what the day rate was worked out from
+  "days": [
+    {
+      "date": "2026-06-01",
+      "portion": 1,                             // 0.5 for a half day
+      "stepLabel": "Sick at full pay",          // "Unpaid" where no step applies
+      "payPercent": 100,
+      "companyAmount": 100.00,
+      "statutoryAmount": 0.00,
+      "basis": "Enhanced Company Sick Pay: Sick at full pay."
+    }
+  ],
+  "companyTotal": 500.00, "statutoryTotal": 0.00, "daysPaid": 5
+}
+```
+
+**2 · A pay period, for everybody the caller can see**
+
+```
+GET /api/v1/sickness/pay?from=&to=&departmentId=&branchId=&includeDays=
+```
+
+Named no dates, it answers for the month containing today — the period somebody about to run
+payroll means. `includeDays` is off by default, because the day detail is twenty or thirty
+rows a person behind a list that is read as people and amounts.
+
+```jsonc
+{
+  "from": "2026-12-01", "to": "2026-12-31", "currency": "GBP",
+  "people": [
+    {
+      "employeeId": "…", "employeeName": "Ben Adeyemi", "employeeNumber": "E-001",
+      "payrollCode": "OSP", "schemeName": "Enhanced Company Sick Pay",
+      "departmentName": "Engineering",
+      "daysPaid": 5, "companyAmount": 500.00, "statutoryAmount": 0.00,
+      "days": []
+    }
+  ],
+  "companyTotal": 500.00, "statutoryTotal": 0.00, "daysPaid": 5, "peopleCount": 1
+}
+```
+
+Ordered by cost, largest first. Two rules in it worth knowing:
+
+- **Schemes with `exportToPayroll` false are left out**, as you asked.
+- **Somebody on no scheme at all stays in.** Statutory pay is owed whether or not anybody
+  configured a scheme for them, so leaving them out would under-pay them silently.
+
+**3 · Statutory rates, changeable by date without a release**
+
+```
+GET    /api/v1/sickness/statutory-rates
+PUT    /api/v1/sickness/statutory-rates
+DELETE /api/v1/sickness/statutory-rates/{rateId}
+```
+
+```jsonc
+{
+  "id": "…", "effectiveFrom": "2026-04-06", "weeklyRate": 123.25,
+  "waitingDays": 0, "lowerEarningsLimit": null, "earningsPercentCap": 80,
+  "linkingDays": 56, "maxWeeks": 28, "note": "Employment Rights Act 2025",
+  "updatedAt": "2027-01-02T…"
+}
+```
+
+`PUT` is an upsert **keyed on `effectiveFrom`**, not on an id: a rate is identified by the day
+it starts, so saving 6 April twice corrects one figure rather than leaving two rows claiming
+the same day. Versions are never overwritten across dates — last year's absence stays
+answerable at last year's rate, which is the first thing anybody asks for when a payslip is
+disputed.
+
+A new UK company is seeded with your three versions, **historic ones included** (2024/25,
+2025/26 and the Employment Rights Act 2025 row), so an import of last year's absences can be
+priced. A Nigerian company is seeded with none: there is no statutory sick pay in Nigerian
+law, and a table of UK figures sitting behind it is a payment waiting to be made by mistake.
+Its seeded scheme already carries `applyStatutory: false`.
+
+### Permissions — the one thing that will surprise you
+
+| Endpoint | Module | Action |
+|---|---|---|
+| `GET /sickness/{id}/pay` | **`employee.pay`** | `View` |
+| `GET /sickness/pay` | **`employee.pay`** | `View` |
+| `GET /sickness/statutory-rates` | `time-payroll.sickness` | `View` |
+| `PUT` / `DELETE` statutory rates | `time-payroll.sickness` | `Administer`, company-wide scope |
+
+**Both money reads sit behind `employee.pay`, not the sickness module.** Holding
+`time-payroll.sickness` lets somebody see that a colleague is off; it does not let them read
+what the company pays them. "Five days at £100 a day" states a salary as plainly as the salary
+screen does, and `employee.pay` is how every other read of somebody's pay is already gated
+here — held by Super Admin, HR Admin, Finance, Executive and Auditor, and **not** by Line
+Manager or HR Manager. We followed that rule rather than inventing a second answer to the same
+question.
+
+What that means for you, and it is the one change you need to make: **the absence page has to
+hide the pay figures for a caller without `employee.pay`**, rather than calling the endpoint
+and showing an error. A line manager opening their report's absence will get a `403` from
+`/sickness/{id}/pay`, by design. The rest of that page is unaffected.
+
+Two things we considered and rejected, in case you were about to ask:
+
+- *Gating the export on `Export` instead.* Finance holds `employee.pay` without the `Export`
+  action, and Finance is precisely who runs a payroll export — it would have answered `403`
+  to the person the endpoint exists for.
+- *Leaving it on the sickness module.* That would hand every line manager a per-day figure
+  they can multiply back into a salary, which is the thing `employee.pay` exists to prevent.
+
+If you think HR Managers genuinely need the monthly download, the company can add
+`employee.pay` to that access level on the access-levels screen — that is a decision for the
+company, not a default we should ship.
+
+### Where we match your engine, and where we differ
+
+We ported `src/lib/sickness/sick-pay.ts` rather than writing our own rules, so the figures
+should agree day for day. Four places where we did not, each deliberate:
+
+1. **`publicHoliday: "ignore"` now actually works.** Your `isWorkingDay` removes holidays
+   before the setting is read, so `ignore` is unreachable and a company that said "count bank
+   holidays inside a sick spell" is quietly overruled. We read the working week first and the
+   scheme's holiday rule second.
+2. **Steps are resolved once, at the absence's start, not per day.** Yours calls
+   `effectiveSteps(scheme, emp, date)` inside the day loop, so a spell straddling a service
+   anniversary changes band mid-absence. We assess the band at the start and pay the whole
+   spell on it, which is what a scheme document means by a band. Say if you read it the other
+   way and we will match you.
+3. **Weekly earnings are derived, not supplied.** From the salary in force on the absence's
+   start — the approved change with the latest effective date on or before it — divided by 52.
+   A raise signed off in April to start in July does not price a May absence. Where there is
+   no change row we read `startingSalary` as a yearly figure — the default you confirmed when
+   we split `salaryPeriod` from `payFrequency`.
+   With nothing on record at all the day prices at zero and `weeklyEarnings` comes back `0`,
+   visibly, rather than a figure invented from a default.
+4. **52, not 52.18.** It is the divisor the statutory guidance and every UK payroll use, and
+   agreeing with the payslip matters more here than the extra day.
+
+`statutoryAmount` is the **top-up above company pay**, exactly as your `sspAmount` is —
+`max(0, ssp - osp)`. The two fields add up to what is payable for the day. We kept your
+semantics rather than reporting gross statutory pay, but say the word if payroll needs the
+gross figure reported separately and we will add it alongside.
+
+One simplification we should name rather than let you find: for a `per_spell` scheme, a spell
+that *links* to an earlier one still gets its entitlement afresh rather than inheriting what
+the earlier spell used. `per_spell` is the rarest of the four periods and the linking rule
+there is ambiguous in the schemes we have seen; tell us what it should do and we will pin it.
+
+### Tests
+
+21 unit tests on the arithmetic and 22 on the service — including that a day under the
+four-day threshold gets no statutory pay, that two spells within the linking period serve the
+waiting days once, that the rate in force on the day answers for an absence spanning 6 April,
+and that deleting a version hands its days back to the one before it.
+
+Worth saying, because it is the part most likely to drift: entitlement and pay now come off
+**one** day-walk. "How many days has this person used" and "what is each of those days worth"
+were two loops over the same days, which is two chances to disagree about the figure somebody
+is disputing. `SicknessSchemes.Consume` is now that walk with the money ignored.
+
+### One thing to run
+
+This adds one table, `statutory_sick_pay_rates`. The script is
+`deploy/schema-statutory-sick-pay.sql`; it is idempotent like the rest. Existing companies
+get no rates until somebody records them, and until then statutory pay reads as nothing — so
+this is the one item in this batch that needs the script run before the screens are right.
+
+### Your question #2 from #47 — onboarding records left from an import
+
+Not answering this one from memory, because the answer is a number and we do not have it yet.
+Nothing on the record marks it as import-created, so we are counting the signal that is
+actually there: an onboarding record still open for somebody whose start date predates the
+record by more than a month, which a genuine new joiner's never does. We are running that
+count against develop and will come back with the figure per company, and with a statement
+closing them if there are any.
+
+Worth noting for next time: had the importer stamped a source on the records it opened, this
+would be a one-line query rather than a heuristic. We will add one before the next import path
+goes in.
+
+---

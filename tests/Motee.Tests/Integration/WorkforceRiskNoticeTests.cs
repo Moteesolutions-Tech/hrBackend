@@ -113,12 +113,16 @@ public class WorkforceRiskNoticeTests(PostgresFixture fixture)
         // Two items outstanding when the risk is taken on.
         Assert.Equal(2m, Detected(await RegisterAsync(provider)).Risk.Metric!.Value);
 
-        await PlanAsync(provider);
+        RiskEntryDto planned = await PlanAsync(provider);
 
         // One of them is dealt with. The rule still fires on the other.
         await ClearTheCheckAsync();
 
         Assert.Equal(1m, Detected(await RegisterAsync(provider)).Risk.Metric!.Value);
+
+        // And the plan is finished, because the risk is still detected and a closure over
+        // an outstanding step is refused.
+        await SetStateAsync(provider, planned, RunTaskState.Completed);
 
         await CloseAsync(provider, RiskOutcome.PartlyResolved);
 
@@ -352,6 +356,10 @@ public class WorkforceRiskNoticeTests(PostgresFixture fixture)
         RiskEntryDto entry = await PlanAsync(provider);
         Guid stepId = entry.Plan!.Tasks[0].Id;
 
+        // The gap closes itself, which is the one way a risk can now be closed with a step
+        // still outstanding — otherwise the plan has to be finished first.
+        await ClearTheCheckAsync();
+
         await CloseAsync(provider);
 
         // Accepting it would record a completion against a plan that had already stopped.
@@ -440,6 +448,10 @@ public class WorkforceRiskNoticeTests(PostgresFixture fixture)
         await PlanAsync(provider);
 
         Assert.Single(await MirrorsAsync());
+
+        // As above: a risk that cleared itself is the only one that can be closed over an
+        // outstanding step, and therefore the only one with anything left to strand.
+        await ClearTheCheckAsync();
 
         await CloseAsync(provider);
 

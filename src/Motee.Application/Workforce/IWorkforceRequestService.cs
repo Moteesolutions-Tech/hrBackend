@@ -34,8 +34,14 @@ public interface IWorkforceRequestService
 
     // Hands it to the approval engine and issues its reference. Resubmits a
     // request that came back, which is why it is not called Submit-once.
+    //
+    // The signature is the requester's own, where the chain asks for one: an
+    // uploaded ApprovalSignature file, as POST /approvals takes. Read only on a
+    // first submission — a resubmission replays the instance that already holds
+    // the declaration made when it was raised.
     Task<WorkforceRequestResult> SubmitAsync(
         Guid id,
+        Guid? signatureFileId = null,
         CancellationToken cancellationToken = default);
 
     Task<WorkforceRequestResult> CancelAsync(
