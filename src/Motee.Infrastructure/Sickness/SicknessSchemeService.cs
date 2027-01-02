@@ -200,18 +200,59 @@ internal sealed class SicknessSchemeService(
                 enrolment.EmployeeId == request.EmployeeId && enrolment.EffectiveTo == null)
             .ToListAsync(cancellationToken);
 
+        // Already on this scheme from this date: nothing to record, and closing it would
+        // leave a one-day gap in their own history.
+        //
+        // Tested over the whole list before anything is written, rather than inside the
+        // loop that writes. Returning from the middle of that loop left any enrolment it
+        // had not reached yet still open, so somebody with two could come out of this
+        // with two.
+        if (open.Exists(enrolment =>
+            enrolment.SchemeId == request.SchemeId && enrolment.EffectiveFrom == from))
+        {
+            return SicknessSchemeResult.Ok(
+                (await DescribeAsync([scheme], cancellationToken))[0]);
+        }
+
+        // The day before this one starts is only a valid end date for an enrolment that
+        // started before it. Writing it regardless is what produced a 500 here: the
+        // database checks effective_to >= effective_from, and an enrolment that began
+        // today, closed yesterday, fails it.
+        //
+        // Two ways that happens, both ordinary. Somebody is put on one scheme and moved
+        // to another the same day — a correction, usually within a minute of the mistake.
+        // Or a change was dated ahead, and a second assignment is backdated behind it.
         foreach (SicknessSchemeEnrolment enrolment in open)
         {
-            // Already on this scheme from this date: nothing to record, and closing it
-            // would leave a one-day gap in their own history.
-            if (enrolment.SchemeId == request.SchemeId && enrolment.EffectiveFrom == from)
+            if (enrolment.EffectiveFrom < from)
             {
-                return SicknessSchemeResult.Ok(
-                    (await DescribeAsync([scheme], cancellationToken))[0]);
+                enrolment.EffectiveTo = from.AddDays(-1);
+
+                continue;
             }
 
-            enrolment.EffectiveTo = from.AddDays(-1);
+            if (enrolment.EffectiveFrom == from)
+            {
+                // Superseded before it covered a single day, so there is no history in it
+                // to preserve — the reason the rest of these are closed rather than
+                // deleted does not apply. Keeping it as a same-day range would record
+                // somebody as having been on a scheme they were never on.
+                dbContext.SicknessSchemeEnrolments.Remove(enrolment);
+
+                continue;
+            }
+
+            // Dated ahead of the one being written. Left alone: it is a decision somebody
+            // recorded, and the new enrolment runs up to the day before it takes over
+            // rather than through it. See ends below.
         }
+
+        // Where a later change is already on the books, this enrolment is bounded by it
+        // instead of being open-ended, so the two do not both claim the same days.
+        DateOnly? ends = open
+            .Where(enrolment => enrolment.EffectiveFrom > from)
+            .Select(enrolment => (DateOnly?)enrolment.EffectiveFrom.AddDays(-1))
+            .Min();
 
         dbContext.SicknessSchemeEnrolments.Add(new SicknessSchemeEnrolment
         {
@@ -219,6 +260,7 @@ internal sealed class SicknessSchemeService(
             EmployeeId = request.EmployeeId,
             SchemeId = request.SchemeId,
             EffectiveFrom = from,
+            EffectiveTo = ends,
             EnrolledByUserId = CurrentUser(),
             EnrolledAt = timeProvider.GetUtcNow(),
         });

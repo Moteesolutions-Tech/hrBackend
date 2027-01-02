@@ -20,6 +20,7 @@ internal sealed class ExpenseClaimService(
     ICurrentTenant currentTenant,
     Authorization.EmployeeReach reach,
     Common.TenantDay tenantDay,
+    ExpenseNotices notices,
     TimeProvider timeProvider) : IExpenseClaimService
 {
 
@@ -284,6 +285,13 @@ internal sealed class ExpenseClaimService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // The reason goes with it. A claim sent back without one is a claim nobody can
+        // fix, which is why the method refuses to run without a reason in the first
+        // place — and carrying it in the notice is the only way the filer reads it
+        // before opening the screen.
+        await notices.OnDecidedAsync(
+            claim, ExpenseDecision.Returned, reason.Trim(), cancellationToken);
+
         return ExpenseResult.Ok((await DescribeAsync([claim], cancellationToken))[0]);
     }
 
@@ -313,6 +321,11 @@ internal sealed class ExpenseClaimService(
         claim.UpdatedAt = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // The one the filer is actually waiting for. Approval is a promise; this is the
+        // money, and it replaces the approval notice rather than queueing behind it.
+        await notices.OnDecidedAsync(
+            claim, ExpenseDecision.Paid, null, cancellationToken);
 
         return ExpenseResult.Ok((await DescribeAsync([claim], cancellationToken))[0]);
     }

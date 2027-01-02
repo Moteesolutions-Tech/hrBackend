@@ -91,6 +91,58 @@ public enum NotificationKind
     // condition nor an ask. It is the message itself: taking it back once it is read
     // would delete the thing somebody sent.
     Congratulated,
+
+    // A ticket has arrived in the help desk queue.
+    //
+    // Addressed to whoever can act on the queue rather than to a named role: a company
+    // that routes IT tickets to its IT administrator has said so by granting the module,
+    // and a notice keyed on "HR" would miss them.
+    TicketRaised,
+
+    // A ticket is yours to answer.
+    //
+    // An ask, and grouped with the other assigned work rather than with the two kinds
+    // above: being handed a ticket is work, while a ticket landing in a shared queue is
+    // news. Cleared when it is settled or handed to somebody else.
+    TicketAssigned,
+
+    // Your ticket moved on — somebody replied, or its status changed.
+    //
+    // One kind for both because the person reading it asks one question, "what is
+    // happening with my ticket", and two switches for that is one too many. Unlike
+    // everything above, this one is re-raised: a ticket is answered several times and
+    // the submitter needs to hear each time, so the newest replaces the last rather
+    // than being swallowed as a duplicate. See HelpdeskNotices.
+    TicketUpdated,
+
+    // An employee relations case is yours to run.
+    //
+    // The case owner, on being given it — whether at the moment it was raised or later.
+    // An ask, cleared when the case closes or the owner changes. Never the employee the
+    // case is about: see B36.
+    CaseAssigned,
+
+    // A case has passed its target resolution date.
+    //
+    // The one standing condition of the three modules here, so it is raised by the
+    // nightly sweep rather than by a request, and cleared when the case closes —
+    // whatever the verdict. The figures still report that it ran over; the bell stops
+    // once nobody can act on it.
+    CaseOverdue,
+
+    // The case you raised has moved to a new stage, or its outcome has been issued.
+    //
+    // Re-raised like TicketUpdated, and for the same reason: a case passes through
+    // several stages and the person who raised it is entitled to hear about each.
+    CaseUpdated,
+
+    // Your expense claim was approved, rejected, sent back or paid.
+    //
+    // One kind for all four, as LeaveDecided is one kind for three: a company silencing
+    // "what happened to my claim" means all of them. Re-raised, because approved and
+    // paid are two things that happen to one claim and the second is the one the filer
+    // is waiting for.
+    ExpenseDecided,
 }
 
 // How it reads, which is the icon and colour the client picks.
@@ -151,8 +203,40 @@ public class Notification : ITenantScoped
 
 public static class Notifications
 {
+    // What the columns hold. Named here rather than only in the EF configuration
+    // because the thing that has to respect them is whoever writes the text.
+    public const int LongestTitle = 200;
+
+    public const int LongestBody = 1000;
+
     // Still worth showing. Read ones stay until dismissed, because a condition
     // that is still true should not disappear because somebody glanced at it.
     public static bool IsVisible(Notification notification) =>
         notification.DismissedAt is null;
+
+    // Cut to fit, on a word boundary where there is one nearby.
+    //
+    // Notices quote things people typed — a help desk subject is allowed 200 characters
+    // on its own, so "New ticket: " in front of one overflows a 200-character column by
+    // twelve. The insert then throws, and because notices are raised after the save and
+    // swallow their own failures, the result is not an error anybody sees: it is a
+    // person who is simply never told, and only ever about the tickets with the longest
+    // subjects. Truncating is the lesser harm, and a notice is a prompt to go and look
+    // rather than the record itself.
+    public static string Fit(string text, int longest)
+    {
+        string trimmed = (text ?? string.Empty).Trim();
+
+        if (trimmed.Length <= longest)
+        {
+            return trimmed;
+        }
+
+        // Room for the ellipsis, then back up to the last space so a sentence does not
+        // end mid-word.
+        string cut = trimmed[..(longest - 1)];
+        int space = cut.LastIndexOf(' ');
+
+        return (space > longest / 2 ? cut[..space] : cut.TrimEnd()) + "…";
+    }
 }

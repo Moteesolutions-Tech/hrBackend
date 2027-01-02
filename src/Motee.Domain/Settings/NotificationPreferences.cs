@@ -146,7 +146,60 @@ public static class NotificationGroups
         {
             Key = "actions",
             Label = "Assigned Work",
-            Kinds = [NotificationKind.RiskActionAssigned],
+            Kinds =
+            [
+                NotificationKind.RiskActionAssigned,
+
+                // A ticket or a case handed to a named person is the same wish as a
+                // step on an action plan: somebody has given me this to do. Joining
+                // the group rather than starting one means a person who already said
+                // "tell me what I have been given" does not have to say it twice.
+                NotificationKind.TicketAssigned,
+                NotificationKind.CaseAssigned,
+            ],
+            EmailByDefault = true,
+        },
+
+        // The help desk queue, and what happens to a ticket somebody raised.
+        //
+        // Not emailed by default. A busy service desk raises several a day and the
+        // agents live in the queue screen, so email here is how the ones that matter
+        // get filtered away. The ask that is genuinely somebody's — a ticket assigned
+        // to them — sits in Assigned Work above, which is emailed.
+        new()
+        {
+            Key = "helpdesk",
+            Label = "Help Desk",
+            Kinds = [NotificationKind.TicketRaised, NotificationKind.TicketUpdated],
+        },
+
+        // Grievance and disciplinary cases.
+        //
+        // Its own group rather than folded into the help desk: the two look alike from
+        // here and are nothing alike to the people in them. Somebody who silences
+        // ticket chatter has not asked to stop hearing that a disciplinary case they
+        // raised has reached its outcome.
+        //
+        // Emailed by default, against the grain of the other event groups. These are
+        // rare and consequential, and a case sitting past its target date is the thing
+        // the module exists to prevent.
+        new()
+        {
+            Key = "cases",
+            Label = "Employee Relations",
+            Kinds = [NotificationKind.CaseOverdue, NotificationKind.CaseUpdated],
+            EmailByDefault = true,
+        },
+
+        // What happened to a claim somebody filed.
+        //
+        // Emailed by default: this is somebody's own money, the events are few, and
+        // the filer is often not in the product on the day finance pays them.
+        new()
+        {
+            Key = "expenses",
+            Label = "Expenses",
+            Kinds = [NotificationKind.ExpenseDecided],
             EmailByDefault = true,
         },
 

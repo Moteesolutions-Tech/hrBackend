@@ -401,7 +401,26 @@ public static class DependencyInjection
         services.AddScoped<Authorization.EmployeeReach>();
         services.AddScoped<Authorization.HrAdmins>();
 
+        // The one copy of "who can act on this module right now", which is how a notice
+        // addressed to a queue rather than to a person finds its recipients.
+        services.AddScoped<Authorization.ModuleAudience>();
+
+        // Telling people about tickets, cases and expense decisions. Separate from the
+        // services that cause them so a notice can be raised after the save and fail on
+        // its own without taking the save with it.
+        services.AddScoped<Helpdesk.HelpdeskNotices>();
+        services.AddScoped<Relations.CaseNotices>();
+        services.AddScoped<Expenses.ExpenseNotices>();
+
+        // The one standing condition of the three: a case past its target date, which
+        // becomes true overnight with nobody present to be told.
+        services.AddScoped<
+            Application.Relations.ICaseOverdueSweep, Relations.CaseOverdueSweep>();
+
         services.AddScoped<Reports.ReportRowProviders>();
+        services.AddScoped<Reports.ReportSummaryProviders>();
+        services.AddScoped<Reports.ReportLookups>();
+        services.AddScoped<Reports.LeaveMonthSplit>();
         services.AddScoped<Application.Reports.IReportService, Reports.ReportService>();
         services.AddScoped<
             Application.Reports.IReportDeliveryRunner, Reports.ReportDeliveryRunner>();

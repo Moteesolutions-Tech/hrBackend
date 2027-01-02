@@ -29,6 +29,7 @@ internal sealed class ErCaseService(
     IFileUploadService files,
     Authorization.HrAdmins hrAdmins,
     Authorization.EmployeeReach reach,
+    CaseNotices notices,
     TimeProvider timeProvider) : IErCaseService
 {
     private readonly TenantCalendar _calendar = new(dbContext, currentTenant, timeProvider);
@@ -281,6 +282,10 @@ internal sealed class ErCaseService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // A case raised with an owner already on it is a case that is somebody's from
+        // the first moment, which is one of the two ways the frontend asked for.
+        await notices.OnOwnedAsync(row, cancellationToken);
+
         return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
 
@@ -297,6 +302,12 @@ internal sealed class ErCaseService(
         }
 
         DateOnly today = await _calendar.TodayAsync(cancellationToken);
+
+        // Read before Apply overwrites it. Editing a case is one call that can change
+        // anything on it, so "was it assigned to somebody new" is a question only the
+        // previous value can answer — and notifying an owner on every unrelated edit is
+        // how a case owner learns to ignore the bell.
+        Guid? ownedBefore = row.CaseOwnerEmployeeId;
 
         Apply(row, request, timeProvider.GetUtcNow());
 
@@ -315,6 +326,11 @@ internal sealed class ErCaseService(
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (row.CaseOwnerEmployeeId != ownedBefore)
+        {
+            await notices.OnOwnedAsync(row, cancellationToken);
+        }
 
         return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }
@@ -350,6 +366,8 @@ internal sealed class ErCaseService(
         row.UpdatedAt = timeProvider.GetUtcNow();
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        await notices.OnMovedAsync(row, cancellationToken);
 
         return CaseResult.Ok(await DescribeAsync(row, holdsModule: true, cancellationToken));
     }

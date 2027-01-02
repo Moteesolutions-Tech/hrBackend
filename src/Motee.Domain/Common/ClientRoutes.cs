@@ -42,6 +42,24 @@ public static class ClientRoutes
     // where it reads as though it should be.
     public const string EmployeeRelations = "/admin/grievance";
 
+    // One case. This screen exists, unlike the single-ticket one below, so a notice
+    // about a case lands on the case rather than on a list to search.
+    public static string Case(Guid caseId) =>
+        $"{EmployeeRelations}/{caseId}";
+
+    // The help desk queue the agents work from.
+    //
+    // There is no screen for one ticket on either side of the product — both portals
+    // render the queue and open a ticket inside it — so every ticket notice lands on
+    // the list and names the reference in its body. Worth revisiting if a detail route
+    // appears.
+    public const string Helpdesk = "/workspace/helpdesk";
+
+    public const string Expenses = "/time-payroll/expenses";
+
+    public static string Claim(Guid claimId) =>
+        $"{Expenses}/{claimId}";
+
     public const string Attendance = "/time-payroll/attendance";
 
     public const string Tasks = "/hr-action-center/tasks";
@@ -83,6 +101,17 @@ public static class ClientRoutes
     // answers, and redirects here — so this is the one to send people to.
     public static string MySubmission(Guid approvalId) =>
         $"/employee/submissions/{approvalId}";
+
+    // Where somebody reads their own help desk tickets. The console's queue is behind
+    // workspace.helpdesk, which the person who raised the ticket has no reason to hold.
+    public const string MyHelpdesk = "/company/helpdesk";
+
+    public const string MyExpenses = "/employee/expenses";
+
+    // One claim of theirs. A decision on a claim is about a single claim and this
+    // screen answers for it, so the notice goes straight there.
+    public static string MyClaim(Guid claimId) =>
+        $"{MyExpenses}/{claimId}";
 
     public static string Employee(Guid employeeId) =>
         $"{Employees}/{employeeId}";

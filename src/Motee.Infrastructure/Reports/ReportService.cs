@@ -28,6 +28,7 @@ namespace Motee.Infrastructure.Reports;
 internal sealed class ReportService(
     MoteeDbContext dbContext,
     ReportRowProviders providers,
+    ReportSummaryProviders summaries,
     IUserPermissions permissions,
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
@@ -76,6 +77,11 @@ internal sealed class ReportService(
                 Label = dataset.Label,
                 Group = dataset.Group,
                 Columns = dataset.Columns,
+
+                // Advertised with the columns, so a screen knows whether to offer totals
+                // without asking for them and being refused.
+                Measures = dataset.Measures,
+                Series = dataset.Series,
                 RecordCount = probe.TotalItems,
             });
         }
@@ -172,11 +178,50 @@ internal sealed class ReportService(
             cancellationToken));
     }
 
-    // What a run and an export both have to establish: that the dataset exists, that
-    // this caller may read it, that its filters can be honoured, and how much of it
-    // they reach. Shared so the two paths cannot drift — an export that checked less
-    // than the screen behind it is a leak, and one that checked more is a button that
-    // does nothing.
+    public async Task<ReportSummaryResult> SummariseAsync(
+        ReportSummaryRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Resolution resolved = await ResolveAsync(
+            request.Dataset, request.Filters, cancellationToken);
+
+        if (resolved.Dataset is not ReportDataset dataset)
+        {
+            return ReportSummaryResult.Failed(resolved.Outcome, resolved.Column);
+        }
+
+        // Asked after the caller has been cleared for the dataset, not before. Told
+        // "that report has no totals" about one they cannot read, somebody learns it
+        // exists — which is the thing UnknownDataset is careful not to say.
+        if (!ReportCatalogue.Summarises(dataset))
+        {
+            return ReportSummaryResult.Failed(ReportOutcome.NotSummarised);
+        }
+
+        DateOnly asOf = await TodayAsync(cancellationToken);
+
+        ReportSummaryDto? summary = await summaries.SummaryAsync(
+            dataset,
+            resolved.Scope,
+            await currentEmployee.IdAsync(cancellationToken),
+            request.Filters,
+            asOf,
+            cancellationToken);
+
+        // A dataset that declares figures and has nothing to total them is a gap in this
+        // class, not a bad request — but refusing is still better than answering with
+        // zeroes that look like a company with nobody in it.
+        return summary is null
+            ? ReportSummaryResult.Failed(ReportOutcome.NotSummarised)
+            : ReportSummaryResult.Ok(summary);
+    }
+
+    // What a run, an export and a summary all have to establish: that the dataset
+    // exists, that this caller may read it, that its filters can be honoured, and how
+    // much of it they reach. Shared so the three paths cannot drift — an export that
+    // checked less than the screen behind it is a leak, one that checked more is a
+    // button that does nothing, and a summary that checked differently is a total
+    // covering people whose rows are withheld.
     private async Task<Resolution> ResolveAsync(
         string datasetKey,
         IReadOnlyDictionary<string, string?>? filters,

@@ -16,6 +16,7 @@ namespace Motee.Infrastructure.Expenses;
 // somebody does rather than a decision somebody takes.
 internal sealed class ExpenseApprovalObserver(
     MoteeDbContext dbContext,
+    ExpenseNotices notices,
     TimeProvider timeProvider) : IApprovalObserver
 {
     // The same string ExpenseClaimService passes to StartAsync. A constant on both sides
@@ -48,6 +49,8 @@ internal sealed class ExpenseApprovalObserver(
 
         DateTimeOffset now = timeProvider.GetUtcNow();
 
+        ExpenseDecision decision;
+
         switch (approval.Status)
         {
             // No decided-on stamp of its own: the claim deliberately keeps no copy of
@@ -55,10 +58,12 @@ internal sealed class ExpenseApprovalObserver(
             // off the chain, which is the one place they cannot disagree.
             case ApprovalStatus.Approved:
                 claim.Status = ExpenseStatus.Approved;
+                decision = ExpenseDecision.Approved;
                 break;
 
             case ApprovalStatus.Rejected:
                 claim.Status = ExpenseStatus.Rejected;
+                decision = ExpenseDecision.Rejected;
                 break;
 
             // A chain sent back for changes puts the claim back in front of the person
@@ -70,6 +75,7 @@ internal sealed class ExpenseApprovalObserver(
                 claim.ReturnedReason = Decision(approval)
                     ?? "Sent back for changes.";
                 claim.SubmittedAt = null;
+                decision = ExpenseDecision.Returned;
                 break;
 
             // Draft and InProgress mean nobody has finished deciding. Cancelled is ours:
@@ -82,6 +88,15 @@ internal sealed class ExpenseApprovalObserver(
         claim.UpdatedAt = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // The filer, who until now heard nothing at either end: the engine told the
+        // approver there was something to decide, this class moved the claim when they
+        // decided it, and the person owed the money was never in the conversation.
+        //
+        // The approver's own words travel with a rejection or a return, because that is
+        // what the filer is entitled to be told — and for a return it is the only thing
+        // that says what to change.
+        await notices.OnDecidedAsync(claim, decision, Decision(approval), cancellationToken);
     }
 
     // The approver's own words, which is what the filer is entitled to be told. The step

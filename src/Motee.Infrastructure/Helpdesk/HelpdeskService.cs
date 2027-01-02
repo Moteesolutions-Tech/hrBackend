@@ -20,6 +20,7 @@ internal sealed class HelpdeskService(
     ICurrentTenant currentTenant,
     ICurrentEmployee currentEmployee,
     IRequestContext requestContext,
+    HelpdeskNotices notices,
     TimeProvider timeProvider) : IHelpdeskService
 {
     private const int MineTake = 100;
@@ -246,6 +247,9 @@ internal sealed class HelpdeskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // After the save, never inside it: see HelpdeskNotices.
+        await notices.OnRaisedAsync(ticket, reopened: false, cancellationToken);
+
         return TicketResult.Ok((await DescribeAsync([ticket], asAgent, cancellationToken))[0]);
     }
 
@@ -325,6 +329,32 @@ internal sealed class HelpdeskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // An internal note is a note between agents, so it never reaches the person who
+        // raised the ticket — not even as "somebody replied". The filter that keeps the
+        // note itself out of their payload would be worth very little if the bell
+        // announced that one had been written.
+        if (!request.IsInternalNote)
+        {
+            await notices.OnUpdatedAsync(
+                ticket,
+                me,
+                request.Status is TicketStatus moved
+                    ? $"{Describe(moved)} There is a new reply."
+                    : "There is a new reply.",
+                cancellationToken);
+        }
+        else if (request.Status is TicketStatus quietly)
+        {
+            // The note is private; the status change is not. A ticket that went to
+            // resolved alongside an internal note still has to say so.
+            await notices.OnUpdatedAsync(ticket, me, Describe(quietly), cancellationToken);
+        }
+
+        if (Tickets.IsFinished(ticket.Status))
+        {
+            await notices.OnSettledAsync(ticket.Id, cancellationToken);
+        }
+
         return TicketResult.Ok((await DescribeAsync([ticket], asAgent, cancellationToken))[0]);
     }
 
@@ -366,6 +396,12 @@ internal sealed class HelpdeskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        // Back on the queue, so the queue is told again. Not one of the three notices
+        // the frontend asked for, and added anyway: a ticket that returns to the open
+        // list without anybody hearing is the same silence they reported, reached by the
+        // one route the submitter controls.
+        await notices.OnReopenedAsync(ticket, cancellationToken);
+
         // asAgent: false — this is the employee's own view of their ticket, which
         // leaves out the internal notes.
         return TicketResult.Ok(
@@ -395,6 +431,16 @@ internal sealed class HelpdeskService(
         ticket.UpdatedAt = now;
 
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        // Guid.Empty for "by somebody who is not the submitter". An agent moving a
+        // ticket is acting on the queue rather than as a person here, and the one thing
+        // the caller identity is used for is not telling somebody about their own reply.
+        await notices.OnUpdatedAsync(ticket, Guid.Empty, Describe(status), cancellationToken);
+
+        if (Tickets.IsFinished(status))
+        {
+            await notices.OnSettledAsync(ticket.Id, cancellationToken);
+        }
 
         return TicketResult.Ok((await DescribeAsync([ticket], asAgent: true, cancellationToken))[0]);
     }
@@ -459,6 +505,8 @@ internal sealed class HelpdeskService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        await notices.OnAssignedAsync(ticket, cancellationToken);
+
         return TicketResult.Ok((await DescribeAsync([ticket], asAgent: true, cancellationToken))[0]);
     }
 
@@ -481,6 +529,21 @@ internal sealed class HelpdeskService(
     }
 
     // ── shared ──────────────────────────────────────────────────────────────
+
+    // A status as the person who raised the ticket should read it.
+    //
+    // Their words rather than the enum's: "PendingResponse" is the queue's name for
+    // "waiting on them", and a notification that says it is pending without saying
+    // whose turn it is leaves somebody waiting on us while we wait on them.
+    private static string Describe(TicketStatus status) => status switch
+    {
+        TicketStatus.Open => "It has been reopened.",
+        TicketStatus.InProgress => "Somebody is now working on it.",
+        TicketStatus.Pending => "It is on hold while we wait on somebody else.",
+        TicketStatus.PendingResponse => "We are waiting on your reply.",
+        TicketStatus.Resolved => "It has been marked resolved.",
+        _ => "It has been closed.",
+    };
 
     private Task<HelpdeskTicket?> FindAsync(Guid id, CancellationToken cancellationToken) =>
         dbContext.HelpdeskTickets.FirstOrDefaultAsync(row => row.Id == id, cancellationToken);

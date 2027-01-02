@@ -293,4 +293,131 @@ public class ExpenseApprovalChainTests(PostgresFixture fixture)
         Assert.True(reopened.Returned);
         Assert.Equal("No receipt attached.", reopened.ReturnedReason);
     }
+
+    // ── telling the person who filed it ─────────────────────────────────────
+    //
+    // The other half of the silence this file was written about. Following the chain
+    // fixed the claim's status; it did not tell the person owed the money, so a
+    // rejection still reached them as nothing at all.
+    //
+    // Added here rather than in a file of their own because the setup is the chain's:
+    // every one of these is a thing the chain decides, and a second copy of this
+    // arrangement is a second answer to "what does a decided claim look like".
+
+    [SkippableFact]
+    public async Task AnApprovedClaimTellsThePersonWhoFiledIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ExpenseClaimDto claim = await SubmittedAsync(provider);
+
+        await DecideAsync(provider, claim.Review!.Id, ApprovalStepStatus.Approved);
+
+        Domain.Notifications.Notification notice = Assert.Single(await NoticesAsync());
+
+        Assert.Equal(_filerUserId, notice.UserId);
+        Assert.Contains("approved", notice.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("NGN 42,500.00", notice.Body, StringComparison.Ordinal);
+        Assert.Equal($"/employee/expenses/{claim.Id}", notice.Href);
+    }
+
+    // The approver's own words travel with it. A claim refused without a reason is a
+    // claim nobody can argue with or correct.
+    [SkippableFact]
+    public async Task ARejectedClaimCarriesTheReasonItWasRefusedFor()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ExpenseClaimDto claim = await SubmittedAsync(provider);
+
+        await DecideAsync(
+            provider,
+            claim.Review!.Id,
+            ApprovalStepStatus.Rejected,
+            "Outside the entertainment policy.");
+
+        Domain.Notifications.Notification notice = Assert.Single(await NoticesAsync());
+
+        Assert.Contains("rejected", notice.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(
+            "Outside the entertainment policy.", notice.Body, StringComparison.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task AReturnedClaimSaysWhatToChange()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ExpenseClaimDto claim = await SubmittedAsync(provider);
+
+        await DecideAsync(
+            provider, claim.Review!.Id, ApprovalStepStatus.Returned, "No receipt attached.");
+
+        Domain.Notifications.Notification notice = Assert.Single(await NoticesAsync());
+
+        Assert.Contains("sent back", notice.Title, StringComparison.Ordinal);
+        Assert.Contains("No receipt attached.", notice.Body, StringComparison.Ordinal);
+    }
+
+    // The one the filer is actually waiting for. Approval is a promise; this is the
+    // money — and it replaces the approval notice rather than queueing behind it, so the
+    // bell carries one live row per claim saying the latest thing.
+    [SkippableFact]
+    public async Task BeingPaidReplacesTheApprovalNoticeRatherThanJoiningIt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ExpenseClaimDto claim = await SubmittedAsync(provider);
+
+        await DecideAsync(provider, claim.Review!.Id, ApprovalStepStatus.Approved);
+
+        Assert.True((await Claims(provider).ReimburseAsync(claim.Id)).Succeeded);
+
+        Domain.Notifications.Notification notice = Assert.Single(await NoticesAsync());
+
+        Assert.Contains("paid", notice.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("has been paid", notice.Body, StringComparison.Ordinal);
+    }
+
+    // Sent back by hand rather than by the chain. The two routes reach the filer the
+    // same way, because from their side it is the same news.
+    [SkippableFact]
+    public async Task AClaimSentBackByHandReachesThemToo()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ExpenseClaimDto claim = await SubmittedAsync(provider);
+
+        Assert.True((await Claims(provider)
+            .ReturnAsync(claim.Id, "Split this into two claims.")).Succeeded);
+
+        Domain.Notifications.Notification notice = Assert.Single(await NoticesAsync());
+
+        Assert.Contains("sent back", notice.Title, StringComparison.Ordinal);
+        Assert.Contains(
+            "Split this into two claims.", notice.Body, StringComparison.Ordinal);
+    }
+
+    // Every expense notice raised for this company, whoever it reached. Read as a whole
+    // rather than filtered by recipient, because "who else heard about somebody's
+    // expenses" is part of what these assert.
+    private async Task<List<Domain.Notifications.Notification>> NoticesAsync()
+    {
+        await using MoteeDbContext read = fixture.CreateContext(_tenantId);
+
+        return await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions
+            .ToListAsync(read.Notifications
+                .Where(notice =>
+                    notice.Kind == Domain.Notifications.NotificationKind.ExpenseDecided));
+    }
 }

@@ -69,6 +69,41 @@ public sealed record ReportColumn
     public string? RequiresModule { get; init; }
 }
 
+// How to read a total. A count of people and an average length of service are both
+// numbers on the wire and mean different things on a screen, and the alternative to
+// saying which is a client holding its own list of "these ones are days" and getting it
+// wrong the first time a figure is added.
+public enum ReportFigureKind
+{
+    Count,
+
+    // Days of leave or absence. Fractional: half days are real, and a department's
+    // total can land on .5.
+    Days,
+
+    Years,
+
+    Money,
+}
+
+// A figure a summary carries — one scalar, or one point's value in a breakdown.
+//
+// Declared in the catalogue beside the columns for the same reason the columns are:
+// the screen draws itself from what the response says it contains, rather than holding
+// a second copy of this list that goes out of step the first time a figure is added.
+public sealed record ReportFigure
+{
+    public required string Key { get; init; }
+
+    public required string Header { get; init; }
+
+    public required ReportFigureKind Kind { get; init; }
+
+    // What a reader needs to know to not misread it: which population it counts, or
+    // which statuses it leaves out. Null where the header says everything.
+    public string? Note { get; init; }
+}
+
 public sealed record ReportDataset
 {
     public required string Key { get; init; }
@@ -84,6 +119,14 @@ public sealed record ReportDataset
     public required string Module { get; init; }
 
     public required IReadOnlyList<ReportColumn> Columns { get; init; }
+
+    // The single figures this dataset totals, per department and for the company. Empty
+    // for a dataset with no summary, which is most of them for now.
+    public IReadOnlyList<ReportFigure> Measures { get; init; } = [];
+
+    // The breakdowns it totals — employment type, month, leave type. Each is a list of
+    // points rather than a scalar, and the figure describes what one point's value is.
+    public IReadOnlyList<ReportFigure> Series { get; init; } = [];
 }
 
 public static class ReportCatalogue
@@ -148,6 +191,27 @@ public static class ReportCatalogue
                 // it here.
                 Money("salary", "Annual Salary", "employee.pay"),
             ],
+
+            // Headcount by department. The figures the reports screen worked out in the
+            // browser from the rows above, answered here instead so that two screens
+            // cannot disagree about a headcount.
+            Measures =
+            [
+                Count("inPost", "People employed now",
+                    "Active, on probation, on leave or working their notice."),
+                Count("leaving", "Leaving", "Working their notice."),
+                Count("managers", "Manage somebody", "At least one direct report."),
+                Years("averageTenureYears", "Average length of service",
+                    "Of the people employed now who have a start date on file."),
+            ],
+
+            Series =
+            [
+                Count("byEmploymentType", "By employment type",
+                    "Of the people employed now."),
+                Count("joinedByMonth", "Joined by month",
+                    "The last twelve months, including any who have since left."),
+            ],
         },
 
         new ReportDataset
@@ -175,6 +239,35 @@ public static class ReportCatalogue
                 Text("status", "Status", filterable: true),
                 Text("reason", "Reason"),
                 Text("relief", "Covered By"),
+            ],
+
+            // Leave by department. Rejected and cancelled requests count towards none of
+            // these: a refused request is not leave anybody took, and counting it would
+            // make a department that asks for a lot and is turned down look like one
+            // that is never at its desk.
+            Measures =
+            [
+                Days("approvedDays", "Approved days", "Rejected and cancelled excluded."),
+                Count("people", "People who took leave",
+                    "Counted once each, however many requests they made."),
+                Days("averageDaysPerPerson", "Average days each",
+                    "Approved days divided by the people who took them."),
+                Count("pendingRequests", "Waiting for a decision"),
+
+                // Today, not a day inside whatever range the report was filtered to.
+                // "On leave today" is a question about right now, and answering it
+                // against last March's filter would return nought and look like nobody
+                // is off.
+                Count("onLeaveToday", "On leave today",
+                    "As of today, whatever date range the report is filtered to."),
+            ],
+
+            Series =
+            [
+                Days("daysByType", "By leave type", "Approved days."),
+                Days("daysByMonth", "By month",
+                    "Approved days, split across the months a request spans by the days "
+                    + "falling in each."),
             ],
         },
 
@@ -562,6 +655,12 @@ public static class ReportCatalogue
     public static bool CanRead(AccessLevelPermissions? held, bool isOwner, ReportDataset dataset) =>
         ScopeFor(held, isOwner, dataset).Kind > DataScopeKind.Self;
 
+    // Whether this dataset has totals to send. Asked before a summary runs, so that a
+    // dataset with none is refused by name rather than answered with an empty envelope a
+    // client would draw as "every department has nobody in it".
+    public static bool Summarises(ReportDataset dataset) =>
+        dataset.Measures.Count > 0 || dataset.Series.Count > 0;
+
     private static ReportColumn Text(string key, string header, bool filterable = false) =>
         new() { Key = key, Header = header, Kind = ReportColumnKind.Text, Filterable = filterable };
 
@@ -595,4 +694,13 @@ public static class ReportCatalogue
             Kind = ReportColumnKind.Boolean,
             Filterable = filterable,
         };
+
+    private static ReportFigure Count(string key, string header, string? note = null) =>
+        new() { Key = key, Header = header, Kind = ReportFigureKind.Count, Note = note };
+
+    private static ReportFigure Days(string key, string header, string? note = null) =>
+        new() { Key = key, Header = header, Kind = ReportFigureKind.Days, Note = note };
+
+    private static ReportFigure Years(string key, string header, string? note = null) =>
+        new() { Key = key, Header = header, Kind = ReportFigureKind.Years, Note = note };
 }

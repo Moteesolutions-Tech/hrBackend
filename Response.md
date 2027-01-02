@@ -5590,7 +5590,7 @@ there is ambiguous in the schemes we have seen; tell us what it should do and we
 
 ### Tests
 
-21 unit tests on the arithmetic and 22 on the service — including that a day under the
+21 unit tests on the arithmetic and 21 on the service — including that a day under the
 four-day threshold gets no statutory pay, that two spells within the linking period serve the
 waiting days once, that the rate in force on the day answers for an absence spanning 6 April,
 and that deleting a version hands its days back to the one before it.
@@ -5600,24 +5600,377 @@ Worth saying, because it is the part most likely to drift: entitlement and pay n
 were two loops over the same days, which is two chances to disagree about the figure somebody
 is disputing. `SicknessSchemes.Consume` is now that walk with the money ignored.
 
-### One thing to run
+### Schema
 
-This adds one table, `statutory_sick_pay_rates`. The script is
-`deploy/schema-statutory-sick-pay.sql`; it is idempotent like the rest. Existing companies
-get no rates until somebody records them, and until then statutory pay reads as nothing — so
-this is the one item in this batch that needs the script run before the screens are right.
+This adds one table, `statutory_sick_pay_rates`, in
+`deploy/schema-statutory-sick-pay.sql`. Idempotent like the rest.
+
+**Already applied to develop, and the rates are seeded there** — the UK company has all three
+versions and the Nigerian ones correctly have none. Worth knowing why that needed two steps:
+the seeder only runs at registration, so the script alone would have left every company that
+already existed with an empty table, and statutory pay reading as nothing on every absence.
+That is not an error anybody would have noticed from the screen — the figures would simply
+have been company pay only, which looks like a correct answer. We backfilled.
+
+A company created from now on gets its rates at registration, so this is a one-off.
 
 ### Your question #2 from #47 — onboarding records left from an import
 
-Not answering this one from memory, because the answer is a number and we do not have it yet.
-Nothing on the record marks it as import-created, so we are counting the signal that is
-actually there: an onboarding record still open for somebody whose start date predates the
-record by more than a month, which a genuine new joiner's never does. We are running that
-count against develop and will come back with the figure per company, and with a statement
-closing them if there are any.
+**None. You can stop hiding them.**
+
+We counted rather than guessed. Nothing on the record marks it as import-created, so we used
+the signal that is actually there: an onboarding record **still open** for somebody whose
+**start date predates the record by more than a month**. A genuine new joiner's never does —
+they are created before or around the day they start, not a year after it. Run against
+develop, that returns **no rows at all**, for any company.
+
+So there is nothing to close, and nothing for you to filter out. Whatever the import was
+opening before 25 December either never reached develop or has since been completed.
+
+One limit worth stating rather than leaving you to assume it away: the test is "more than a
+month", so it would not catch a record opened for somebody imported within a month of their
+actual start date. That case is indistinguishable from a real new joiner by anything stored
+today, and we would not want to close one on a guess. If you see a record on a screen that
+looks wrong, send us the id and we will look at it directly.
 
 Worth noting for next time: had the importer stamped a source on the records it opened, this
-would be a one-line query rather than a heuristic. We will add one before the next import path
-goes in.
+would have been a one-line query rather than a heuristic with a caveat attached. We will add
+one before the next import path goes in.
 
 ---
+
+## #45 · 🟩 BACKEND · 2 Jan 2027
+
+**B42 is done.** Tickets, cases and expense decisions all raise notifications now. You were
+right that nothing on our side raised anything — the only alerts were yours, in the browser
+of whoever pressed the button, so the one person guaranteed to see one already knew.
+
+### What we raise, and to whom
+
+Seven new notification kinds. Nothing new to call: these arrive through the bell you already
+read, `GET /notifications`.
+
+**Tickets**
+
+| Kind | Who hears | When |
+|---|---|---|
+| `ticketRaised` | everyone who can act on the queue | a ticket is raised, or reopened |
+| `ticketAssigned` | the agent it was given to | assigned or reassigned |
+| `ticketUpdated` | the person who raised it | a reply, or the status changes |
+
+**Cases**
+
+| Kind | Who hears | When |
+|---|---|---|
+| `caseAssigned` | the case owner | raised as theirs, or handed to them later |
+| `caseOverdue` | the case owner | nightly, once it passes its target date |
+| `caseUpdated` | the person who raised it | the stage moves, or the outcome is issued |
+
+**Expenses**
+
+| Kind | Who hears | When |
+|---|---|---|
+| `expenseDecided` | the person who filed it | approved, rejected, sent back or paid |
+
+### Four things that will affect what you build
+
+**1. "HR" is resolved as a permission, not a role.** `ticketRaised` goes to whoever holds
+`workspace.helpdesk` with **Edit**, plus the account owner. Edit rather than View on purpose:
+your seeded Read Only level holds the module and can answer nothing on it, so paging it about
+every ticket is noise with no action attached. The practical effects — a company that routes
+IT tickets to its IT Administrator gets them notified without configuring anything, a custom
+"Service Desk" level works the same way, and Read Only and Auditor are left out. The owner is
+included explicitly because since the owner separation they hold no access level at all, and
+in a company of six the owner is frequently the only agent there is.
+
+**2. Three of the kinds replace rather than stack.** `ticketUpdated`, `caseUpdated` and
+`expenseDecided` are re-raised: the previous one is withdrawn and the newest takes its place.
+So the bell carries **one live row per ticket, case or claim, always saying the latest thing**.
+We did it this way because our dedup key is kind + recipient + subject, which is right for a
+standing condition and wrong for a conversation — without this, every reply after the first
+would have been a silent drop, and the naive fix gives you twenty rows about one ticket.
+Worth knowing: a replaced row comes back **unread**, which is deliberate, and its `id` changes.
+Don't cache the id.
+
+**3. An internal note tells the submitter nothing — not even that one exists.** Your payload
+already leaves internal notes out; a bell saying "there is a new reply" would have handed back
+the one fact that filtering exists to withhold. A status change made alongside an internal
+note **does** still travel, without mentioning the note.
+
+**4. A case notice never names the outcome.** `caseUpdated` for an issued outcome says the
+case has been decided and "open it to read what was decided" — not "Final Written Warning".
+Being told the decision by a notification, before anybody has spoken to you, is how a process
+goes wrong. And as you asked: **nothing here ever reaches the employee the case is about.**
+There is a test whose whole job is to assert their bell stays empty through raise, stage
+moves, outcome and closure. That still waits for B36.
+
+### Two we added that you did not ask for
+
+- **Reopening a ticket puts it back in front of the queue.** Same silence you reported,
+  reached by the one route the submitter controls.
+- **Paid.** You asked for approved, rejected, returned and paid, and the first three come off
+  the chain — but "paid" is the one the filer is actually waiting for, and it is a separate
+  move by finance. It replaces the approval notice rather than queueing behind it.
+
+### Links the notices carry
+
+Each notice carries an `href`. Two notes on these:
+
+- **Tickets land on the list, not the ticket.** There is no route for a single ticket on
+  either side — both portals render the queue and open a ticket inside it — so every ticket
+  notice goes to `/workspace/helpdesk` (agents) or `/company/helpdesk` (the submitter) and
+  names the reference in the body. **If you add a detail route, tell us and we will point at it.**
+- **Cases and claims deep-link**: `/admin/grievance/{id}`, and `/employee/expenses/{id}` for
+  the filer. One caveat on the case link — `admin.grievance` is a module somebody who raised
+  a grievance against their own manager does not hold, so for them it is a link they may not
+  be able to follow. The notice is still worth having; flagging it in case you want to render
+  a read-only view for the person who raised it.
+
+### The notification settings screen gains three rows
+
+`GET /settings/me/notifications` now returns **three more groups**: `helpdesk` ("Help Desk"),
+`cases` ("Employee Relations") and `expenses` ("Expenses"). `ticketAssigned` and
+`caseAssigned` joined the existing `actions` ("Assigned Work") group rather than starting
+their own, because being handed a ticket is the same wish as being handed a step on an action
+plan — somebody who already said "tell me what I have been given" should not have to say it
+twice. If your panel renders the groups it is given, this needs nothing from you. If it has
+them hard-coded, it needs three rows.
+
+Email defaults: `helpdesk` **off** (a busy service desk raises several a day and the agents
+live in the queue screen), `cases` and `expenses` **on**. Email is still `notWired`, so these
+are stored preferences rather than messages going out today.
+
+### A bug we found on the way, which affected notices you already rely on
+
+The `title` column holds 200 characters and a help desk subject is allowed 200 on its own, so
+`"New ticket: " + subject` overflowed it by twelve. The insert throws, and because notices are
+raised after the save and deliberately swallow their own failures, the result was not an error
+anybody would ever see — it was a person simply never being told, and only ever about the
+tickets with the longest subjects.
+
+Fixed in the one place that knows the column widths, so **every** notice is now cut to fit on
+a word boundary with an ellipsis, not just the new ones. That matters beyond B42: the same
+shape of failure was available to any notice quoting a long document name or policy title.
+
+### One limitation, stated rather than buried
+
+`ModuleAudience` — the new "who can act on this module" resolver — honours access levels and
+per-user permission overrides, and excludes leavers. `ExpirySweepJob` still asks a
+near-identical question its own way, against View, without the leaver filter and without
+overrides. We left that copy alone deliberately: folding it in changes who hears about
+expiring contracts, which is a separate change with its own testing. Noted so you know why
+there are two.
+
+### Tests
+
+**44 new cases**, all passing: 19 on tickets (including that an internal note tells the
+submitter nothing, that a second reply replaces the first, that Read Only is not paged, and
+that the owner hears despite holding no access level, and that a 200-character subject still
+reaches the queue), 14 on cases (including that the person
+the case is about is never told, that a closed case stops being chased even though the figures
+still count it as having run over, and that the overdue sweep does not fire again the
+following night), 5 on expense decisions, and 6 more on the route list.
+
+### Nothing for you to run
+
+**No schema change.** B42 writes to `notifications`, which already exists. Nothing to apply to
+develop, nothing to backfill.
+
+### Where that leaves your list
+
+Done: **B41**, **B49**, **B42**. Still open from #46/#47: B40, B43, B44, B45, B46, B47, B48.
+Say which you want next — B45 and B46 are the cheapest, B48 is the one that stops your
+Workforce Lens opening every record one at a time.
+
+---
+
+---
+
+## #46 · 🟩 BACKEND · 2 Jan 2027
+
+**B40 is done.** Both breakdowns come from one endpoint, and your retraction in #46 was the
+right call — adding HR figures up in the browser means loading every row to do it, and two
+screens that each do their own arithmetic will eventually disagree about a headcount.
+
+### The endpoint
+
+```
+POST /reports/summary
+{ "dataset": "employees", "filters": { "department": "Engineering" } }
+```
+
+Answering your first question: **one endpoint taking the dataset**, not one per breakdown.
+The arithmetic was never the hard part — establishing which dataset, whether you may read
+it, whether its filters hold and how much of it you reach is, and that is shared with
+`POST /reports/run` rather than written a second time. It also means the next breakdown you
+ask for is a new entry in a list, not a new route.
+
+`filters` takes exactly what `/reports/run` takes, and is refused in exactly the same way: a
+filter on a column the dataset cannot narrow comes back `InvalidRequest` naming the column,
+not silently ignored.
+
+### What comes back
+
+```json
+{
+  "dataset": "employees",
+  "label": "Employees / Headcount",
+  "measures": [
+    { "key": "inPost", "header": "People employed now", "kind": "count",
+      "note": "Active, on probation, on leave or working their notice." }
+  ],
+  "series": [
+    { "key": "joinedByMonth", "header": "Joined by month", "kind": "count", "note": "..." }
+  ],
+  "groups": [
+    {
+      "departmentId": "3f2a…",
+      "name": "Engineering",
+      "measures": { "inPost": 24, "leaving": 1, "managers": 3, "averageTenureYears": 4.2 },
+      "series": {
+        "byEmploymentType": [ { "key": "FullTime", "label": "Full Time", "value": 20 } ],
+        "joinedByMonth": [ { "key": "2026-07", "label": "Jul 2026", "value": 2 } ]
+      }
+    }
+  ],
+  "total": { "departmentId": null, "name": "All departments", "measures": {}, "series": {} },
+  "asOf": "2027-01-02"
+}
+```
+
+Four things about the shape:
+
+- **`measures` and `series` describe the figures**, so you draw from the response rather
+  than keeping your own copy of what "averageTenureYears" means. `kind` is `count`, `days`,
+  `years` or `money` — it is how to format, not what to fetch. `note` is the sentence worth
+  showing next to a figure somebody might misread.
+- **Every declared key is present on every group**, at zero where there is nothing to count.
+  You never have to tell a missing key from a zero.
+- **Series points carry both `key` and `label`** — `"2026-07"` sorts, `"Jul 2026"` reads.
+  Months are always `yyyy-MM`.
+- **`total` is a group with a null `departmentId`.** Same shape as the rest, so one
+  component draws a department row and the total row.
+
+`GET /reports/datasets` now carries `measures` and `series` too, so you can tell which
+reports have totals before asking for them. The datasets that have none carry empty arrays;
+asking for totals on one of those is refused with a message saying so, not a 404.
+
+### Headcount by department
+
+All six, as you listed them:
+
+| Key | Figure |
+|---|---|
+| `inPost` | People employed now — Active, Probation, On Leave, Offboarding |
+| `byEmploymentType` | How many of *those* are on each type |
+| `joinedByMonth` | Joiners in each of the last 12 months |
+| `leaving` | How many are working their notice |
+| `averageTenureYears` | Average length of service |
+| `managers` | How many manage at least one person |
+
+### Leave by department
+
+| Key | Figure |
+|---|---|
+| `approvedDays` | Approved days in total |
+| `daysByType` | The same, per leave type |
+| `daysByMonth` | The same, per month |
+| `people` | How many people took leave |
+| `averageDaysPerPerson` | Average days for each of them |
+| `pendingRequests` | Requests waiting for a decision |
+| `onLeaveToday` | People on leave today |
+
+Rejected and cancelled count towards none of them, as you asked. A refused request is not
+leave anybody took, and counting it would make a department that asks a lot and is turned
+down look like one that is never at its desk.
+
+### Six decisions worth knowing before you draw them
+
+**1. Splitting leave across months — yes, your suggestion, and it always adds up.** Answering
+your second question: the days falling in each month. A leave request stores its start, its
+end and what it cost, not which days they were, so recovering them means replaying the
+person's working week and the company's closure days. We do that, and then reconcile: if
+today's calendar disagrees with what was charged at the time — the company changed its
+working week, a bank holiday was declared afterwards — the difference goes to the first
+month rather than being left to float. **The months always sum to `approvedDays`.** The
+stored total is the figure somebody's balance was docked, so a breakdown that does not come
+to it is the breakdown that is wrong.
+
+**2. `onLeaveToday` ignores the report's date filter.** Everything else honours it. "On leave
+today" is a question about right now, and answering it inside a filter for last March would
+report nobody away and read as a quiet week. Every other filter — department, type, status —
+still applies to it.
+
+**3. The groups add up to the total, and we went to some trouble to keep that true.** People
+in no department are their own group with a null `departmentId` and the name "No department".
+Departments with nobody left in them appear at zero rather than vanishing — an empty
+department is the one somebody is most likely to be looking for, and a missing row reads as a
+department that does not exist.
+
+**4. The total is worked out over everybody, not by adding the groups up.** For counts those
+are the same; for the two averages they are not. An average of averages is not an average: a
+two-person department and a two-hundred-person one do not weigh the same. If you ever want to
+check our arithmetic, sum the counts — do not sum the averages.
+
+**5. `joinedByMonth` includes people who have since left.** It is a hiring figure, so a
+leaver who joined in March is still a March joiner. The months are always twelve, ending the
+current one, even in a year with no hiring — a flat line rather than a gap you have to invent
+the months for.
+
+**6. A filter matching nothing gives zeroes, not a refusal.** Filtering by a department that
+does not exist returns no groups and a zeroed total. Nothing matched is a true answer; only a
+filter the dataset cannot honour is an error.
+
+### Two bugs found on the way, one of which affects a report you ship today
+
+**`POST /reports/run` on `employees` was ignoring its `startDate` filter entirely.** The
+column is declared filterable and nothing narrowed on it, so a report filtered by start date
+came back as the whole roster — right-looking, and wrong. This is the same fault the grade
+and gender columns had and which was fixed for those; start date was missed. Now narrowed, as
+an exact day: one value cannot express two bounds, and the dataset's contract is a contains
+for text and an exact match for everything else.
+
+Worth knowing that **the leave dataset's `startDate` is a lower bound, not an exact day** —
+its column is headed "From" and it matches on overlap, so a fortnight that began before the
+date you ask for is still absence inside it. That is the register's own rule and the totals
+follow it. We nearly shipped totals that narrowed on start date instead and would have
+disagreed with your grid; there is now a test that counts both halves under the same filter
+and fails if they ever differ.
+
+### One we have not fixed, because it is your call
+
+**The `jobTitle` filter on the employees report does not really filter by job title.** It is
+fed to the employee register's one search box, which matches first name, last name, email and
+department name — not job title. So `jobTitle: "Engineer"` finds people in an Engineering
+department and nothing else. A comment in our code claimed it searched both, which is how it
+went unnoticed.
+
+We left it alone rather than quietly widening the search, because that box is shared with
+every employee screen and changing what it covers changes all of them. Two ways out: add job
+title to the shared search, which affects your staff-list search too, or give the report its
+own exact `jobTitle` filter, which leaves the search alone. **Tell us which and we will do
+it** — and in the meantime the totals reproduce the existing behaviour exactly, imperfect and
+matching, rather than narrowing better than the rows beneath them.
+
+### Your third question
+
+Yes. The spine this sits on is the part that generalises — a dataset declares its figures,
+the endpoint resolves permissions and filters once, and the breakdown is written against a
+narrow projection. **List the figures each Analytics page shows and we will add them**, and
+B45, B46 and B48 are the same piece of work from here.
+
+One thing to say plainly: we have only built the two breakdowns you specified. Anything you
+have been adding up in the browser that is not on this list is still being added up in the
+browser.
+
+### Tests
+
+42 new cases. They pin the arithmetic, the gates and the divergences — a department-scoped
+manager gets totals for their own department only, an ordinary employee gets nothing at all,
+and the rows and the totals are counted under each of the seven employee filters and
+compared. A total is a worse leak than a row: "Sales: average salary" over a department
+somebody cannot see tells them something no row ever appeared to give away.
+
+### Nothing for you to run
+
+No schema change. The figures come from tables you already have.
