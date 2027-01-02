@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Motee.Application.Attendance;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Employees;
@@ -1513,5 +1514,413 @@ public class ChangeRequestServiceTests(PostgresFixture fixture)
         ChangeRequestDto only = Assert.Single(await Service(provider).MineAsync());
 
         Assert.Equal(_benId, only.EmployeeId);
+    }
+
+    // ── asking to work different hours ───────────────────────────────────────
+    //
+    // The hours somebody is held to are not a field and not a list: there is exactly one
+    // set per person and it is a week of start and end times, so a request about it names
+    // no row and carries a whole pattern. It rides the same queue as everything else here
+    // because it is the same thing to whoever decides it — and approving writes the hours,
+    // which is the only way the answer reaches attendance.
+
+    private static IWorkScheduleService Schedules(ServiceProvider provider) =>
+        Resolve<IWorkScheduleService>(provider);
+
+    private static Dictionary<string, WorkingHoursDto> SchoolRun() =>
+        new(StringComparer.Ordinal)
+        {
+            ["monday"] = new() { Start = new TimeOnly(7, 30), End = new TimeOnly(15, 30) },
+            ["tuesday"] = new() { Start = new TimeOnly(7, 30), End = new TimeOnly(15, 30) },
+            ["wednesday"] = new() { Start = new TimeOnly(7, 30), End = new TimeOnly(15, 30) },
+            ["thursday"] = new() { Start = new TimeOnly(7, 30), End = new TimeOnly(15, 30) },
+            ["friday"] = new() { Start = new TimeOnly(7, 30), End = new TimeOnly(15, 30) },
+        };
+
+    private static async Task<Guid> PatternAsync(ServiceProvider provider, string name)
+    {
+        WorkScheduleResult created = await Schedules(provider).CreateAsync(
+            new WorkScheduleRequest
+            {
+                Name = name,
+                Days = new Dictionary<string, WorkingHoursDto>(StringComparer.Ordinal)
+                {
+                    ["monday"] = new() { Start = new TimeOnly(14, 0), End = new TimeOnly(22, 0) },
+                    ["tuesday"] = new() { Start = new TimeOnly(14, 0), End = new TimeOnly(22, 0) },
+                },
+                BreakMinutes = 30,
+            });
+
+        Assert.True(created.Succeeded, created.Outcome.ToString());
+
+        return created.Schedule!.Id;
+    }
+
+    [SkippableFact]
+    public async Task SomebodyCanAskForHoursOfTheirOwnAndApprovingWritesThem()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload
+                {
+                    Days = SchoolRun(),
+                    BreakMinutes = 30,
+                    GraceMinutes = 5,
+                },
+                Reason = "The school run. I can start at half seven and finish earlier.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+        Assert.Equal("Change a working pattern", raised.Request!.Label);
+
+        // Still on the company default. A request is a request.
+        Assert.True((await Schedules(provider).EffectiveForAsync(_adaId))!.IsDefault);
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request.Id, Viewer.Everything)).Succeeded);
+
+        // And now attendance judges them by it, which is the whole point of asking.
+        WorkScheduleDto effective = (await Schedules(provider).EffectiveForAsync(_adaId))!;
+
+        Assert.Equal(_adaId, effective.OwnerEmployeeId);
+        Assert.Equal(37.5m, effective.WeeklyHours);
+        Assert.Equal(5, effective.GraceMinutes);
+    }
+
+    [SkippableFact]
+    public async Task OrToBeMovedOntoOneOfTheCompanysPatterns()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid lateShift = await PatternAsync(provider, "Late Shift");
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload { WorkScheduleId = lateShift },
+                Reason = "I would rather be on the late shift.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything)).Succeeded);
+
+        Assert.Equal(lateShift, (await Schedules(provider).EffectiveForAsync(_adaId))!.Id);
+    }
+
+    // The list the form offers. Reachable without the attendance module, because an
+    // employee choosing between shifts should not need the screen that configures them.
+    [SkippableFact]
+    public async Task TheChoicesAreTheCompanysActivePatterns()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid lateShift = await PatternAsync(provider, "Late Shift");
+
+        await Schedules(provider).SaveOwnHoursAsync(
+            _benId,
+            new OwnHoursRequest { Days = SchoolRun(), BreakMinutes = 30 },
+            Viewer.Everything);
+
+        IReadOnlyList<WorkScheduleDto> choices = await Schedules(provider).ChoicesAsync();
+
+        Assert.Contains(choices, schedule => schedule.Id == lateShift);
+        Assert.Contains(choices, schedule => schedule.IsDefault);
+
+        // Ben's own hours are not something Ada may ask to be put on.
+        Assert.DoesNotContain(choices, schedule => schedule.OwnerEmployeeId is not null);
+    }
+
+    // Asking for the late shift and for half past seven on Mondays is two requests.
+    // Picking one of them on their behalf is worse than telling them to ask again.
+    [SkippableFact]
+    public async Task AskingForBothAPatternAndTheirOwnHoursIsRefusedAtApproval()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid lateShift = await PatternAsync(provider, "Late Shift");
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload
+                {
+                    WorkScheduleId = lateShift,
+                    Days = SchoolRun(),
+                },
+                Reason = "Either of these.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        ChangeRequestResult approved = await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything);
+
+        Assert.False(approved.Succeeded);
+        Assert.Equal(ChangeRequestOutcome.RecordRefused, approved.Outcome);
+
+        // Left pending rather than marked approved, like every other refused apply:
+        // there is a decision still to make.
+        ActAs(provider, _adaUserId);
+
+        Assert.Equal(
+            ChangeRequestStatus.Pending,
+            Assert.Single(
+                await Service(provider).MineAsync(),
+                row => row.Id == raised.Request.Id).Status);
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Schedules(provider).EffectiveForAsync(_adaId))!.IsDefault);
+    }
+
+    // The same rules a pattern saved by HR is held to. Hours nothing can judge a punch
+    // against must not get in through an approval either.
+    [SkippableFact]
+    public async Task HoursThatWouldNotBeAcceptedFromHrAreNotAcceptedHere()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload
+                {
+                    Days = SchoolRun(),
+
+                    // Longer than the shift it is taken from.
+                    BreakMinutes = 600,
+                },
+                Reason = "A long lunch.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).ApproveAsync(raised.Request!.Id, Viewer.Everything)).Outcome);
+
+        Assert.True((await Schedules(provider).EffectiveForAsync(_adaId))!.IsDefault);
+    }
+
+    [SkippableFact]
+    public async Task AskingForAPatternThatDoesNotExistIsRefusedAtApproval()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload { WorkScheduleId = Guid.NewGuid() },
+                Reason = "That one.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).ApproveAsync(raised.Request!.Id, Viewer.Everything)).Outcome);
+    }
+
+    // Nobody may ask to be put on somebody else's hours, whatever id they type. Those
+    // hours belong to one person, and a second person on them would be held to a pattern
+    // that changes whenever the first one's does.
+    [SkippableFact]
+    public async Task NorForSomebodyElsesOwnHours()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid bensHours = (await Schedules(provider).SaveOwnHoursAsync(
+            _benId,
+            new OwnHoursRequest { Days = SchoolRun(), BreakMinutes = 30 },
+            Viewer.Everything)).Schedule!.Id;
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload { WorkScheduleId = bensHours },
+                Reason = "The same as Ben.",
+            });
+
+        Assert.True(raised.Succeeded, $"{raised.Outcome} {raised.Reason}");
+
+        ActAs(provider, _hrUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).ApproveAsync(raised.Request!.Id, Viewer.Everything)).Outcome);
+
+        Assert.True((await Schedules(provider).EffectiveForAsync(_adaId))!.IsDefault);
+
+        // And Ben still has his.
+        Assert.Equal(bensHours, (await Schedules(provider).EffectiveForAsync(_benId))!.Id);
+    }
+
+    // One open request per row, which for a work pattern means one per person: there is
+    // one set of hours, so a second request is the same decision twice and the second
+    // approval would quietly undo the first.
+    [SkippableFact]
+    public async Task OnlyOneRequestAboutTheirHoursMayBeOpenAtATime()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        RaiseRecordChangeRequest asking = new()
+        {
+            Kind = ProfileRecordKind.WorkPattern,
+            Action = ProfileRecordAction.Change,
+            Record = new ProfileRecordPayload { Days = SchoolRun(), BreakMinutes = 30 },
+            Reason = "The school run.",
+        };
+
+        Assert.True((await Service(provider).RaiseRecordAsync(asking)).Succeeded);
+
+        Assert.Equal(
+            ChangeRequestOutcome.AlreadyPending,
+            (await Service(provider).RaiseRecordAsync(asking)).Outcome);
+
+        // Ben asking is not Ada asking twice.
+        ActAs(provider, _benUserId);
+
+        Assert.True((await Service(provider).RaiseRecordAsync(asking)).Succeeded);
+    }
+
+    // A work pattern is always a change, never an addition or a removal. Nobody starts
+    // with no hours, and nobody may ask to have none — clearing them is HR putting
+    // somebody back on a shared pattern, which is not this.
+    [SkippableTheory]
+    [InlineData(ProfileRecordAction.Add)]
+    [InlineData(ProfileRecordAction.Remove)]
+    public async Task NobodyMayAskToHaveNoHoursAtAll(ProfileRecordAction action)
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        Assert.Equal(
+            ChangeRequestOutcome.RecordRefused,
+            (await Service(provider).RaiseRecordAsync(new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = action,
+                Record = new ProfileRecordPayload { Days = SchoolRun() },
+                Reason = "No hours for me.",
+            })).Outcome);
+    }
+
+    // Rejecting leaves the hours alone. Obvious, and worth pinning: the apply and the
+    // decision are one write, so a bug that applied on the way past would be invisible.
+    [SkippableFact]
+    public async Task RejectingLeavesTheirHoursAsTheyWere()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        ActAs(provider, _adaUserId);
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload { Days = SchoolRun(), BreakMinutes = 30 },
+                Reason = "The school run.",
+            });
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider).RejectAsync(
+            raised.Request!.Id, "Not while we are short on the early shift.", Viewer.Everything))
+            .Succeeded);
+
+        Assert.True((await Schedules(provider).EffectiveForAsync(_adaId))!.IsDefault);
+        Assert.Null(await Schedules(provider).OwnHoursAsync(_adaId, Viewer.Everything));
+    }
+
+    // Somebody already on their own hours asking for different ones. The rewrite, not a
+    // second set: the one-per-person rule would refuse the second, and the employee would
+    // be told their approved request failed for a reason nobody could explain.
+    [SkippableFact]
+    public async Task AskingAgainLaterRewritesTheHoursTheyAlreadyHave()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid first = (await Schedules(provider).SaveOwnHoursAsync(
+            _adaId,
+            new OwnHoursRequest { Days = SchoolRun(), BreakMinutes = 30 },
+            Viewer.Everything)).Schedule!.Id;
+
+        ActAs(provider, _adaUserId);
+
+        Dictionary<string, WorkingHoursDto> shorter = SchoolRun();
+        shorter.Remove("friday");
+
+        ChangeRequestResult raised = await Service(provider).RaiseRecordAsync(
+            new RaiseRecordChangeRequest
+            {
+                Kind = ProfileRecordKind.WorkPattern,
+                Action = ProfileRecordAction.Change,
+                Record = new ProfileRecordPayload { Days = shorter, BreakMinutes = 30 },
+                Reason = "Dropping Fridays.",
+            });
+
+        ActAs(provider, _hrUserId);
+
+        Assert.True((await Service(provider)
+            .ApproveAsync(raised.Request!.Id, Viewer.Everything)).Succeeded);
+
+        WorkScheduleDto effective = (await Schedules(provider).EffectiveForAsync(_adaId))!;
+
+        Assert.Equal(first, effective.Id);
+        Assert.Equal(30m, effective.WeeklyHours);
     }
 }

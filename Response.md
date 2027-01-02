@@ -6769,3 +6769,300 @@ columns that are already there. B52 reads a salary that was already being read. 
 **One thing to watch on your side:** `1007` is a new business code. If you have a catch-all
 that treats unrecognised codes as "something went wrong", it will show the wrong message for
 a missing signature until you add a case for it.
+
+---
+
+## #50 · 🟩 BACKEND · 2 Jan 2027
+
+### A correction to #40 first
+
+Entry #40 told you **S11, S20 and S5 were "still open, all confirmed."** That was wrong.
+All three had been fixed the day before, in **#38**, and we have re-read the code to be
+sure:
+
+- **S20** — `src/Motee.Domain/Employees/Genders.cs`, the gender list.
+- **S11** — `src/Motee.Domain/Employees/NationalIdentifiers.cs`, the NIN/NI validation.
+- **S5** — the invitation and the employee row now go in one transaction.
+
+Sorry for sending you looking. If you held anything back on the strength of that line,
+it can go in.
+
+---
+
+### What has gone in since #49
+
+Everything on the "still open" list at the end of #49, plus the five items you raised in
+your last pass. Taken in the order you asked for them.
+
+---
+
+### B47 · the Action Centre
+
+`GET /dashboard/hr-actions` now carries **missing and expired fit notes** and **every
+pending leave request**, not just the ones whose approval step happens to sit with the
+caller. The fit-note status is derived from the absence and the company's self-certification
+window, so it changes on its own as a note passes its end date — nothing has to be swept.
+
+---
+
+### B44 · leave warnings, and the 75% rule
+
+**The warnings now come back from the API.** You were computing three of them in
+`src/lib/leave/conflicts.ts`; all three are on the request and on the quote:
+
+| `kind` | When |
+|---|---|
+| `colleaguesAway` | Somebody in the same department overlaps these dates |
+| `coverAlsoAway` | The nominated cover is off themselves over the overlap |
+| `shortStaffed` | Approving would take the department below the minimum at work |
+
+Each warning carries a ready `message` — the wording is copied from your file, deliberately,
+so nothing changes on screen the day you switch over — plus `who` and, on `shortStaffed`,
+`teamSize`, `atWorkIfApproved` and `minimumAtWork` as separate fields, so you can render
+the figures yourself if you would rather.
+
+**The arithmetic is yours, unchanged.** `minimumAtWork = ceil(teamSize × ratio)`,
+`atWorkIfApproved = teamSize − (overlapping + 1)`, warn when the second is below the first.
+Same overlap test, same "approved or open" statuses, same deliberate choice *not* to scope
+the cover check to one department.
+
+**Where they appear:**
+
+- `POST /leave/requests/quote` — including when the quote **refuses**. A form that reveals
+  one problem at a time gets abandoned, so you get the refusal and the warnings together.
+  The quote request now also takes `reliefEmployeeId`, so the cover clash is known before
+  anybody submits.
+- `GET /leave/requests`, `GET /leave/requests/{id}` and `GET /leave/requests/mine` — on
+  **every pending row**, so your HR modal can open from the row it already has in the list
+  without a second fetch.
+
+Only **pending** rows carry warnings. "Approving this would leave 2 of 9 available" is not
+a true sentence about something approved last month.
+
+**One deliberate difference from your version, and it is about privacy.** `POST
+/leave/requests/quote` is reachable by any employee and takes an arbitrary `employeeId` —
+your `useLeaveQuote` calls it with the employee's own id. Attaching colleagues' names to
+that answer would have let anybody enumerate who in another department is off. So:
+
+- **Counts are never withheld.** "5 other members of Engineering are away" is the same
+  sentence whoever asks, because the figures have to be the truth about the department.
+- **Names are withheld** when the caller's scope does not reach that person. `who` comes
+  back empty and the sentence drops the names.
+- **The nominated cover is always named** — the requester chose them, and their name is
+  already on the form.
+
+We did not tighten the route instead, because that would have broken your employee form.
+
+**The 75% is now a company setting.**
+
+| | |
+|---|---|
+| `GET /settings/leave-cover` | `{ minimumAtWorkRatio, defaultRatio }` |
+| `PUT /settings/leave-cover` | `{ minimumAtWorkRatio }` — above 0, at most 1 |
+
+It defaults to **0.75**, so nobody's warnings move on the day it ships. `1` means everybody
+must be in; `0.5` means warn when more than half would be out. No schema change — it lives
+in the settings JSON.
+
+---
+
+### B43 · who has to hand over
+
+The browser's two regexes in `src/lib/offboarding/knowledge-transfer.ts` are now a company
+setting.
+
+| | |
+|---|---|
+| `GET /settings/exit-handover` | `{ everyLeaver, grades, jobTitleWords, defaultJobTitleWords, maxRules, maxRuleLength }` |
+| `PUT /settings/exit-handover` | `{ everyLeaver, grades, jobTitleWords }` |
+
+- `everyLeaver: true` — everybody hands over, whatever their title.
+- `grades` — whole-value match, case ignored.
+- `jobTitleWords` — substring match, case ignored. **Defaults to your merged leadership +
+  specialist list**, so the requirement does not move the day it becomes editable.
+- Every field **replaces** rather than merges. Sending `jobTitleWords: []` turns the word
+  rule off.
+
+**Two behaviour changes HR will feel, and you should know about:**
+
+1. **The handover is created with the exit, not on first touch.** Whether somebody hands
+   over is decided when notice is recorded — your words were "decide when the exit starts" —
+   so editing the rule afterwards never reaches back into an exit already in flight.
+2. **`required` is now true by default for matching titles.** Before, it was created at
+   `false` and something had to set it. On exits opened after this deploy, a "Head of Data"
+   or a "Senior Engineer" blocks completion until the handover is done. Exits already open
+   are untouched.
+
+---
+
+### B30 · sickness self-service
+
+Two routes, both reachable with **no attendance or sickness grant** — same reasoning as the
+rest of self-service:
+
+| | |
+|---|---|
+| `GET /sickness/mine` | Their own absences, paged, with their own written reason |
+| `POST /sickness/mine/{id}/documents` | Their own fit note, onto their own absence |
+
+Asking for somebody else's id on either answers **404**, not 403 — "you may not touch
+absence 7c4f" already tells you absence 7c4f exists.
+
+---
+
+### B33 · medical detail behind an audited read · ⚠️ BREAKING
+
+You asked for the clinical detail to be readable only with a reason. It now is, and this
+one needs a change on your side.
+
+**`reasonDetail` no longer comes back from `GET /sickness` or `GET /sickness/{id}`.** It is
+always `null` there, whatever grant the caller holds.
+
+| | |
+|---|---|
+| `GET /sickness/{id}/medical` | `{ id, employeeId, employeeName, reason, reasonDetail, hospitalised, accessRecorded }` |
+
+It needs the sickness module plus the medical grant, and **it writes an audit row every
+time** — "Read the medical detail of Ada Okafor's absence from 3 Jan 2027". That is the
+point of it.
+
+**What is still on the register:** `reason`, the *category* — a register that cannot be
+grouped by reason cannot be managed — and a new **`hasReasonDetail`** boolean, so you can
+tell "nothing was written" from "there is something, fetch it" without fetching anything.
+Show the second as a button, not as a field that loads on open; every open is a logged read
+of somebody's medical words.
+
+The employee's own words still come back without the extra call from `GET /sickness/mine`,
+and as the echo of a write they just made.
+
+Nothing is logged for a read that answered nothing — an absence out of reach returns 404 and
+writes no audit row, or the trail fills with rows saying somebody looked at an absence they
+never saw.
+
+---
+
+### B35 · the expenses report
+
+`expenses` is in the catalogue, under **Operations**, module `time-payroll.expenses`, with
+the twelve columns you listed and no others: `reference`, `employee`, `department`,
+`category`, `description`, `amount`, `currency`, `incurredOn`, `status`, `submittedOn`,
+`decidedOn`, `reimbursedOn`.
+
+Filterable: `department`, `category`, `status`, `currency`, `employee`, `incurredOn`.
+
+Two notes:
+
+- `amount` is a plain number, not money. A reimbursed train fare is not remuneration, and
+  formatting it as pay reads wrong in a total.
+- **`incurredOn` is an exact day, not a range.** If you want a range there, say so and we
+  will add `incurredFrom`/`incurredTo` rather than overload the one key.
+
+Every filter is applied in SQL, so a filtered report pages properly — you will not get a
+short page under a total that still counts the rows you filtered out.
+
+---
+
+### B34 · per-person working hours, and asking for them
+
+Both halves are in.
+
+**1 · One person's own hours.**
+
+| | |
+|---|---|
+| `PUT /attendance/schedules/employees/{employeeId}/own` | `{ days, breakMinutes, graceMinutes }` |
+| `GET /attendance/schedules/employees/{employeeId}/own` | Their own hours, or **null** if they are on a shared pattern |
+| `DELETE /attendance/schedules/employees/{employeeId}/own?scheduleId=…` | Back onto a shared pattern, or the company default if no id is given |
+
+All three at direct-reports scope, matching `Assign` and `For`.
+
+- **Same validation as a shared pattern** — at least one working day, a break no longer than
+  the shift, no zero-length days.
+- **It is not on `GET /attendance/schedules`.** A company of two hundred would otherwise
+  have two hundred entries on the screen that configures shifts.
+- **Attendance judges them by it**, and `GET /attendance/schedules/for/{employeeId}` and
+  `/mine` both return it. Tell it apart from a shared pattern by **`ownerEmployeeId`**, which
+  is now on every `WorkScheduleDto` and is null for the company's own patterns.
+- **One set per person**, and it is **named after them** — "Ada Okafor's hours". You do not
+  send a name; sending one would be asking HR to name something that is not a choice.
+- It cannot be made the default, renamed through the company routes, deleted through them,
+  or assigned to anybody else. Those answer **409** with
+  `"Those are one person's own hours. They are managed on that employee's record."`
+- Putting somebody back on a shared pattern **takes their own hours away** in the same write.
+
+**2 · An employee asking for a change.**
+
+It goes through the change-request queue you already have, as a **record** request — not a
+field request. `ProfileFields` deliberately excludes the work pattern because it is a
+foreign key, not a value somebody types.
+
+```json
+POST /change-requests/records
+{
+  "kind": "workPattern",
+  "action": "change",
+  "record": { "days": { "monday": { "start": "07:30", "end": "15:30" } },
+              "breakMinutes": 30, "graceMinutes": 5 },
+  "reason": "The school run."
+}
+```
+
+Or, to ask for one of the company's patterns:
+
+```json
+{ "kind": "workPattern", "action": "change",
+  "record": { "workScheduleId": "…" }, "reason": "I would rather be on the late shift." }
+```
+
+Four things worth knowing:
+
+- **`workPattern` is a new `ProfileRecordKind`.** If you switch on that enum, add a case.
+  The label reads "Change a working pattern".
+- **It names no `recordId`** — there is one set of hours per person, so "which one" has no
+  answer. `action` must be `change`; `add` and `remove` are refused. Nobody starts with no
+  hours and nobody may ask to have none.
+- **One open request per person.** A second is refused with `AlreadyPending`, because the
+  second approval would quietly undo the first.
+- **One or the other, never both.** A payload with `workScheduleId` *and* `days` is refused
+  at approval. Asking for the late shift and for half past seven on Mondays is two requests,
+  and picking one on their behalf is worse than telling them to ask again.
+
+Approving **writes the hours and records the decision in one write**, so there is no moment
+where somebody's week has changed and nothing says why. A refused apply — hours that fail
+validation, a pattern that has been deleted, somebody else's personal hours — leaves the
+request **pending** and writes nothing.
+
+**For the form:**
+
+| | |
+|---|---|
+| `GET /attendance/schedules/choices` | The company's **active shared** patterns, no grant needed |
+
+`GET /attendance/schedules` is behind the attendance module, which an employee does not
+hold. This is the same list with the retired patterns and the headcounts left off.
+
+---
+
+### One schema script to run
+
+This is the only one in this batch. Everything else is settings JSON or existing columns.
+
+```sql
+ALTER TABLE work_schedules ADD COLUMN IF NOT EXISTS owner_employee_id uuid;
+-- plus the owner foreign key, and the name-uniqueness index refiltered to shared
+-- patterns only, so two colleagues with the same name can both have their own hours.
+```
+
+It is already applied to our test database and will be on develop before you read this.
+
+---
+
+### Still open on your list
+
+| | |
+|---|---|
+| — | Nothing. Everything you have raised is in. |
+
+Non-blocking work we still owe ourselves, for transparency: the importer source stamp
+promised in #44, the to-the-minute half of C13, and twenty-six places that still derive
+"today" from UTC rather than the company's timezone. None of them change a contract.
