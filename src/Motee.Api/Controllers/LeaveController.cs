@@ -71,7 +71,7 @@ public class LeaveController(
     public async Task<IActionResult> Quote(
         LeaveQuoteRequest request,
         CancellationToken cancellationToken) =>
-        Ok<object>(await requests.QuoteAsync(request, cancellationToken));
+        Ok<object>(await requests.QuoteAsync(request, Caller(), cancellationToken));
 
     [HttpPost]
     [ProducesResponseType<LeaveRequestDto>(StatusCodes.Status201Created)]
@@ -145,6 +145,7 @@ public class LeaveController(
     {
         LeaveRequestOutcome.NotFound => MoteeStatusCodes.NotFound,
         LeaveRequestOutcome.NoEmployeeRecord => MoteeStatusCodes.Forbidden,
+        LeaveRequestOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
 
         // Everything else is the caller asking for something the rules do not allow, not
         // a server problem — so they are all 4xx and the message carries the detail.
@@ -164,6 +165,8 @@ public class LeaveController(
             "This account has no employee record, so it has no leave of its own.",
         LeaveRequestOutcome.UnknownLeaveType => "That kind of leave is not available.",
         LeaveRequestOutcome.NoPolicy => "No policy is configured for that kind of leave.",
+        LeaveRequestOutcome.SignatureRequired =>
+            "This leave request has to be signed before it can be submitted.",
         LeaveRequestOutcome.InvalidDates => "Those dates are not a valid range.",
         LeaveRequestOutcome.NoWorkingDays =>
             "You are not down to work on any day in that range.",

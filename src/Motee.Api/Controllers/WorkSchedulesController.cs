@@ -48,6 +48,16 @@ public class WorkSchedulesController(
             : Ok(schedule);
     }
 
+    // What they may ask to be moved onto, for the form that raises the request.
+    //
+    // Ungated for the same reason as /mine: an employee choosing between "Standard" and
+    // "Late shift" should not need the screen that configures either.
+    [HttpGet("choices")]
+    [RequiresEmployee]
+    [ProducesResponseType<IReadOnlyList<WorkScheduleDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Choices(CancellationToken cancellationToken) =>
+        Ok(await schedules.ChoicesAsync(cancellationToken));
+
     [HttpGet("{id:guid}")]
     [ProducesResponseType<WorkScheduleDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
@@ -147,6 +157,69 @@ public class WorkSchedulesController(
             : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
     }
 
+    // ── one person's own hours ──────────────────────────────────────────────
+
+    // B34. Hours for one person, without a pattern on the company's list.
+    //
+    // The only way to give somebody different hours was to create a shared pattern for
+    // them, so a company with four part-timers had a list of patterns that was a list of
+    // employees. Same rules as a shared pattern, same narrowing as assigning one: a
+    // manager may set their own team's hours and nobody else's.
+    [HttpPut("employees/{employeeId:guid}/own")]
+    [ProducesResponseType<WorkScheduleDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(
+        Module, PermissionAction.Edit, MinimumScope = DataScopeKind.DirectReports)]
+    public async Task<IActionResult> SaveOwnHours(
+        Guid employeeId,
+        OwnHoursRequest request,
+        CancellationToken cancellationToken)
+    {
+        WorkScheduleResult result = await schedules.SaveOwnHoursAsync(
+            employeeId, request, Caller(), cancellationToken);
+
+        return result.Succeeded
+            ? Ok(result.Schedule!, "Working hours saved.")
+            : Failure<WorkScheduleDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+    }
+
+    // Their own hours, or nothing when they are on one of the company's patterns.
+    //
+    // Distinct from /for/{employeeId}, which always answers with something: this is how a
+    // profile screen decides between showing a pattern picker and showing the hours.
+    [HttpGet("employees/{employeeId:guid}/own")]
+    [ProducesResponseType<WorkScheduleDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View, MinimumScope = DataScopeKind.DirectReports)]
+    public async Task<IActionResult> OwnHours(Guid employeeId, CancellationToken cancellationToken)
+    {
+        WorkScheduleDto? own = await schedules.OwnHoursAsync(
+            employeeId, Caller(), cancellationToken);
+
+        return own is null
+            ? Failure<WorkScheduleDto>(
+                MoteeStatusCodes.NotFound,
+                "That employee is on one of the company's patterns.")
+            : Ok(own);
+    }
+
+    // Back onto a shared pattern, or onto the company default when none is named. Their
+    // own hours go with them.
+    [HttpDelete("employees/{employeeId:guid}/own")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [RequiresPermission(
+        Module, PermissionAction.Edit, MinimumScope = DataScopeKind.DirectReports)]
+    public async Task<IActionResult> ClearOwnHours(
+        Guid employeeId,
+        [FromQuery] Guid? scheduleId,
+        CancellationToken cancellationToken)
+    {
+        WorkScheduleOutcome outcome = await schedules.ClearOwnHoursAsync(
+            employeeId, scheduleId, Caller(), cancellationToken);
+
+        return outcome == WorkScheduleOutcome.Succeeded
+            ? Ok<object?>(null, "Working hours cleared.")
+            : Failure<object?>(StatusFor(outcome), MessageFor(outcome));
+    }
+
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Delete, MinimumScope = DataScopeKind.All)]
@@ -164,7 +237,8 @@ public class WorkSchedulesController(
         WorkScheduleOutcome.NotFound or WorkScheduleOutcome.EmployeeNotFound =>
             MoteeStatusCodes.NotFound,
         WorkScheduleOutcome.DuplicateName or WorkScheduleOutcome.InUse
-            or WorkScheduleOutcome.IsDefault => MoteeStatusCodes.Conflict,
+            or WorkScheduleOutcome.IsDefault
+            or WorkScheduleOutcome.PersonalSchedule => MoteeStatusCodes.Conflict,
         _ => MoteeStatusCodes.InvalidRequest,
     };
 
@@ -173,6 +247,8 @@ public class WorkSchedulesController(
         WorkScheduleOutcome.NotFound => "Work schedule not found.",
         WorkScheduleOutcome.EmployeeNotFound => "Employee not found.",
         WorkScheduleOutcome.DuplicateName => "A work schedule with that name already exists.",
+        WorkScheduleOutcome.PersonalSchedule =>
+            "Those are one person's own hours. They are managed on that employee's record.",
         WorkScheduleOutcome.NoWorkingDays =>
             "A work schedule needs at least one working day.",
         WorkScheduleOutcome.InvalidHours =>

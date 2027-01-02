@@ -96,7 +96,8 @@ internal sealed class SickPayService(
             Eligible = priced.Basis.Eligible,
             Reason = priced.Basis.Reason,
             Currency = currency,
-            WeeklyEarnings = priced.WeeklyEarnings,
+            WeeklyEarnings = priced.WeeklyEarnings ?? 0m,
+            SalaryOnRecord = priced.WeeklyEarnings is not null,
             Days = days,
             CompanyTotal = days.Sum(day => day.CompanyAmount),
             StatutoryTotal = days.Sum(day => day.StatutoryAmount),
@@ -207,6 +208,13 @@ internal sealed class SickPayService(
                 SchemeName = priced.Basis.Scheme?.Name,
                 DepartmentId = who.DepartmentId,
                 DepartmentName = who.Department,
+
+                // The figure every amount on this line was worked out from, and whether
+                // there was one at all. Without the second, somebody with no salary
+                // recorded is a row of zeroes that reads exactly like a week of unpaid
+                // waiting days — and payroll signs it off.
+                WeeklyEarnings = priced.WeeklyEarnings ?? 0m,
+                SalaryOnRecord = priced.WeeklyEarnings is not null,
                 DaysPaid = days
                     .Where(day => day.StepLabel != SickPay.Unpaid)
                     .Sum(day => day.Portion),
@@ -365,7 +373,7 @@ internal sealed class SickPayService(
         // Rejected and cancelled absences are not absences.
         records = [.. records.Where(record => SicknessLifecycle.Counts(record.ApprovalStatus))];
 
-        decimal weekly = await EarningsAsync(employeeId, anchor, cancellationToken);
+        decimal? weekly = await EarningsAsync(employeeId, anchor, cancellationToken);
 
         SickPayRun run = SickPay.Walk(new SickPayRequest
         {
@@ -378,7 +386,9 @@ internal sealed class SickPayService(
             AsOf = asOf,
             WorkingDays = basis.WorkingDays,
             Holidays = await entitlements.PublicHolidaysAsync(lookback, asOf, cancellationToken),
-            WeeklyEarnings = weekly,
+            // Nothing on record prices every day at nothing; the walk does not need to
+            // know the difference, and SalaryOnRecord carries it to whoever does.
+            WeeklyEarnings = weekly ?? 0m,
             StatutoryRates = await RatesForWalkAsync(cancellationToken),
             Eligible = basis.Eligible,
             IneligibleBecause = basis.Reason,
@@ -398,7 +408,11 @@ internal sealed class SickPayService(
     // Derived from the salary history rather than from a stored current figure, for the
     // same reason the compensation screen is: a raise signed off in April to start in July
     // must not price a May absence.
-    private async Task<decimal> EarningsAsync(
+    // Null means nothing is on record to price from, which is not the same as a figure
+    // of zero and used to be reported as one. A sick pay line reading "nothing paid"
+    // looks like an answer; "we have no salary for this person" is a different fact and
+    // the only one anybody can act on.
+    private async Task<decimal?> EarningsAsync(
         Guid employeeId,
         DateOnly on,
         CancellationToken cancellationToken)
@@ -423,10 +437,12 @@ internal sealed class SickPayService(
             .FirstOrDefaultAsync(cancellationToken);
 
         // Nothing on record prices every day at nothing, which is visible on the screen
-        // rather than a figure quietly invented from a default.
+        // rather than a figure quietly invented from a default. A starting salary that is
+        // genuinely zero is on record and comes back as zero, which is the distinction
+        // this null is here to keep.
         return starting is decimal salary
             ? SickPay.WeeklyFrom(salary, monthly: false)
-            : 0m;
+            : null;
     }
 
     private async Task<IReadOnlyDictionary<Guid, Person>> PeopleAsync(
@@ -524,7 +540,7 @@ internal sealed class SickPayService(
     private Guid? CurrentUser() =>
         Guid.TryParse(requestContext.UserId, out Guid userId) ? userId : null;
 
-    private sealed record Priced(SicknessBasis Basis, SickPayRun Run, decimal WeeklyEarnings);
+    private sealed record Priced(SicknessBasis Basis, SickPayRun Run, decimal? WeeklyEarnings);
 
     private sealed record Person(
         string Name,

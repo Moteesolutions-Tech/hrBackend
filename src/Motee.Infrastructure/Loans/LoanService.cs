@@ -300,6 +300,19 @@ internal sealed class LoanService(
             },
             cancellationToken);
 
+        // Refused before the row exists, so nothing is saved. This used to collapse every
+        // failure into "no chain configured" and answer 201 either way, which meant a
+        // company that had turned on "the borrower must sign" got unsigned loans on the
+        // register and the borrower was never told to sign.
+        if (!started.Succeeded && ApprovalStartFailures.SubmitterCanFix(started.Outcome))
+        {
+            return LoanResult.Failed(
+                ApprovalStartFailures.NeedsSignature(started.Outcome)
+                    ? LoanOutcome.SignatureRequired
+                    : LoanOutcome.CouldNotStartApproval,
+                started.Reason);
+        }
+
         // A company with no loan chain configured still has to be able to keep
         // a register: the loan is recorded and decided by hand instead. What
         // must not happen is the request vanishing because a template is

@@ -429,9 +429,15 @@ internal sealed class VacancyService(
         else
         {
             // The chain exists but could not run — nobody to ask, which happens
-            // when a step resolves to somebody with no account. The draft is left
-            // exactly as it was rather than half-submitted.
-            return VacancyResult.Failed(VacancyOutcome.CouldNotStartApproval);
+            // when a step resolves to somebody with no account, or a declaration the
+            // sender was asked for and did not give. The draft is left exactly as it
+            // was rather than half-submitted, and the reason says which, because one
+            // of those two the sender can fix and the other they cannot.
+            return VacancyResult.Failed(
+                ApprovalStartFailures.NeedsSignature(chain.Outcome)
+                    ? VacancyOutcome.SignatureRequired
+                    : VacancyOutcome.CouldNotStartApproval,
+                chain.Reason);
         }
 
         vacancy.UpdatedAt = now;

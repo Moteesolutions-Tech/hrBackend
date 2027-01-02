@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Auth;
 using Motee.Application.Leave;
 using Motee.Application.Organisation;
+using Motee.Domain.Authorization;
 using Motee.Domain.Employees;
 using Motee.Infrastructure.Persistence;
 using Motee.Tests.Alerts;
@@ -132,7 +133,7 @@ public class HolidayEditTests(PostgresFixture fixture)
                 LeaveTypeId = _annualTypeId,
                 StartDate = RangeStart,
                 EndDate = RangeEnd,
-            });
+            }, Viewer.Everything);
 
         return quote.TotalDays;
     }
@@ -277,7 +278,7 @@ public class HolidayEditTests(PostgresFixture fixture)
                 LeaveTypeId = _annualTypeId,
                 StartDate = RangeStart,
                 EndDate = RangeEnd,
-            });
+            }, Viewer.Everything);
 
         // The form explains why ten calendar days cost six. Listing a day that was
         // charged for would make that explanation wrong.

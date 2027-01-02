@@ -1136,7 +1136,7 @@ public class LeaveRequestTests(PostgresFixture fixture)
             LeaveTypeId = _annualTypeId,
             StartDate = monday,
             EndDate = monday.AddDays(4),
-        });
+        }, Viewer.Everything);
 
         Assert.Empty(quote.Problems);
         Assert.Equal(5m, quote.TotalDays);
@@ -1166,7 +1166,7 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 LeaveTypeId = _annualTypeId,
                 StartDate = monday,
                 EndDate = monday.AddDays(11),
-            });
+            }, Viewer.Everything);
 
         // One weekend falls inside a twelve-day range.
         Assert.Equal(2, quote.NonWorkingDays.Count);
@@ -1196,7 +1196,7 @@ public class LeaveRequestTests(PostgresFixture fixture)
                 LeaveTypeId = _annualTypeId,
                 StartDate = monday,
                 EndDate = monday.AddDays(4),
-            });
+            }, Viewer.Everything);
 
         Assert.Equal(3m, quote.TotalDays);
 

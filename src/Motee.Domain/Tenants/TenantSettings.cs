@@ -1,3 +1,5 @@
+using Motee.Domain.Leave;
+
 namespace Motee.Domain.Tenants;
 
 // Defaults mirror the wizard's DEFAULT_COMPANY_SETUP, so a tenant that skips a step
@@ -79,4 +81,23 @@ public sealed record TenantSettings
     public int LeaveYearStartMonth { get; init; } = 1;
 
     public int LeaveYearStartDay { get; init; } = 1;
+
+    // The share of a department that has to stay at work, used to warn when approving a
+    // request would leave too few people in.
+    //
+    // A warning and never a refusal: a department of three cannot keep three quarters of
+    // itself at work while anybody is off, and that is a fact about small teams rather
+    // than a reason to refuse their leave.
+    //
+    // The default is the figure the browser had hardcoded, so no company's warnings move
+    // on the day this becomes settable.
+    public decimal MinimumAtWorkRatio { get; init; } = LeaveCoverage.DefaultMinimumAtWorkRatio;
+
+    // Which leavers have to hand over before they go.
+    //
+    // The browser decided this from words in the job title, against a regular expression
+    // nobody could see or change. Read when an exit starts and stored on that exit, so
+    // editing the rule governs the exits opened afterwards rather than reaching back into
+    // one whose last day is Friday.
+    public Offboarding.HandoverPolicy HandoverPolicy { get; init; } = new();
 }

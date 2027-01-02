@@ -3,6 +3,7 @@ using Motee.Application.Approvals;
 using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Offboarding;
+using Motee.Application.Tenancy;
 using Motee.Application.Workflows;
 using Motee.Domain.Approvals;
 using Motee.Domain.Employees;
@@ -15,6 +16,7 @@ namespace Motee.Infrastructure.Offboarding;
 
 internal sealed class OffboardingService(
     MoteeDbContext dbContext,
+    ICurrentTenant currentTenant,
     IRequestContext requestContext,
     ICurrentEmployee currentEmployee,
     Common.AccountDoor accounts,
@@ -293,6 +295,30 @@ internal sealed class OffboardingService(
             UpdatedAt = now,
         };
 
+        // The company's own exit chain, where it has one — asked before anything is
+        // written, so a chain that refuses leaves no exit record, no clearance checklist
+        // and no change to the employee's status. Unwinding those three afterwards is the
+        // alternative, and a half-deleted exit is worse than a refused one.
+        //
+        // The id is made here rather than by the database, so the chain can be raised
+        // against the record before its row exists.
+        ApprovalResult chain = await StartChainAsync(
+            created, request.SignatureFileId, cancellationToken);
+
+        if (!chain.Succeeded && ApprovalStartFailures.SubmitterCanFix(chain.Outcome))
+        {
+            return OffboardingResult.Failed(
+                ApprovalStartFailures.NeedsSignature(chain.Outcome)
+                    ? OffboardingOutcome.SignatureRequired
+                    : OffboardingOutcome.CouldNotStartApproval,
+                chain.Reason);
+        }
+
+        if (chain.Succeeded)
+        {
+            created.ApprovalInstanceId = chain.Approval!.Id;
+        }
+
         dbContext.OffboardingRecords.Add(created);
 
         // The checklist exists from the start rather than on approval: HR begins
@@ -311,6 +337,19 @@ internal sealed class OffboardingService(
             });
         }
 
+        // The handover too, and with it the answer to "does this person hand over", taken
+        // from the company's rule as it stands today. Created here rather than when
+        // somebody first opens the handover tab so the decision belongs to the moment the
+        // exit started — which is what was asked for — and so editing the rule next month
+        // cannot put a gate in front of somebody whose last day is Friday.
+        HandoverPolicy policy = await HandoverPolicyAsync(cancellationToken);
+
+        (OffboardingHandover handover, List<OffboardingHandoverStep> handoverSteps) =
+            NewHandover(created, policy.Applies(employee.JobTitle, employee.Grade), now);
+
+        dbContext.OffboardingHandovers.Add(handover);
+        dbContext.OffboardingHandoverSteps.AddRange(handoverSteps);
+
         // Notice served is a real change to their employment, visible on the employee
         // record rather than only inside this module.
         if (EmployeeLifecycle.CanMove(employee.Status, EmployeeStatus.Offboarding))
@@ -319,12 +358,10 @@ internal sealed class OffboardingService(
             employee.UpdatedAt = now;
         }
 
+        // The workflow that used to fire here now waits for the exit to be approved — see
+        // ExitWorkflow — so a resignation that is refused or withdrawn leaves no tasks
+        // behind for a person who is staying.
         await dbContext.SaveChangesAsync(cancellationToken);
-
-        // The company's own exit chain, where it has one. The workflow that used to fire
-        // here now waits for the exit to be approved — see ExitWorkflow — so a resignation
-        // that is refused or withdrawn leaves no tasks behind for a person who is staying.
-        await StartChainAsync(created, request.SignatureFileId, cancellationToken);
 
         return OffboardingResult.Ok((await GetAsync(created.Id, cancellationToken))!);
     }
@@ -335,14 +372,19 @@ internal sealed class OffboardingService(
     // not be stopped from recording a resignation — it is a fact that has already
     // happened, and the opposite of the salary rule on purpose.
     //
-    // A chain that exists but cannot run is treated the same way, rather than unwinding
-    // the record. Somebody has resigned whatever the workflow screen says.
-    private async Task StartChainAsync(
+    // A chain that exists but cannot run is treated the same way. Somebody has resigned
+    // whatever the workflow screen says, and an administrator is the only person who can
+    // fix a step that resolves to nobody.
+    //
+    // The caller decides, because the one case that is not like the others is a
+    // requirement the person initiating the exit can satisfy — a declaration the company
+    // asked them to sign. That is theirs to fix, now, and letting the exit through on the
+    // manual flow is the bypass the requirement exists to prevent.
+    private async Task<ApprovalResult> StartChainAsync(
         OffboardingRecord record,
         Guid? signatureFileId,
-        CancellationToken cancellationToken)
-    {
-        ApprovalResult chain = await approvals.StartAsync(
+        CancellationToken cancellationToken) =>
+        await approvals.StartAsync(
             new StartApprovalRequest
             {
                 DocumentType = ApprovalDocumentTypes.OffboardingClearance,
@@ -354,16 +396,6 @@ internal sealed class OffboardingService(
                 SignatureFileId = signatureFileId,
             },
             cancellationToken);
-
-        if (!chain.Succeeded)
-        {
-            return;
-        }
-
-        record.ApprovalInstanceId = chain.Approval!.Id;
-
-        await dbContext.SaveChangesAsync(cancellationToken);
-    }
 
     // The reason and the last day, which is what an approver is actually being asked
     // about. Notes are left out: they are HR's working detail and an approval register is
@@ -1023,30 +1055,22 @@ internal sealed class OffboardingService(
 
         DateTimeOffset now = timeProvider.GetUtcNow();
 
-        OffboardingHandover created = new()
-        {
-            Id = Guid.NewGuid(),
-            TenantId = record.TenantId,
-            OffboardingRecordId = record.Id,
+        // An exit opened before handovers existed, or before the rule did. Asked of the
+        // rule as it stands, because the alternative is to leave it off for ever on every
+        // exit already in the register — and these are the exits the company is working
+        // right now.
+        HandoverPolicy policy = await HandoverPolicyAsync(cancellationToken);
 
-            // Not required until somebody says so. A gate that switched itself on would
-            // strand every exit already in flight.
-            Required = false,
-            CreatedAt = now,
-            UpdatedAt = now,
-        };
+        (string? jobTitle, string? grade) = await dbContext.Employees
+            .AsNoTracking()
+            .Where(employee => employee.Id == record.EmployeeId)
+            .Select(employee => new Role(employee.JobTitle, employee.Grade))
+            .FirstOrDefaultAsync(cancellationToken) is Role role
+                ? (role.JobTitle, role.Grade)
+                : (null, null);
 
-        List<OffboardingHandoverStep> steps =
-        [
-            .. Handovers.Standard.Select((label, index) => new OffboardingHandoverStep
-            {
-                Id = Guid.NewGuid(),
-                TenantId = record.TenantId,
-                HandoverId = created.Id,
-                Label = label,
-                Sequence = index,
-            }),
-        ];
+        (OffboardingHandover created, List<OffboardingHandoverStep> steps) =
+            NewHandover(record, policy.Applies(jobTitle, grade), now);
 
         dbContext.OffboardingHandovers.Add(created);
         dbContext.OffboardingHandoverSteps.AddRange(steps);
@@ -1082,6 +1106,57 @@ internal sealed class OffboardingService(
             return winner;
         }
     }
+
+    // One shape for the handover, built both when an exit starts and when an older exit
+    // turns out not to have one. Two copies of the step list is how they come to disagree.
+    private static (OffboardingHandover Handover, List<OffboardingHandoverStep> Steps)
+        NewHandover(OffboardingRecord record, bool required, DateTimeOffset now)
+    {
+        OffboardingHandover handover = new()
+        {
+            Id = Guid.NewGuid(),
+            TenantId = record.TenantId,
+            OffboardingRecordId = record.Id,
+            Required = required,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+
+        return (handover,
+        [
+            .. Handovers.Standard.Select((label, index) => new OffboardingHandoverStep
+            {
+                Id = Guid.NewGuid(),
+                TenantId = record.TenantId,
+                HandoverId = handover.Id,
+                Label = label,
+                Sequence = index,
+            }),
+        ]);
+    }
+
+    // The company's rule about who hands over.
+    //
+    // The whole Settings object, not a property of it: it is jsonb behind a value
+    // converter and opaque to the query translator, so selecting a field of it comes back
+    // empty. And scoped by tenant id, because tenants are not themselves tenant-filtered.
+    private async Task<HandoverPolicy> HandoverPolicyAsync(CancellationToken cancellationToken)
+    {
+        if (currentTenant.TenantId is not Guid tenantId)
+        {
+            return new HandoverPolicy();
+        }
+
+        TenantSettings? settings = await dbContext.Tenants
+            .AsNoTracking()
+            .Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Settings)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return settings?.HandoverPolicy ?? new HandoverPolicy();
+    }
+
+    private sealed record Role(string? JobTitle, string? Grade);
 
     private Task<List<OffboardingHandoverStep>> StepsAsync(
         Guid handoverId,

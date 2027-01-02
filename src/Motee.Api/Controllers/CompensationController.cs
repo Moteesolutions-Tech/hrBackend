@@ -98,7 +98,11 @@ public class CompensationController(ICompensationService compensation) : ApiCont
 
         return result.Succeeded
             ? CreatedEnvelope(result.Change!, "Salary change sent for approval.")
-            : Failure<SalaryChangeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            // The approval engine's own sentence when it sent one: it names the
+            // requirement that was not met, which the category cannot.
+            : Failure<SalaryChangeDto>(
+                StatusFor(result.Outcome),
+                result.FailureReason ?? MessageFor(result.Outcome));
     }
 
     [HttpPost("employees/{employeeId:guid}/compensation/changes/{changeId:guid}/withdraw")]
@@ -114,7 +118,11 @@ public class CompensationController(ICompensationService compensation) : ApiCont
 
         return result.Succeeded
             ? Ok(result.Change!, "Salary change withdrawn.")
-            : Failure<SalaryChangeDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            // The approval engine's own sentence when it sent one: it names the
+            // requirement that was not met, which the category cannot.
+            : Failure<SalaryChangeDto>(
+                StatusFor(result.Outcome),
+                result.FailureReason ?? MessageFor(result.Outcome));
     }
 
     private static string StatusFor(CompensationOutcome outcome) => outcome switch
@@ -125,6 +133,8 @@ public class CompensationController(ICompensationService compensation) : ApiCont
         // Not a bad request: the request is fine and the record is not ready for it.
         CompensationOutcome.AlreadyPending or CompensationOutcome.NotPending =>
             MoteeStatusCodes.Conflict,
+
+        CompensationOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
 
         _ => MoteeStatusCodes.InvalidRequest,
     };
@@ -153,6 +163,9 @@ public class CompensationController(ICompensationService compensation) : ApiCont
         CompensationOutcome.NoApprovalChain =>
             "No approval chain is set up for salary changes, so there is nobody to "
             + "decide this one.",
+
+        CompensationOutcome.SignatureRequired =>
+            "This salary change has to be signed before it can be sent for approval.",
 
         _ => "That salary change could not be recorded.",
     };

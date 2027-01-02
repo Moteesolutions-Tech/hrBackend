@@ -35,6 +35,15 @@ public class OffboardingServiceTests(PostgresFixture fixture)
                 Name = "Acme",
                 Slug = $"acme-{_tenantId:N}",
                 CountryCode = CountryCode.Nigeria,
+
+                // No handover rule, because these are tests about the exit lifecycle.
+                // Ada is an Analyst, which the default rule catches — leaving it on would
+                // mean every test that completes an exit was also testing the handover
+                // gate, and failing on it. That gate has its own suite.
+                Settings = new TenantSettings
+                {
+                    HandoverPolicy = new HandoverPolicy { JobTitleWords = [] },
+                },
             });
 
             await seed.SaveChangesAsync();

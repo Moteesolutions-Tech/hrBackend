@@ -400,6 +400,17 @@ public sealed record RaisableTypeDto
     // declaration somebody is told about after their submission was refused is a
     // declaration they have to make twice.
     public required SignatureRules Signatures { get; init; }
+
+    // Whether POST /approvals can raise this type, which is not the same as whether a
+    // chain exists for it. A module-driven type — a loan, an absence, a leave booking —
+    // is raised by its own endpoint, because the record has to exist before there is
+    // anything to decide: raising one here would make an approval with nothing behind it.
+    //
+    // They are listed all the same, and this says which. The rules are the point: a loan
+    // page has to know it must collect a signature before it posts to /loans, and the
+    // only place that was readable was the failure it got back afterwards. A picker
+    // offering "new request" filters on this; a module page reads its own row by key.
+    public required bool Raisable { get; init; }
 }
 
 public sealed record RaiseApprovalRequest

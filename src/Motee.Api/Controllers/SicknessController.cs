@@ -41,7 +41,14 @@ public class SicknessController(
         [FromQuery] SicknessQuery query,
         CancellationToken cancellationToken) =>
         Ok(await sickness.ListAsync(
-            query, Caller(), await CanViewMedicalAsync(cancellationToken), cancellationToken));
+            query,
+            Caller(),
+            await CanViewMedicalAsync(cancellationToken),
+
+            // Never on the register, whoever is asking. The employee's own words are read
+            // one absence at a time from /medical, which records it.
+            includeReasonDetail: false,
+            cancellationToken));
 
     [HttpGet("{id:guid}")]
     [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
@@ -49,11 +56,44 @@ public class SicknessController(
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
     {
         SicknessRecordDto? record = await sickness.GetAsync(
-            id, Caller(), await CanViewMedicalAsync(cancellationToken), cancellationToken);
+            id,
+            Caller(),
+            await CanViewMedicalAsync(cancellationToken),
+            includeReasonDetail: false,
+            cancellationToken);
 
         return record is null
             ? Failure<SicknessRecordDto>(MoteeStatusCodes.NotFound, "Absence not found.")
             : Ok(record);
+    }
+
+    // Why somebody was off, in their own words, and a row in the audit trail saying who
+    // read it.
+    //
+    // Its own endpoint rather than a field on the record. When the detail rides along on
+    // every list and every read, the only thing that can be logged is "HR opened the
+    // absence register" — which is not a record of anybody reading anything in
+    // particular, and this is the one field here where "who has read this" is a question
+    // somebody may one day have to answer.
+    //
+    // Needs the same medical grant the category does: Edit on the module with reach
+    // beyond the holder's own team.
+    [HttpGet("{id:guid}/medical")]
+    [ProducesResponseType<MedicalDetailDto>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> Medical(Guid id, CancellationToken cancellationToken)
+    {
+        if (!await CanViewMedicalAsync(cancellationToken))
+        {
+            return Failure<MedicalDetailDto>(MoteeStatusCodes.Forbidden, MedicalDenied);
+        }
+
+        MedicalDetailDto? detail = await sickness.MedicalDetailAsync(
+            id, Caller(), cancellationToken);
+
+        return detail is null
+            ? Failure<MedicalDetailDto>(MoteeStatusCodes.NotFound, "Absence not found.")
+            : Ok(detail);
     }
 
     // The figures every sickness screen shows. One read, so the records page,
@@ -114,6 +154,35 @@ public class SicknessController(
             ? CreatedEnvelope(result.Record!, "Absence recorded.")
             : Failure<SicknessRecordDto>(StatusFor(result), MessageFor(result));
     }
+
+    // Their own absences, and only theirs.
+    //
+    // No module grant, like the rest of self-service. The screen filtered the whole
+    // company's register in the browser and was gated on View to do it, so an employee
+    // could report themselves ill and then not see the record — and the only way to let
+    // them see it was to hand them everybody else's medical history.
+    //
+    // No medical check either: the detail is theirs, about them, written by them.
+    [HttpGet("mine")]
+    [RequiresEmployee]
+    [ProducesResponseType<PagedResult<SicknessRecordDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Mine(
+        [FromQuery] SicknessQuery query,
+        CancellationToken cancellationToken) =>
+        Ok(await sickness.ListMineAsync(query, cancellationToken));
+
+    // Their own fit note. It comes from their GP and is chased from them, so needing Edit
+    // on the whole module to attach one meant emailing it to somebody who had that.
+    [HttpPost("mine/{id:guid}/documents")]
+    [RequiresEmployee]
+    [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> AddMyDocument(
+        Guid id,
+        SicknessDocumentRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await sickness.AddMyDocumentAsync(id, request, cancellationToken),
+            "Document added.");
 
     [HttpPut("{id:guid}")]
     [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
@@ -442,6 +511,10 @@ public class SicknessController(
 
         SicknessOutcome.OverlapsAnother => MoteeStatusCodes.Conflict,
 
+        SicknessOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
+
+        SicknessOutcome.CouldNotStartApproval => MoteeStatusCodes.Conflict,
+
         SicknessOutcome.Refused => ConflictOrRequest(result.Refusal),
 
         _ => MoteeStatusCodes.InvalidRequest,
@@ -469,6 +542,12 @@ public class SicknessController(
         SicknessOutcome.OverlapsAnother =>
             "This person already has an absence over those days. "
             + "Edit that one rather than adding a second.",
+
+        // The engine's own sentence first: it names the requirement that was not met.
+        SicknessOutcome.SignatureRequired => result.Reason
+            ?? "This absence has to be signed before it can be reported.",
+        SicknessOutcome.CouldNotStartApproval => result.Reason
+            ?? "The sickness approval workflow would not accept this absence.",
         _ => ReasonFor(result.Refusal),
     };
 

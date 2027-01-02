@@ -103,6 +103,12 @@ public enum ProfileRecordKind
     Language,
     CareerAspiration,
     Skill,
+
+    // The hours somebody is held to. Not a list on their profile like the four above,
+    // but here for the same reason they are: it cannot be said as a field key and a
+    // value, because a week of start and end times is not something somebody types into
+    // a box. There is exactly one per person, so a request about it names no row.
+    WorkPattern,
 }
 
 public enum ProfileRecordAction
@@ -146,9 +152,21 @@ public static class ChangeRequests
         && (request.RecordKind is null || request.RecordAction is not null)
 
         // A change or a removal names a row; an addition does not have one yet.
+        //
+        // A work pattern names none either way. There is one per person, so "which one"
+        // has no answer to give, and a request that had to invent a row id would be
+        // naming something nothing else in the system knows by that name.
         && (request.RecordAction is not ProfileRecordAction.Add || request.RecordId is null)
         && (request.RecordAction is ProfileRecordAction.Add || request.RecordKind is null
+            || request.RecordKind is ProfileRecordKind.WorkPattern
             || request.RecordId is not null)
+        && (request.RecordKind is not ProfileRecordKind.WorkPattern
+            || request.RecordId is null)
+
+        // And it is always a change. Nobody has no hours to begin with, and nobody may
+        // ask to have none: clearing them is HR putting somebody on a shared pattern.
+        && (request.RecordKind is not ProfileRecordKind.WorkPattern
+            || request.RecordAction is ProfileRecordAction.Change)
 
         // A removal proposes nothing; the other two propose a row.
         && (request.RecordAction is not ProfileRecordAction.Remove

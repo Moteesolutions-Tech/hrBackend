@@ -154,6 +154,16 @@ public sealed record ExpenseQuery : PagedQuery
 
     public ExpenseCategory? Category { get; init; }
 
+    // The claimant's name. Added for the expenses report, which offers the employee
+    // column as a filter — and a report filtered in memory gives short pages under a
+    // total that still counted the rows it dropped.
+    public string? Search { get; init; }
+
+    // ISO 4217, matched whole and case-insensitively. Added for the expenses report,
+    // which offers it as a filter: a company trading in two currencies cannot total a
+    // mixed column, so narrowing to one is the only way the figure means anything.
+    public string? Currency { get; init; }
+
     public DateOnly? From { get; init; }
 
     public DateOnly? To { get; init; }
@@ -187,6 +197,11 @@ public enum ExpenseOutcome
     // rather than sitting submitted with no reviewer, because unlike an onboarding
     // pack this is somebody's money waiting.
     NoApprovalChain,
+
+    // The expense chain asks the claimant to sign a declaration and none was sent. Split
+    // out of NoApprovalChain, which told them to go and check a workflow they had no part
+    // in configuring, when the thing that was missing was theirs to give.
+    SignatureRequired,
 
     ReasonRequired,
 }

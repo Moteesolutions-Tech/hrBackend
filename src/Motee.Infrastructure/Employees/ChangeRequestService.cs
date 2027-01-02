@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Motee.Application.Attendance;
 using Motee.Application.Audit;
 using Motee.Application.Common;
 using Motee.Application.Employees;
@@ -28,6 +29,7 @@ internal sealed class ChangeRequestService(
     ApprovalAttachmentLinker evidenceLinks,
     IAuditTrail audit,
     Authorization.EmployeeReach reach,
+    Attendance.WorkScheduleService workSchedules,
     TimeProvider timeProvider) : IChangeRequestService
 {
     private const string Module = "organization.employees";
@@ -105,10 +107,21 @@ internal sealed class ChangeRequestService(
 
         // Shape first: a removal names a row and proposes nothing, an addition proposes a
         // row and names none, a change does both.
-        if (request.Action == ProfileRecordAction.Add
-            ? request.RecordId is not null || request.Record is null
-            : request.RecordId is null
-                || (request.Action == ProfileRecordAction.Remove) == (request.Record is not null))
+        //
+        // A work pattern is the exception at both ends — one per person, so no row to
+        // name, and always a change. ChangeRequests.IsCoherent states the same rule and
+        // catches it again below; this is here so the refusal comes before the payload
+        // is serialised and a row is built.
+        bool shaped = request.Kind == ProfileRecordKind.WorkPattern
+            ? request.Action == ProfileRecordAction.Change
+                && request.RecordId is null
+                && request.Record is not null
+            : request.Action == ProfileRecordAction.Add
+                ? request.RecordId is null && request.Record is not null
+                : request.RecordId is not null
+                    && (request.Action == ProfileRecordAction.Remove) != (request.Record is not null);
+
+        if (!shaped)
         {
             return ChangeRequestResult.Failed(ChangeRequestOutcome.RecordRefused);
         }
@@ -139,6 +152,10 @@ internal sealed class ChangeRequestService(
         // is nothing for a second one to collide with. Two new skills are two different
         // things to ask for, and making somebody wait for the first to be decided before
         // asking for the second is a queue rule pretending to be a correctness rule.
+        //
+        // A work pattern names no row but is not exempt: there is one set of hours per
+        // person, so a second request is the same decision to make twice and the second
+        // approval would quietly undo the first.
         if (request.RecordId is Guid existing)
         {
             bool already = await dbContext.EmployeeChangeRequests.AnyAsync(
@@ -152,6 +169,15 @@ internal sealed class ChangeRequestService(
             {
                 return ChangeRequestResult.Failed(ChangeRequestOutcome.AlreadyPending);
             }
+        }
+        else if (request.Kind == ProfileRecordKind.WorkPattern
+            && await dbContext.EmployeeChangeRequests.AnyAsync(
+                row => row.EmployeeId == me
+                    && row.RecordKind == ProfileRecordKind.WorkPattern
+                    && row.Status == ChangeRequestStatus.Pending,
+                cancellationToken))
+        {
+            return ChangeRequestResult.Failed(ChangeRequestOutcome.AlreadyPending);
         }
 
         if (request.FileId is Guid fileId && !await IsEvidenceAsync(fileId, cancellationToken))
@@ -207,6 +233,7 @@ internal sealed class ChangeRequestService(
             ProfileRecordKind.Qualification => "qualification",
             ProfileRecordKind.Language => "language",
             ProfileRecordKind.CareerAspiration => "career aspiration",
+            ProfileRecordKind.WorkPattern => "working pattern",
             _ => "skill",
         };
 
@@ -232,6 +259,11 @@ internal sealed class ChangeRequestService(
                 row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
             ProfileRecordKind.CareerAspiration => dbContext.EmployeeCareerAspirations.AnyAsync(
                 row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
+
+            // Never asked: a work-pattern request carries no row id, so there is nothing
+            // to look for. Answered false rather than true, so a row id that reached here
+            // somehow is refused instead of waved through.
+            ProfileRecordKind.WorkPattern => Task.FromResult(false),
             _ => dbContext.EmployeeSkills.AnyAsync(
                 row => row.Id == recordId && row.EmployeeId == employeeId, cancellationToken),
         };
@@ -620,6 +652,62 @@ internal sealed class ChangeRequestService(
                 record.UpdatedAt = now;
 
                 return ChangeRequestOutcome.Succeeded;
+            }
+
+            case ProfileRecordKind.WorkPattern:
+            {
+                // Staged, not saved. The hours and the decision that granted them go in
+                // as one write with everything else here, so there is no moment where
+                // somebody's week has changed and nothing records why.
+                Employee? employee = await dbContext.Employees
+                    .FirstOrDefaultAsync(
+                        candidate => candidate.Id == row.EmployeeId, cancellationToken);
+
+                if (employee is null)
+                {
+                    return ChangeRequestOutcome.RecordRefused;
+                }
+
+                // One or the other. Asking for the late shift and for half past nine on
+                // Mondays is two different requests, and picking one of them for them is
+                // worse than telling them to ask again.
+                bool shared = payload!.WorkScheduleId is not null;
+                bool own = payload.Days is not null;
+
+                if (shared == own)
+                {
+                    return ChangeRequestOutcome.RecordRefused;
+                }
+
+                WorkScheduleOutcome outcome;
+
+                if (shared)
+                {
+                    outcome = await workSchedules.StageSharedPatternAsync(
+                        employee, payload.WorkScheduleId, cancellationToken);
+                }
+                else
+                {
+                    OwnHoursRequest hours = new()
+                    {
+                        Days = payload.Days!,
+                        BreakMinutes = payload.BreakMinutes ?? 0,
+                    };
+
+                    if (payload.GraceMinutes is int grace)
+                    {
+                        hours = hours with { GraceMinutes = grace };
+                    }
+
+                    outcome = await workSchedules.StageOwnHoursAsync(
+                        employee, hours, now, cancellationToken);
+                }
+
+                // The same rules a pattern saved by HR is held to. Hours nothing can
+                // judge a punch against must not get in through an approval either.
+                return outcome == WorkScheduleOutcome.Succeeded
+                    ? ChangeRequestOutcome.Succeeded
+                    : ChangeRequestOutcome.RecordRefused;
             }
 
             default:

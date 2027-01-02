@@ -271,7 +271,15 @@ internal sealed class CompensationService(
             dbContext.SalaryChanges.Remove(change);
             await dbContext.SaveChangesAsync(cancellationToken);
 
-            return SalaryChangeResult.Failed(CompensationOutcome.NoApprovalChain);
+            // Which of the two it was, and the engine's own sentence. Reporting every
+            // failure as "no approval chain" sent somebody to configure a chain they
+            // already had, when what was missing was a signature they could have given
+            // on the spot.
+            return SalaryChangeResult.Failed(
+                ApprovalStartFailures.NeedsSignature(review.Outcome)
+                    ? CompensationOutcome.SignatureRequired
+                    : CompensationOutcome.NoApprovalChain,
+                review.Reason);
         }
 
         change.ApprovalInstanceId = review.Approval!.Id;

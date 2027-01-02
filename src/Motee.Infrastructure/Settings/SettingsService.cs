@@ -3,6 +3,8 @@ using Motee.Application.Audit;
 using Motee.Application.Settings;
 using Motee.Application.Tenancy;
 using Motee.Domain.Audit;
+using Motee.Domain.Leave;
+using Motee.Domain.Offboarding;
 using Motee.Domain.Settings;
 using Motee.Domain.Tenants;
 using Motee.Infrastructure.Common;
@@ -229,6 +231,132 @@ internal sealed class SettingsService(
             Cycles = cycles,
         });
     }
+
+    // ── leave cover ────────────────────────────────────────────────────────
+
+    public async Task<LeaveCoverSettings> LeaveCoverAsync(
+        CancellationToken cancellationToken = default)
+    {
+        TenantSettings settings = await SettingsAsync(cancellationToken);
+
+        return new LeaveCoverSettings
+        {
+            // A nought would read as "nobody has to be at work" and switch the warnings
+            // off silently. Treated as unset, the same way the leave service treats it,
+            // so the screen and the rule cannot disagree about what is in force.
+            MinimumAtWorkRatio = LeaveCoverage.IsValidRatio(settings.MinimumAtWorkRatio)
+                ? settings.MinimumAtWorkRatio
+                : LeaveCoverage.DefaultMinimumAtWorkRatio,
+            DefaultRatio = LeaveCoverage.DefaultMinimumAtWorkRatio,
+        };
+    }
+
+    public async Task<SettingsResult<LeaveCoverSettings>> SaveLeaveCoverAsync(
+        LeaveCoverRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!LeaveCoverage.IsValidRatio(request.MinimumAtWorkRatio))
+        {
+            return SettingsResult<LeaveCoverSettings>.Refused(
+                SettingsRefusal.CoverRatioOutOfRange);
+        }
+
+        Tenant? tenant = await TenantAsync(cancellationToken);
+
+        if (tenant is null)
+        {
+            return SettingsResult<LeaveCoverSettings>.Failed(SettingsOutcome.NotFound);
+        }
+
+        tenant.Settings = tenant.Settings with
+        {
+            MinimumAtWorkRatio = request.MinimumAtWorkRatio,
+        };
+
+        audit.Record(
+            AuditAction.Update,
+            Module,
+            $"Leave cover now warns below {request.MinimumAtWorkRatio:P0} of a department "
+            + "at work",
+            entityId: tenant.Id,
+            entityType: nameof(Tenant));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return SettingsResult<LeaveCoverSettings>.Ok(new LeaveCoverSettings
+        {
+            MinimumAtWorkRatio = request.MinimumAtWorkRatio,
+            DefaultRatio = LeaveCoverage.DefaultMinimumAtWorkRatio,
+        });
+    }
+
+    // ── exit handover ──────────────────────────────────────────────────────
+
+    public async Task<HandoverPolicyView> HandoverPolicyAsync(
+        CancellationToken cancellationToken = default)
+    {
+        TenantSettings settings = await SettingsAsync(cancellationToken);
+
+        return Describe(settings.HandoverPolicy);
+    }
+
+    public async Task<SettingsResult<HandoverPolicyView>> SaveHandoverPolicyAsync(
+        HandoverPolicyRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<string> grades = HandoverPolicy.Tidied(request.Grades);
+        IReadOnlyList<string> words = HandoverPolicy.Tidied(request.JobTitleWords);
+
+        if (!HandoverPolicy.IsSayable(grades) || !HandoverPolicy.IsSayable(words))
+        {
+            return SettingsResult<HandoverPolicyView>.Refused(
+                SettingsRefusal.TooManyHandoverRules);
+        }
+
+        Tenant? tenant = await TenantAsync(cancellationToken);
+
+        if (tenant is null)
+        {
+            return SettingsResult<HandoverPolicyView>.Failed(SettingsOutcome.NotFound);
+        }
+
+        HandoverPolicy policy = new()
+        {
+            EveryLeaver = request.EveryLeaver,
+            Grades = grades,
+            JobTitleWords = words,
+        };
+
+        tenant.Settings = tenant.Settings with { HandoverPolicy = policy };
+
+        // Worth its own entry: this decides whether somebody's exit can be signed off at
+        // all, and the exits it governs are the ones opened after it was changed — so the
+        // date matters as much as the rule.
+        audit.Record(
+            AuditAction.Update,
+            Module,
+            policy.EveryLeaver
+                ? "Every leaver now hands over before they go"
+                : $"Handover now required for {grades.Count} grade(s) and "
+                    + $"{words.Count} job title word(s)",
+            entityId: tenant.Id,
+            entityType: nameof(Tenant));
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+
+        return SettingsResult<HandoverPolicyView>.Ok(Describe(policy));
+    }
+
+    private static HandoverPolicyView Describe(HandoverPolicy policy) =>
+        new()
+        {
+            EveryLeaver = policy.EveryLeaver,
+            Grades = policy.Grades,
+            JobTitleWords = policy.JobTitleWords,
+            DefaultJobTitleWords = HandoverPolicy.DefaultJobTitleWords,
+            MaxRules = HandoverPolicy.MaxRules,
+            MaxRuleLength = HandoverPolicy.MaxRuleLength,
+        };
 
     // ── subscription ───────────────────────────────────────────────────────
 

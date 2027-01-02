@@ -854,12 +854,20 @@ public class SubmissionsRegisterTests(PostgresFixture fixture)
 
         // Arrange configures default chains for onboarding and leave_request. Both are
         // module-driven, so neither may be raised here.
-        Assert.Empty(await As(provider, _managerUserId).DocumentTypesAsync());
+        //
+        // They are now listed all the same, marked raisable: false, so a module's own page
+        // can read the chain's signature and attachment rules before it submits rather
+        // than learning them from a refusal. What intake may offer is the raisable subset,
+        // which is what this asserts — the endpoint lists more than it offers.
+        Assert.DoesNotContain(
+            await As(provider, _managerUserId).DocumentTypesAsync(),
+            type => type.Raisable);
 
         await TemplateAsync(provider, ApprovalDocumentTypes.AssetRequest);
 
         RaisableTypeDto offered = Assert.Single(
-            await As(provider, _managerUserId).DocumentTypesAsync());
+            await As(provider, _managerUserId).DocumentTypesAsync(),
+            type => type.Raisable);
 
         Assert.Equal(ApprovalDocumentTypes.AssetRequest, offered.Key);
 

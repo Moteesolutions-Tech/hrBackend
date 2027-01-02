@@ -183,7 +183,14 @@ internal sealed class BranchMoveService(
             dbContext.BranchMoves.Remove(move);
             await dbContext.SaveChangesAsync(cancellationToken);
 
-            return BranchMoveResult.Failed(BranchMoveOutcome.NoApprovalChain);
+            // Which of the two it was, and the engine's own sentence — the same split as
+            // a salary change, because the requester can fix one of them and not the
+            // other.
+            return BranchMoveResult.Failed(
+                ApprovalStartFailures.NeedsSignature(review.Outcome)
+                    ? BranchMoveOutcome.SignatureRequired
+                    : BranchMoveOutcome.NoApprovalChain,
+                review.Reason);
         }
 
         move.ApprovalInstanceId = review.Approval!.Id;

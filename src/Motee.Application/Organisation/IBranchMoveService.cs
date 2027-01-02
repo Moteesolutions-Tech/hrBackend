@@ -47,6 +47,12 @@ public enum BranchMoveOutcome
     // pending with no approver reads on the record as a transfer in progress that no one
     // can finish, and it blocks the next one.
     NoApprovalChain,
+
+    // The transfer chain asks the person requesting the move to sign a declaration and
+    // none was sent. Split out of NoApprovalChain, which it used to be reported as: that
+    // sent somebody to configure a chain they already had, when what was missing was a
+    // signature they could have given on the spot.
+    SignatureRequired,
 }
 
 public sealed record BranchMoveDto
@@ -119,10 +125,17 @@ public sealed record BranchMoveResult
 
     public BranchMoveDto? Move { get; init; }
 
+    // Why it was refused, when the approval engine knows something the outcome alone
+    // cannot say. Not the business reason for the move — that is on the request and on
+    // BranchMoveDto, and this one only ever appears on a failure.
+    public string? FailureReason { get; init; }
+
     public bool Succeeded => Outcome == BranchMoveOutcome.Succeeded;
 
-    public static BranchMoveResult Failed(BranchMoveOutcome outcome) =>
-        new() { Outcome = outcome };
+    public static BranchMoveResult Failed(
+        BranchMoveOutcome outcome,
+        string? failureReason = null) =>
+        new() { Outcome = outcome, FailureReason = failureReason };
 
     public static BranchMoveResult Ok(BranchMoveDto move) =>
         new() { Outcome = BranchMoveOutcome.Succeeded, Move = move };

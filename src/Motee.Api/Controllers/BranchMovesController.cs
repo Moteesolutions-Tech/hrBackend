@@ -54,7 +54,11 @@ public class BranchMovesController(IBranchMoveService moves) : ApiControllerBase
 
         return result.Succeeded
             ? CreatedEnvelope(result.Move!, "Branch move sent for approval.")
-            : Failure<BranchMoveDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            // The approval engine's own sentence when it sent one: it names the
+            // requirement that was not met, which the category cannot.
+            : Failure<BranchMoveDto>(
+                StatusFor(result.Outcome),
+                result.FailureReason ?? MessageFor(result.Outcome));
     }
 
     [HttpPost("{moveId:guid}/withdraw")]
@@ -70,7 +74,11 @@ public class BranchMovesController(IBranchMoveService moves) : ApiControllerBase
 
         return result.Succeeded
             ? Ok(result.Move!, "Branch move withdrawn.")
-            : Failure<BranchMoveDto>(StatusFor(result.Outcome), MessageFor(result.Outcome));
+            // The approval engine's own sentence when it sent one: it names the
+            // requirement that was not met, which the category cannot.
+            : Failure<BranchMoveDto>(
+                StatusFor(result.Outcome),
+                result.FailureReason ?? MessageFor(result.Outcome));
     }
 
     private static string StatusFor(BranchMoveOutcome outcome) => outcome switch
@@ -84,6 +92,8 @@ public class BranchMovesController(IBranchMoveService moves) : ApiControllerBase
         BranchMoveOutcome.AlreadyPending
             or BranchMoveOutcome.NotPending
             or BranchMoveOutcome.NoCurrentBranch => MoteeStatusCodes.Conflict,
+
+        BranchMoveOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
 
         _ => MoteeStatusCodes.InvalidRequest,
     };
@@ -120,6 +130,9 @@ public class BranchMovesController(IBranchMoveService moves) : ApiControllerBase
         BranchMoveOutcome.NoApprovalChain =>
             "No approval chain is set up for branch moves, so there is nobody to decide "
             + "this one.",
+
+        BranchMoveOutcome.SignatureRequired =>
+            "This branch move has to be signed before it can be sent for approval.",
 
         _ => "That branch move could not be recorded.",
     };

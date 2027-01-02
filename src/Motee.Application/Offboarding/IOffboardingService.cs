@@ -228,6 +228,15 @@ public enum OffboardingOutcome
     // Handing over to the person who is leaving. Accepted silently, it would read on
     // the screen as a handover arranged.
     SuccessorIsTheLeaver,
+
+    // The exit chain asks the person initiating the exit to sign a declaration and none
+    // was sent. Nothing was recorded: sign and initiate it again.
+    SignatureRequired,
+
+    // The chain asked for evidence the exit did not carry. Beside SignatureRequired
+    // because both are the initiator's to fix, and apart from it because they ask for
+    // different things.
+    CouldNotStartApproval,
 }
 
 public sealed record OffboardingQuery : PagedQuery
@@ -299,9 +308,16 @@ public sealed record OffboardingResult
 
     public OffboardingDto? Record { get; init; }
 
+    // The approval engine's own sentence when it has one, which names the requirement
+    // that was not met rather than the category.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == OffboardingOutcome.Succeeded;
 
-    public static OffboardingResult Failed(OffboardingOutcome outcome) => new() { Outcome = outcome };
+    public static OffboardingResult Failed(
+        OffboardingOutcome outcome,
+        string? reason = null) =>
+        new() { Outcome = outcome, Reason = reason };
 
     public static OffboardingResult Ok(OffboardingDto record) =>
         new() { Outcome = OffboardingOutcome.Succeeded, Record = record };

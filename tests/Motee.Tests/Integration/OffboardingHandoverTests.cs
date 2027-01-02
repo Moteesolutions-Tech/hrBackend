@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Motee.Application.Offboarding;
+using Motee.Application.Settings;
 using Motee.Domain.Common;
 using Motee.Domain.Employees;
 using Motee.Domain.Offboarding;
@@ -17,8 +18,9 @@ namespace Motee.Tests.Integration;
 // can tick every clearance item and still be unable to do the job.
 //
 // Handovers.Blocks is tested on its own in Offboarding/HandoverTests. These cover what
-// the gate does to a real exit, and the one thing the rule cannot know by itself: that a
-// handover exists at all, because it is created on first touch rather than at initiate.
+// the gate does to a real exit, and who it applies to — which used to be decided in the
+// browser by looking for words like "manager" in the job title, and is now the company's
+// own rule, read when the exit starts.
 [Collection(PostgresCollection.Name)]
 public class OffboardingHandoverTests(PostgresFixture fixture)
 {
@@ -78,6 +80,36 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
     private static IOffboardingService Service(ServiceProvider provider) =>
         provider.CreateScope().ServiceProvider.GetRequiredService<IOffboardingService>();
 
+    private static ISettingsService Settings(ServiceProvider provider) =>
+        provider.CreateScope().ServiceProvider.GetRequiredService<ISettingsService>();
+
+    // Somebody else leaving, so a test can ask what the rule makes of a particular job
+    // title or grade without rewriting the one the fixture hires.
+    private async Task<Guid> ExitOfAsync(
+        ServiceProvider provider,
+        string jobTitle,
+        string? grade = null)
+    {
+        Guid employeeId = Guid.NewGuid();
+
+        await using (MoteeDbContext seed = fixture.CreateContext(_tenantId))
+        {
+            Employee person = Hire(employeeId, $"Leaver{employeeId:N}"[..10], "Eze", jobTitle);
+            person.Grade = grade;
+
+            seed.Employees.Add(person);
+
+            await seed.SaveChangesAsync();
+        }
+
+        return (await Service(provider).InitiateAsync(new InitiateOffboardingRequest
+        {
+            EmployeeId = employeeId,
+            ExitReason = ExitReason.Resignation,
+            LastWorkingDate = new DateOnly(2026, 9, 30),
+        })).Record!.Id;
+    }
+
     private Task<OffboardingResult> InitiateAsync(ServiceProvider provider) =>
         Service(provider).InitiateAsync(new InitiateOffboardingRequest
         {
@@ -97,6 +129,25 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
         await Service(provider).UpdateHandoverAsync(id, new HandoverRequest { Required = required });
 
         return id;
+    }
+
+    // An exit as it would have been before handovers existed: the record, and nothing
+    // hanging off it. The only way to have no handover now that one is created with the
+    // exit, and the state several of these tests are actually about.
+    private async Task ForgetTheHandoverAsync(Guid recordId)
+    {
+        await using MoteeDbContext context = fixture.CreateContext(_tenantId);
+
+        await context.OffboardingHandoverSteps
+            .Where(step => context.OffboardingHandovers
+                .Where(handover => handover.OffboardingRecordId == recordId)
+                .Select(handover => handover.Id)
+                .Contains(step.HandoverId))
+            .ExecuteDeleteAsync();
+
+        await context.OffboardingHandovers
+            .Where(handover => handover.OffboardingRecordId == recordId)
+            .ExecuteDeleteAsync();
     }
 
     private async Task TickEveryStepAsync(ServiceProvider provider, Guid id)
@@ -148,11 +199,11 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
 
     // ── created on first touch ───────────────────────────────────────────────
 
-    // Nothing is seeded at initiate, so this is the moment the row has to appear. The
-    // alternative — seeding every exit — would have meant a backfill for every record
-    // already in the table and a handover on every exit that will never need one.
+    // The handover is created with the exit, so that whether this leaver hands over is
+    // decided the moment their notice is recorded rather than whenever somebody happens
+    // to open the tab. Ada is Head of Data, which the company's rule catches.
     [SkippableFact]
-    public async Task ReadingAHandoverCreatesItWithTheFiveStandardSteps()
+    public async Task AnExitStartsWithAHandoverAndTheFiveStandardSteps()
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
         await using ServiceProvider provider = await ArrangeAsync();
@@ -161,9 +212,9 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
 
         HandoverDto handover = (await Service(provider).HandoverAsync(id))!;
 
-        Assert.False(handover.Required);
+        Assert.True(handover.Required);
         Assert.Null(handover.CompletedAt);
-        Assert.False(handover.BlocksCompletion);
+        Assert.True(handover.BlocksCompletion);
         Assert.Equal(Handovers.Standard, handover.Steps.Select(step => step.Label));
         Assert.Equal<IEnumerable<int>>(
             [0, 1, 2, 3, 4], handover.Steps.Select(step => step.Sequence));
@@ -260,8 +311,9 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
             .Succeeded);
     }
 
-    // The exits already in the table when this shipped. They have no handover row until
-    // somebody opens the tab, and must complete exactly as they did before.
+    // The exits already in the table when handovers shipped, which have no row at all.
+    // They must complete exactly as they did before — a gate cannot appear in front of
+    // somebody whose last day has already been agreed.
     [SkippableFact]
     public async Task AnExitWithNoHandoverAtAllCompletesAsBefore()
     {
@@ -269,6 +321,8 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid id = (await InitiateAsync(provider)).Record!.Id;
+
+        await ForgetTheHandoverAsync(id);
 
         await Service(provider).ApplyAsync(id, OffboardingAction.Approve);
 
@@ -683,7 +737,8 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
     }
 
     // Absent, not an empty summary. The register reads a missing handover as "not
-    // required", which is the truth: nobody has said one is needed.
+    // required", which is the truth for the exits that predate the feature: nobody ever
+    // said one was needed.
     [SkippableFact]
     public async Task ARowWithNoHandoverCarriesNoSummary()
     {
@@ -691,6 +746,8 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid id = (await InitiateAsync(provider)).Record!.Id;
+
+        await ForgetTheHandoverAsync(id);
 
         Assert.Null((await Service(provider).ListAsync(new OffboardingQuery()))
             .Items
@@ -743,9 +800,9 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
         Assert.True(summary.BlocksCompletion);
     }
 
-    // Reading the record must not create the handover. Every action response comes
-    // through the same projection, so if it did, approving an exit would quietly give it
-    // a handover and every exit in the system would end up with one.
+    // Reading the record must not create one for an exit that has none. Every action
+    // response comes through the same projection, so if it did, approving one of the old
+    // exits would quietly hand it a gate nobody asked for.
     [SkippableFact]
     public async Task ReadingTheRecordDoesNotCreateAHandover()
     {
@@ -753,6 +810,8 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
         await using ServiceProvider provider = await ArrangeAsync();
 
         Guid id = (await InitiateAsync(provider)).Record!.Id;
+
+        await ForgetTheHandoverAsync(id);
 
         Assert.Null((await Service(provider).GetAsync(id))!.Handover);
 
@@ -762,6 +821,230 @@ public class OffboardingHandoverTests(PostgresFixture fixture)
         await using MoteeDbContext context = fixture.CreateContext(_tenantId);
 
         Assert.False(await context.OffboardingHandovers.AnyAsync());
+    }
+
+    // ── who hands over ───────────────────────────────────────────────────────
+
+    // B43. The browser decided this by looking for words like "manager" and "engineer"
+    // in the job title, against two regular expressions compiled into the client: nobody
+    // could see the rule and no company could change it. A company whose titles do not
+    // read like that — "Site Agent", "Charge Hand" — got a handover on nobody, and one
+    // that calls everybody an engineer got one on everybody.
+
+    // The default list is the browser's own, so the day this became settable is not also
+    // the day every company's requirement moved underneath them.
+    [SkippableFact]
+    public async Task TheRuleStartsAsTheListTheBrowserHadCompiledIn()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        HandoverPolicyView view = await Settings(provider).HandoverPolicyAsync();
+
+        Assert.False(view.EveryLeaver);
+        Assert.Empty(view.Grades);
+        Assert.Equal(HandoverPolicy.DefaultJobTitleWords, view.JobTitleWords);
+        Assert.Contains("manager", view.JobTitleWords, StringComparer.Ordinal);
+        Assert.Contains("engineer", view.JobTitleWords, StringComparer.Ordinal);
+    }
+
+    [SkippableFact]
+    public async Task SomebodyTheRuleDoesNotCatchHandsNothingOver()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        // No word in the default list appears in "Site Agent".
+        Guid id = await ExitOfAsync(provider, "Site Agent");
+
+        Assert.False((await Service(provider).HandoverAsync(id))!.Required);
+    }
+
+    [SkippableFact]
+    public async Task ACompanyCanGoByGradeInstead()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Assert.True((await Settings(provider).SaveHandoverPolicyAsync(new HandoverPolicyRequest
+        {
+            Grades = ["M3", "M4"],
+            JobTitleWords = [],
+        })).Succeeded);
+
+        Assert.True((await Service(provider)
+            .HandoverAsync(await ExitOfAsync(provider, "Site Agent", grade: "m3")))!.Required);
+
+        Assert.False((await Service(provider)
+            .HandoverAsync(await ExitOfAsync(provider, "Head of Data", grade: "M2")))!.Required);
+    }
+
+    // Whole value, not a fragment: grade is free text, and "M3" matching "M30" would put
+    // a gate in front of the wrong people with nothing to show why.
+    [SkippableFact]
+    public async Task AGradeIsMatchedWholeAndNotInPart()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Settings(provider).SaveHandoverPolicyAsync(new HandoverPolicyRequest
+        {
+            Grades = ["M3"],
+            JobTitleWords = [],
+        });
+
+        Assert.False((await Service(provider)
+            .HandoverAsync(await ExitOfAsync(provider, "Site Agent", grade: "M30")))!.Required);
+    }
+
+    [SkippableFact]
+    public async Task ACompanyCanAskEveryLeaverToHandOver()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Settings(provider).SaveHandoverPolicyAsync(new HandoverPolicyRequest
+        {
+            EveryLeaver = true,
+            JobTitleWords = [],
+        });
+
+        Assert.True((await Service(provider)
+            .HandoverAsync(await ExitOfAsync(provider, "Site Agent")))!.Required);
+    }
+
+    // Clearing everything is a company saying "nobody, unless we say so on the exit
+    // itself" — which is what the backend did before any of this, and has to stay
+    // sayable.
+    [SkippableFact]
+    public async Task ACompanyCanTurnTheRuleOffAltogether()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        await Settings(provider).SaveHandoverPolicyAsync(new HandoverPolicyRequest());
+
+        Assert.False((await Service(provider)
+            .HandoverAsync(await ExitOfAsync(provider, "Head of Data")))!.Required);
+    }
+
+    // The exception every rule written in advance needs. HR sees the exit in front of
+    // them; the rule only ever saw a job title.
+    [SkippableFact]
+    public async Task HrCanStillTurnItOnForSomebodyTheRuleMissed()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await ExitOfAsync(provider, "Site Agent");
+
+        Assert.True((await Service(provider)
+            .UpdateHandoverAsync(id, new HandoverRequest { Required = true }))
+            .Handover!.Required);
+    }
+
+    [SkippableFact]
+    public async Task AndOffForSomebodyItCaught()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = await ExitOfAsync(provider, "Head of Data");
+
+        Assert.False((await Service(provider)
+            .UpdateHandoverAsync(id, new HandoverRequest { Required = false }))
+            .Handover!.Required);
+    }
+
+    // The rule is read when the exit starts and stored on it. Editing it afterwards
+    // governs the exits opened next, and must not put a gate in front of somebody whose
+    // last day is Friday — nor take one away from an exit whose handover is half done.
+    [SkippableFact]
+    public async Task ChangingTheRuleDoesNotReachBackIntoAnExitAlreadyOpen()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid open = await ExitOfAsync(provider, "Head of Data");
+
+        Assert.True((await Service(provider).HandoverAsync(open))!.Required);
+
+        await Settings(provider).SaveHandoverPolicyAsync(new HandoverPolicyRequest());
+
+        Assert.True((await Service(provider).HandoverAsync(open))!.Required);
+
+        // And the next exit is judged by the new rule.
+        Assert.False((await Service(provider)
+            .HandoverAsync(await ExitOfAsync(provider, "Head of Sales")))!.Required);
+    }
+
+    // An exit from before handovers existed, where the row has to be built on first
+    // touch. Judged by the rule as it stands, because the alternative is to leave it off
+    // for ever on every exit the company is working right now.
+    [SkippableFact]
+    public async Task AnOlderExitIsJudgedByTheRuleWhenItsHandoverIsFirstBuilt()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid id = (await InitiateAsync(provider)).Record!.Id;
+
+        await ForgetTheHandoverAsync(id);
+
+        Assert.True((await Service(provider).HandoverAsync(id))!.Required);
+    }
+
+    // ── what a company may save ──────────────────────────────────────────────
+
+    [SkippableFact]
+    public async Task RulesAreTrimmedEmptiedOfBlanksAndDeduplicated()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        HandoverPolicyView saved = (await Settings(provider)
+            .SaveHandoverPolicyAsync(new HandoverPolicyRequest
+            {
+                Grades = [" M3 ", "m3", "", "   ", "M4"],
+                JobTitleWords = ["Manager ", "manager"],
+            }))
+            .Value!;
+
+        Assert.Equal<IEnumerable<string>>(["M3", "M4"], saved.Grades);
+        Assert.Equal("Manager", Assert.Single(saved.JobTitleWords));
+    }
+
+    [SkippableFact]
+    public async Task AListNobodyCouldHaveMeantIsRefused()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SettingsResult<HandoverPolicyView> refused = await Settings(provider)
+            .SaveHandoverPolicyAsync(new HandoverPolicyRequest
+            {
+                JobTitleWords =
+                    [.. Enumerable.Range(0, HandoverPolicy.MaxRules + 1).Select(n => $"word{n}")],
+            });
+
+        Assert.False(refused.Succeeded);
+        Assert.Equal(SettingsRefusal.TooManyHandoverRules, refused.Refusal);
+    }
+
+    [SkippableFact]
+    public async Task AndSoIsOneNobodyCouldRead()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        SettingsResult<HandoverPolicyView> refused = await Settings(provider)
+            .SaveHandoverPolicyAsync(new HandoverPolicyRequest
+            {
+                Grades = [new string('g', HandoverPolicy.MaxRuleLength + 1)],
+            });
+
+        Assert.False(refused.Succeeded);
+        Assert.Equal(SettingsRefusal.TooManyHandoverRules, refused.Refusal);
     }
 
     // ── cleanup ──────────────────────────────────────────────────────────────

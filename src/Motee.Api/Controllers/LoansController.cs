@@ -197,6 +197,8 @@ public class LoansController(
         LoanOutcome.NotFound or LoanOutcome.EmployeeNotFound => MoteeStatusCodes.NotFound,
         LoanOutcome.Forbidden => MoteeStatusCodes.Forbidden,
 
+        LoanOutcome.SignatureRequired => MoteeStatusCodes.SignatureRequired,
+
         LoanOutcome.Refused when result.Refusal
             is LoanRefusal.AlreadyClosed
             or LoanRefusal.NotActive
@@ -210,8 +212,13 @@ public class LoansController(
         LoanOutcome.NotFound => "Loan not found.",
         LoanOutcome.EmployeeNotFound => "That person does not work here.",
         LoanOutcome.Forbidden => "You cannot act on this loan.",
-        LoanOutcome.CouldNotStartApproval =>
-            "No loan approval chain is configured, so the request could not be sent.",
+
+        // The engine's own sentence first: it knows which requirement was not met, and
+        // "the chain could not be started" sends somebody to configure a chain they have.
+        LoanOutcome.SignatureRequired => result.Reason
+            ?? "This loan request has to be signed before it can be sent.",
+        LoanOutcome.CouldNotStartApproval => result.Reason
+            ?? "No loan approval chain is configured, so the request could not be sent.",
         _ => ReasonFor(result.Refusal),
     };
 

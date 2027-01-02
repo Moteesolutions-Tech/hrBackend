@@ -4,6 +4,7 @@ using Motee.Application.Auth;
 using Motee.Application.Common;
 using Motee.Application.Dashboard;
 using Motee.Application.Leave;
+using Motee.Application.Sickness;
 using Motee.Application.Tenancy;
 using Motee.Application.Work;
 using Motee.Domain.Approvals;
@@ -21,6 +22,7 @@ using Motee.Domain.Organisation;
 using Motee.Domain.Performance;
 using Motee.Domain.Recruitment;
 using Motee.Domain.Relations;
+using Motee.Domain.Sickness;
 using Motee.Domain.Work;
 using Motee.Domain.Workforce;
 using Motee.Domain.Tenants;
@@ -54,6 +56,7 @@ internal sealed class DashboardService(
     IAttendanceService attendance,
     ILeaveBalanceService leaveBalances,
     ITaskService taskList,
+    ISicknessService sickness,
     IUserPermissions permissions,
     IRequestContext requestContext,
     Authorization.EmployeeReach reach,
@@ -898,7 +901,7 @@ internal sealed class DashboardService(
                 reachable),
             Category(
                 "leave",
-                await LeaveAndAttendanceAsync(today, who, cancellationToken),
+                await LeaveAndAttendanceAsync(today, who, viewer, cancellationToken),
                 reachable),
             Category("learning", await LearningAsync(today, who, cancellationToken), reachable),
             Category("assets", await AssetsWithLeaversAsync(who, cancellationToken), reachable),
@@ -1123,6 +1126,7 @@ internal sealed class DashboardService(
     private async Task<IReadOnlyList<HrActionDto>> LeaveAndAttendanceAsync(
         DateOnly today,
         IReadOnlyDictionary<Guid, string> who,
+        Viewer viewer,
         CancellationToken cancellationToken)
     {
         List<HrActionDto> items = [];
@@ -1163,22 +1167,93 @@ internal sealed class DashboardService(
             });
         }
 
-        List<Booking> starting = await dbContext.LeaveRequests
+        // Every pending request, not only the ones starting within the week.
+        //
+        // It used to be the urgent ones alone, which made the Action Centre disagree with
+        // the leave register: twenty requests waiting, one of them starting on Monday, and
+        // the only thing HR was told about was the Monday one. The other nineteen were
+        // still undecided and still somebody's plans.
+        //
+        // The cap is Category's, not this query's — it keeps the true Count and shows the
+        // first page of it, ordered by severity and then by how soon the leave starts, so
+        // a long queue surfaces the imminent ones first without hiding its own size.
+        List<Booking> undecided = await dbContext.LeaveRequests
             .AsNoTracking()
-            .Where(request => request.Status == LeaveRequestStatus.Pending
-                && request.StartDate <= today.AddDays(UrgentDays))
+            .Where(request => request.Status == LeaveRequestStatus.Pending)
             .Select(request => new Booking(request.Id, request.EmployeeId, request.StartDate))
             .ToListAsync(cancellationToken);
 
-        items.AddRange(starting.Select(request => Action(
+        items.AddRange(undecided.Select(request => Action(
             $"leave-undecided:{request.Id:D}",
-            "Leave starting without a decision",
+
+            // Two titles, because the conversation differs: one is "decide this today",
+            // and the other is "this is in the queue". The id is unchanged either way, so
+            // a row that becomes urgent keeps its key rather than re-rendering as new.
+            request.StartDate <= today.AddDays(UrgentDays)
+                ? "Leave starting without a decision"
+                : "Leave request awaiting a decision",
             who.GetValueOrDefault(request.EmployeeId, "Unknown"),
             request.StartDate.DayNumber - today.DayNumber,
-            "/time-payroll/leave",
+            ClientRoutes.Leave,
             request.EmployeeId)));
 
+        items.AddRange(await FitNotesAsync(viewer, cancellationToken));
+
         return items;
+    }
+
+    // Fit notes nobody has chased: never sent, or sent and now run out.
+    //
+    // Read through the sickness register rather than rebuilt here. The rule is derived
+    // and not stored — FitNotes.StatusOf weighs the spell length against the scheme's
+    // self-certification window and against the dates on any note already filed — so a
+    // second copy in this file would be a second answer to the same question, and the
+    // one on a dashboard is the copy nobody would notice had drifted.
+    //
+    // canViewMedical stays false. The Action Centre says a note is outstanding and who
+    // from; why somebody is off is not a thing this screen has any business carrying.
+    private async Task<IReadOnlyList<HrActionDto>> FitNotesAsync(
+        Viewer viewer,
+        CancellationToken cancellationToken)
+    {
+        PagedResult<SicknessRecordDto> outstanding = await sickness.ListAsync(
+            new SicknessQuery
+            {
+                FitNoteOutstanding = true,
+                PageSize = PagedQuery.MaxPageSize,
+            },
+            viewer,
+            canViewMedical: false,
+            includeReasonDetail: false,
+            cancellationToken);
+
+        return
+        [
+            .. outstanding.Items.Select(record => new HrActionDto
+            {
+                Id = $"fit-note:{record.Id:D}",
+
+                // Expired and never-sent are different errands. One is a reminder and
+                // the other is a gap in the evidence for an absence already being paid.
+                Title = record.FitNoteStatus == FitNoteStatus.Expired
+                    ? "Fit note expired"
+                    : "Fit note outstanding",
+                Detail = $"{record.EmployeeName} · {record.SpellDays} days off",
+
+                // Still off and still unevidenced is the one to ring today; back at work
+                // is a record to tidy. The same split the sickness alerts read makes.
+                Severity = record.AbsenceState == AbsenceState.Ongoing
+                    ? HrActionSeverity.Critical
+                    : HrActionSeverity.Warning,
+                Href = ClientRoutes.SicknessRecord(record.Id),
+
+                // No date of its own. A fit note is late from the day it was needed and
+                // there is no deadline to count down to, and inventing one would put a
+                // countdown on a row that is simply outstanding.
+                DueInDays = null,
+                EmployeeId = record.EmployeeId,
+            }),
+        ];
     }
 
     private async Task<IReadOnlyList<HrActionDto>> LearningAsync(

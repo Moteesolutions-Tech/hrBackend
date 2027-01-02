@@ -82,6 +82,44 @@ public class SettingsController(ISettingsService settings) : ApiControllerBase
             await settings.SaveHolidayYearAsync(request, cancellationToken),
             "Holiday year updated.");
 
+    // How thin a department may be left before the leave screens say something. A
+    // warning and never a refusal, which is why it sits here rather than in the leave
+    // policy beside the rules that do refuse.
+    [HttpGet("leave-cover")]
+    [ProducesResponseType<LeaveCoverSettings>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> LeaveCover(CancellationToken cancellationToken) =>
+        Ok(await settings.LeaveCoverAsync(cancellationToken));
+
+    [HttpPut("leave-cover")]
+    [ProducesResponseType<LeaveCoverSettings>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SaveLeaveCover(
+        LeaveCoverRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await settings.SaveLeaveCoverAsync(request, cancellationToken),
+            "Leave cover updated.");
+
+    // Which leavers hand over before they go. Read when an exit starts and stored on
+    // that exit, so editing this governs the exits opened afterwards rather than putting
+    // a gate in front of somebody whose last day is Friday.
+    [HttpGet("exit-handover")]
+    [ProducesResponseType<HandoverPolicyView>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.View)]
+    public async Task<IActionResult> HandoverPolicy(CancellationToken cancellationToken) =>
+        Ok(await settings.HandoverPolicyAsync(cancellationToken));
+
+    [HttpPut("exit-handover")]
+    [ProducesResponseType<HandoverPolicyView>(StatusCodes.Status200OK)]
+    [RequiresPermission(Module, PermissionAction.Edit)]
+    public async Task<IActionResult> SaveHandoverPolicy(
+        HandoverPolicyRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await settings.SaveHandoverPolicyAsync(request, cancellationToken),
+            "Exit handover rule updated.");
+
     [HttpGet("subscription")]
     [ProducesResponseType<SubscriptionView>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.View)]
@@ -144,6 +182,12 @@ public class SettingsController(ISettingsService settings) : ApiControllerBase
             SettingsRefusal.UnknownFeature => "One of those modules does not exist.",
             SettingsRefusal.UnknownTimeZone => "That is not a time zone we recognise.",
             SettingsRefusal.UnknownLanguage => "That is not a language we offer.",
+            SettingsRefusal.TooManyHandoverRules =>
+                $"A handover rule can have at most {Motee.Domain.Offboarding.HandoverPolicy.MaxRules} "
+                + $"entries of {Motee.Domain.Offboarding.HandoverPolicy.MaxRuleLength} characters.",
+            SettingsRefusal.CoverRatioOutOfRange =>
+                "The share of a department that has to stay at work must be above 0 and no "
+                + "more than 1 — 0.75 for three quarters.",
             _ => "That change was not accepted.",
         },
     };

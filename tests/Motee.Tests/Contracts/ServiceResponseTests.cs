@@ -93,6 +93,10 @@ public class ServiceResponseTests
     [InlineData(MoteeStatusCodes.OtpExpired, 410)]
     [InlineData(MoteeStatusCodes.OtpLockedOut, 429)]
     [InlineData(MoteeStatusCodes.EmailNotConfirmed, 403)]
+
+    // 409, not 400: the request is well formed and every field valid. What it conflicts
+    // with is a rule the company configured after the form was written.
+    [InlineData(MoteeStatusCodes.SignatureRequired, 409)]
     public void MapsEachBusinessCodeToAnHttpStatus(string code, int expected)
     {
         Assert.Equal(expected, MoteeStatusCodes.ToHttpStatus(code));

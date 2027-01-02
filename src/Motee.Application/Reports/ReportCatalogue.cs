@@ -530,6 +530,44 @@ public static class ReportCatalogue
 
         new ReportDataset
         {
+            Key = "expenses",
+            Label = "Expenses",
+
+            // Operations rather than People: this is a finance report about the
+            // company's money, and it lands on the tab beside assets.
+            Group = Operations,
+            Module = "time-payroll.expenses",
+
+            // Narrowed to the claims the caller already sees on GET /expenses/claims,
+            // which is a viewer narrowing rather than a department filter: a manager's
+            // expense report covers their team, exactly as their screen does.
+            Columns =
+            [
+                Text("employee", "Employee", filterable: true),
+                Text("department", "Department", filterable: true),
+
+                // EXP-2026-00124, and empty on a draft nobody has handed in — the
+                // reference is issued at submission, because that is the first moment
+                // anybody else has something to quote.
+                Text("reference", "Reference"),
+                Text("title", "Title"),
+                Text("category", "Category", filterable: true),
+                Text("merchant", "Merchant"),
+
+                // Not behind employee.pay, unlike an employee's salary. What the company
+                // reimbursed for a train fare is not somebody's remuneration, and it is
+                // already on the claim everybody who can see the claim can read.
+                Number("amount", "Amount"),
+                Text("currency", "Currency", filterable: true),
+                Date("incurredOn", "Date Incurred", filterable: true),
+                Text("status", "Status", filterable: true),
+                Date("submittedOn", "Submitted"),
+                Date("reimbursedOn", "Reimbursed"),
+            ],
+        },
+
+        new ReportDataset
+        {
             Key = "document-acknowledgement",
             Label = "Document Acknowledgement",
             Group = Operations,

@@ -488,6 +488,14 @@ public enum VacancyOutcome
     // named in Offending where naming one helps — "one of your filters is wrong" on a
     // screen holding eight of them is not an error message.
     PostingRefused,
+
+    // The vacancy chain asks the person sending it for approval to sign a declaration
+    // and none was sent. The draft is untouched: sign and send it again.
+    //
+    // Separate from CouldNotStartApproval because the two need opposite answers. That
+    // one means go and ask an administrator to fix the chain; this one means the sender
+    // can fix it themselves, now.
+    SignatureRequired,
 }
 
 public sealed record VacancyResult
@@ -500,10 +508,14 @@ public sealed record VacancyResult
 
     public string? Offending { get; init; }
 
+    // The approval engine's own sentence when it has one, which names the requirement
+    // that was not met rather than the category.
+    public string? Reason { get; init; }
+
     public bool Succeeded => Outcome == VacancyOutcome.Succeeded;
 
-    public static VacancyResult Failed(VacancyOutcome outcome) =>
-        new() { Outcome = outcome };
+    public static VacancyResult Failed(VacancyOutcome outcome, string? reason = null) =>
+        new() { Outcome = outcome, Reason = reason };
 
     public static VacancyResult Refused(
         VacancyPostingRefusal refusal, string? offending = null) =>

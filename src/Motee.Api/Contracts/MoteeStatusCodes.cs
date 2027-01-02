@@ -37,13 +37,22 @@ public static class MoteeStatusCodes
     // which is a different thing and permanent for the account.
     public const string NotAnEmployee = "1006";
 
+    // The approval chain this request would start asks the person submitting it to sign a
+    // declaration, and none was sent. Nothing was saved.
+    //
+    // Its own code, and the same one from every module that starts a chain, because the
+    // client's correct response is neither an error banner nor a retry: it is to collect
+    // the signature and submit the same request again. A bare 409 cannot say that, and
+    // the alternative clients were left with was matching the words of the message.
+    public const string SignatureRequired = "1007";
+
     public static IReadOnlyList<string> All =>
     [
         Success, Created,
         InvalidRequest, Unauthorized, Forbidden, NotFound, Conflict, Gone, PayloadTooLarge,
         TooManyRequests, InternalServerError,
         OtpIncorrect, OtpExpired, OtpLockedOut, OtpAlreadyUsed,
-        EmailNotConfirmed, NotAnEmployee,
+        EmailNotConfirmed, NotAnEmployee, SignatureRequired,
     ];
 
     public static int ToHttpStatus(string responseCode) => responseCode switch
@@ -69,6 +78,11 @@ public static class MoteeStatusCodes
         // Forbidden rather than 404: the endpoint is real and the request well formed.
         // What is absent is the caller's standing to have anything there.
         NotAnEmployee => 403,
+
+        // 409 rather than 400: the request itself is well formed and the fields are all
+        // valid. What it conflicts with is a rule the company configured after the form
+        // was written, which is the distinction a validation error would lose.
+        SignatureRequired => 409,
 
         // Never fall through to 200 — an unmapped code is a bug, not a success.
         _ => 500,

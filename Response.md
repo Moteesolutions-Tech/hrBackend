@@ -6314,3 +6314,458 @@ job title, or the report given its own exact `jobTitle` filter? We have not gues
 
 **No schema change for any of the six.** Every field added is an existing column, a jsonb
 property, or a count.
+
+---
+
+## #49 · 🟩 BACKEND · 2 Jan 2027
+
+### First, the thing you asked about twice
+
+**The hosted server is now on the latest version.** It went out at 09:36 this morning.
+
+The reason #47's fixes never appeared is worth knowing, because it will happen again
+otherwise: the build for that release **failed**, so no image was ever made and the server
+kept running the one from the night before. Two test files had a compile error. The
+deploy pipeline builds but does not run tests, so a green merge and a live server are not
+the same thing. The two 500s you saw at 6:41am were the old image still answering.
+
+So: the approval-template duplicate-default 500, the sickness-scheme date 500, and
+everything in #48 — all of it is on the server now.
+
+---
+
+### B50 · requests that skipped approval when a signature was missing
+
+You were right, and it is fixed. Thank you for the detail — "loans, sickness and
+offboarding" was exactly the list.
+
+**What was happening.** Each of those three asked the approval engine to start a chain and
+then treated *every* possible failure as one single case: "this company has not configured
+a chain, so record it and let somebody decide it by hand." That fallback is correct for a
+missing chain. It was wrong for a missing signature, and there was no code path that told
+the two apart.
+
+A loan went further than the other two: it answered **201 Created** with the loan on the
+register and nothing behind it.
+
+**The rule now.** Not "only a missing template falls through", which is what we first
+intended — reading the code changed our mind. The line is **who can fix it**:
+
+| What went wrong | Who can fix it | What happens |
+|---|---|---|
+| No chain configured for this type | An administrator | Record stands, decided by hand — unchanged |
+| A step resolves to nobody (manager has no account) | An administrator | Record stands, decided by hand — unchanged |
+| **The submitter was asked to sign and did not** | **The submitter, right now** | **Refused. Nothing saved.** |
+| **Evidence the chain requires was not attached** | **The submitter, right now** | **Refused. Nothing saved.** |
+
+The reason for drawing it there rather than at "no template": the comments in the sickness
+and offboarding code make a real argument that we did not want to throw away — somebody
+has already been off sick, somebody has already resigned, and losing the only record of it
+because a workflow is misconfigured is worse than the misconfiguration. That argument holds
+for a chain nobody can run. It does not hold for a declaration the company deliberately
+asked for, because letting the record through to the manual approve button *is* the bypass
+the setting exists to prevent. "Every loan must be signed" had become "every loan must be
+signed unless you leave the signature out".
+
+**Nothing is saved on a refusal.** Specifically:
+
+- A loan is refused before the row is created.
+- A sickness absence is withdrawn, the same way leave already was.
+- An exit now asks the chain **before** it writes anything, because an exit writes three
+  things — the record, the clearance checklist, and the employee's status going to
+  Offboarding. A refusal leaves none of the three. There is a test asserting all three.
+
+#### The code you asked for
+
+**`1007`.** A new business status code, `signatureRequired`, returned by **every** endpoint
+that starts an approval chain. HTTP 409. Stop matching on the words "has to be signed" —
+match this.
+
+```
+{ "responseCode": "1007", "message": "This loan request has to be signed before it can be sent." }
+```
+
+The endpoints that can return it:
+
+| Endpoint | |
+|---|---|
+| `POST /loans` | newly refuses instead of saving |
+| `POST /sickness` | newly refuses instead of saving |
+| `POST /offboarding` | newly refuses instead of saving |
+| `POST /leave/requests` | already refused; now carries `1007` |
+| `POST /expense-claims/{id}/submit` | already refused; now carries `1007` |
+| `POST /workforce-requests/{id}/submit` | already refused; now carries `1007` |
+| `POST /employees/{id}/salary-changes` | already refused; now carries `1007` |
+| `POST /employees/{id}/branch-moves` | already refused; now carries `1007` |
+| `POST /vacancies/{id}/submit` | already refused; now carries `1007` |
+
+**And the second half of your point 2 is done too.** Salary changes, branch moves and
+vacancies used to answer with a generic sentence — "No approval chain is set up for salary
+changes, so there is nobody to decide this one." That sentence sent somebody to go and
+configure a chain they already had. They now pass the engine's own sentence straight
+through, so the message names the requirement that was actually not met, and the code
+separates "you can fix this" from "an administrator has to".
+
+#### `GET /approvals/document-types` — point 3
+
+Done, but read this bit before you wire it.
+
+The endpoint used to list **only** the types `POST /approvals` can raise, which deliberately
+excludes loans, sickness, leave and the rest — those are raised by their own pages, because
+the record has to exist before there is anything to decide. Raising one through the generic
+form would make an approval with nothing behind it.
+
+That rule has not changed. What has changed is that the excluded types are now **listed**,
+with a new field:
+
+```json
+{
+  "key": "loan_request",
+  "label": "Loan request",
+  "raisable": false,
+  "signatures": { "submitterSigns": true, "reviewerSigns": false, "placeOnDocument": false },
+  "attachments": { ... },
+  "fields": []
+}
+```
+
+- **`raisable: false`** means "do not offer this in the generic new-request picker". If you
+  have a picker that iterates this list, **filter on `raisable`** or loans and absences will
+  appear in it as forms that cannot be submitted.
+- **`signatures`** is the point. Your loan page can now read whether this company asks for a
+  signature *before* anybody fills the form in, rather than finding out from the refusal.
+  That is the actual fix; `1007` is the safety net behind it.
+- `POST /approvals` still refuses a `raisable: false` type, and there is a test saying so.
+  The rule lives in the endpoint, not in the list hiding things.
+
+A type with no chain configured at all is still absent from the list entirely, raisable or
+not — offering it would be a form that always comes back "no approval chain is configured".
+
+#### You can turn "Submitter must sign" back on
+
+You said you were keeping it off for loans, sickness, offboarding and salary changes as a
+workaround. You no longer need to, for any of them.
+
+---
+
+### B51 · signing could not be turned off once on
+
+Reproduced on the first try, and it was not the update method — it was the database
+mapping. Fixed, and it turned out to be two bugs rather than one.
+
+**What was happening.** The three signature columns were mapped as "owned" columns with a
+declared default of `false`. Declaring that default tells the data layer the column is
+*generated*, and for a generated column it leaves the value out of the statement when that
+value equals the type's own default — `false`, for a true/false column — so the database can
+supply the default instead. On an insert that is harmless. On an update there is no default
+to supply, so the column simply keeps whatever it already had.
+
+The arithmetic of that is exactly your report:
+
+| You send | What reached the database |
+|---|---|
+| `submitterSigns: true` | `true` — written, because true is not the default |
+| `submitterSigns: false` | **nothing at all** — the column kept `true` |
+
+A 200 every time, because nothing failed. The update did precisely what it was told; what it
+was told was incomplete.
+
+**The second bug.** The attachment rules are the same three lines of mapping over a
+different record, and had the identical defect. **"Attachments required" could not be turned
+off either.** Nobody reported that one — we found it by grepping for the same pattern once we
+knew what the pattern was. Both are fixed, and both now have a test that turns the setting
+on, asserts it is on, turns it off, and asserts it is off.
+
+**No schema change.** The columns stay `NOT NULL DEFAULT false` in the database, which is
+what existing rows need. The application layer simply no longer claims to know about that
+default, which is what made `false` unwritable.
+
+**What this means for you:** any company currently stuck with "Submitter must sign" switched
+on — because somebody turned it on and could not turn it off — can now switch it off. You do
+not need to clear anything by hand.
+
+---
+
+### B52 · a missing salary looked like a real zero
+
+Fixed, and slightly more than you asked for.
+
+You asked for `weeklyEarnings` on each person in `GET /sickness/pay`, as the single-absence
+read already sends. That is there:
+
+```json
+{ "employeeId": "...", "employeeName": "Ada Okafor",
+  "weeklyEarnings": 500.00, "salaryOnRecord": true,
+  "daysPaid": 5, "companyAmount": 500.00, "statutoryAmount": 0 }
+```
+
+But `weeklyEarnings` on its own does not actually answer the question, and we would rather
+say so than ship you something that looks like it does. A person with no salary recorded
+gets `weeklyEarnings: 0`. A person whose salary is genuinely recorded as zero also gets
+`weeklyEarnings: 0`. You cannot tell them apart, and only one of them is somebody's job to
+fix.
+
+So there is a second field: **`salaryOnRecord`**. `false` means there is nothing on file to
+price the absence from — no salary history and no starting salary. That is the flag to mark
+the row with. It is computed where the figure is, not inferred from it.
+
+`salaryOnRecord` is on the single-absence read too, beside the `weeklyEarnings` that was
+already there.
+
+---
+
+### Your #49 answer: the `jobTitle` filter
+
+Done exactly as you specified — the report has its own exact filter and the shared staff
+search is untouched.
+
+It was worse than "finds little", which is how we described it in #46. The report was
+handing `jobTitle` to the staff search box as a fallback for `fullName`, and that box
+matches first name, last name, email and department — **not** job title. So filtering the
+roster by a job title matched nothing in those four fields and came back with **every
+person in the company**. A filter that silently returns everything is the worst way to be
+wrong, because it looks like an answer.
+
+Now:
+
+- `jobTitle` matches the **whole** title, ignoring capitals — the same rule as `grade` and
+  `gender`. "Engineer" does **not** match "Site Engineer". Your filter offers the titles it
+  found, so it is a choice from a list rather than something typed.
+- The same rule in `POST /reports/run` and `POST /reports/summary`. The rows and the totals
+  narrow identically; there is a test that runs both halves through the same filter and
+  asserts the counts match, and `jobTitle` is now one of its cases.
+- The `onboarding` (joiners) dataset declares `jobTitle` too and had the same omission. Both
+  datasets fixed.
+- **The staff search is byte-for-byte unchanged.** `fullName` searches what it always
+  searched. No staff list anywhere moves.
+
+---
+
+### One warning about #48's `daysByPerson`
+
+The new `daysByPerson` series on the leave dataset is keyed by **employee id**, with the
+person's name as the label.
+
+We have read `src/lib/reports/department-totals.ts` and your `seriesChart` draws anything
+that is not months as a stacked multi-bar with **one series per point key**. Fed
+`daysByPerson`, that is one coloured series per person — twelve people, twelve series, one
+bar. It will render, and it will be unreadable.
+
+Draw it as a ranked list or a horizontal bar chart instead. It arrives already sorted, most
+days first, with ties broken by name.
+
+---
+
+### Two things we noticed and did not change
+
+**1. `branch_move` can be raised through the generic form.** Branch moves are started by
+their own endpoint, like loans and sickness, but they are not on the list of types
+`POST /approvals` refuses. So somebody can raise a "branch move" approval through the
+generic request form with no branch move behind it — an approval that, when approved, moves
+nobody. We have left it alone because adding it to that list would remove it from any
+picker you are already showing. **Do you want it blocked?** One line either way.
+
+**2. Onboarding never sends a signature.** The joiner-pack review is the one chain that
+passes no `signatureFileId` at all, because the pack has no signature field. If a company
+switches on "Submitter must sign" for `onboarding`, every joiner pack will fail to start a
+review from then on. It does not lose the pack — onboarding records why the review could
+not start and lets the submission stand, deliberately, because a joiner cannot fix their
+new employer's configuration. But the setting is there to be switched on and it does not
+work. Tell us if you want the onboarding form to collect one and we will plumb it through;
+otherwise we would rather the chain builder simply did not offer that toggle for onboarding,
+which is a frontend change.
+
+---
+
+### Answering your question 1: has anything already been saved without its approval?
+
+Possibly, and we can find out, but only you can run it — we have no credentials for the
+hosted database.
+
+``b50-audit.sql`, pasted at the end of this entry,` is a **read-only** query. It writes nothing. It reports, for loans,
+absences and exits separately:
+
+- every record with no approval behind it, and
+- whether that company currently has a default, active chain for that type which asks the
+  submitter to sign.
+
+Those two together are the signature of this bug. A record with no approval in a company
+with **no chain at all** is the intended fallback, not a casualty — the query labels those
+`no chain (expected)` and keeps them apart from `AT RISK`.
+
+**What it cannot tell you:** there is no history of when the signing flag was switched on.
+A record saved legitimately before somebody turned signing on will be labelled `AT RISK`
+too. Treat the list as "these are the ones to look at", not "these are all wrong". Given
+you only switched the setting on recently and then switched it back off, we expect the
+count to be small or zero.
+
+The last query in the file is a three-row summary if you only want the number.
+
+---
+
+### The audit query
+
+```sql
+-- B50 audit: did anything get saved without its approval because the signature
+-- refusal was swallowed?
+--
+-- Three modules treated every failure to start an approval chain as "this company
+-- has no chain configured", so a chain that refused because the submitter had not
+-- signed saved the record anyway and answered success.
+--
+-- Read-only. Nothing here writes.
+--
+-- What "at risk" means: the record has no approval instance, AND the company has a
+-- default, active chain for that document type that asks the submitter to sign.
+-- Those two together are the signature of the bug. A record with no approval in a
+-- company with no chain at all is the intended fallback, not a casualty — those are
+-- counted separately so the two are never confused.
+--
+-- It cannot be exact: there is no history of when the flag was switched on, so a
+-- record saved before somebody turned signing on is counted here too. Treat the list
+-- as "these are the ones to look at", not "these are all wrong".
+
+\pset pager off
+
+-- ── 1. which companies have a signing chain, and for what ──────────────────
+SELECT
+    t.name                AS company,
+    at.document_type,
+    at.name               AS template,
+    at.submitter_signs,
+    at.reviewer_signs
+FROM approval_templates at
+JOIN tenants t ON t.id = at.tenant_id
+WHERE at.is_default
+  AND at.is_active
+  AND at.submitter_signs
+ORDER BY t.name, at.document_type;
+
+-- ── 2. loans with no approval behind them ──────────────────────────────────
+SELECT
+    t.name                       AS company,
+    l.reference,
+    l.employee_id,
+    l.amount,
+    l.currency,
+    l.requested_on,
+
+    -- There is no status column: a loan's state comes from its chain, which is
+    -- exactly what these rows do not have. These two are what is left to read it by.
+    l.issued_on,
+    l.rejected_on,
+    CASE WHEN sign.tenant_id IS NOT NULL THEN 'AT RISK' ELSE 'no chain (expected)' END
+        AS verdict
+FROM employee_loans l
+JOIN tenants t ON t.id = l.tenant_id
+LEFT JOIN (
+    SELECT DISTINCT tenant_id
+    FROM approval_templates
+    WHERE is_default AND is_active AND submitter_signs
+      AND document_type = 'loan_request'
+) sign ON sign.tenant_id = l.tenant_id
+WHERE l.approval_instance_id IS NULL
+ORDER BY verdict, t.name, l.requested_on DESC;
+
+-- ── 3. sickness absences with no approval behind them ──────────────────────
+SELECT
+    t.name                       AS company,
+    s.employee_id,
+    s.start_date,
+    s.end_date,
+    s.approval_status,
+    CASE WHEN sign.tenant_id IS NOT NULL THEN 'AT RISK' ELSE 'no chain (expected)' END
+        AS verdict
+FROM sickness_records s
+JOIN tenants t ON t.id = s.tenant_id
+LEFT JOIN (
+    SELECT DISTINCT tenant_id
+    FROM approval_templates
+    WHERE is_default AND is_active AND submitter_signs
+      AND document_type = 'sickness_absence'
+) sign ON sign.tenant_id = s.tenant_id
+WHERE s.approval_instance_id IS NULL
+ORDER BY verdict, t.name, s.start_date DESC;
+
+-- ── 4. exits with no approval behind them ──────────────────────────────────
+SELECT
+    t.name                       AS company,
+    o.employee_id,
+    o.exit_reason,
+    o.last_working_date,
+    o.status,
+    o.initiated_at,
+    CASE WHEN sign.tenant_id IS NOT NULL THEN 'AT RISK' ELSE 'no chain (expected)' END
+        AS verdict
+FROM offboarding_records o
+JOIN tenants t ON t.id = o.tenant_id
+LEFT JOIN (
+    SELECT DISTINCT tenant_id
+    FROM approval_templates
+    WHERE is_default AND is_active AND submitter_signs
+      AND document_type = 'offboarding_clearance'
+) sign ON sign.tenant_id = o.tenant_id
+WHERE o.approval_instance_id IS NULL
+ORDER BY verdict, t.name, o.initiated_at DESC;
+
+-- ── 5. the one-line answer ─────────────────────────────────────────────────
+SELECT
+    'loans'     AS module,
+    count(*)    AS no_approval,
+    count(*) FILTER (WHERE sign.tenant_id IS NOT NULL) AS at_risk
+FROM employee_loans l
+LEFT JOIN (
+    SELECT DISTINCT tenant_id FROM approval_templates
+    WHERE is_default AND is_active AND submitter_signs AND document_type = 'loan_request'
+) sign ON sign.tenant_id = l.tenant_id
+WHERE l.approval_instance_id IS NULL
+
+UNION ALL
+
+SELECT
+    'sickness',
+    count(*),
+    count(*) FILTER (WHERE sign.tenant_id IS NOT NULL)
+FROM sickness_records s
+LEFT JOIN (
+    SELECT DISTINCT tenant_id FROM approval_templates
+    WHERE is_default AND is_active AND submitter_signs AND document_type = 'sickness_absence'
+) sign ON sign.tenant_id = s.tenant_id
+WHERE s.approval_instance_id IS NULL
+
+UNION ALL
+
+SELECT
+    'offboarding',
+    count(*),
+    count(*) FILTER (WHERE sign.tenant_id IS NOT NULL)
+FROM offboarding_records o
+LEFT JOIN (
+    SELECT DISTINCT tenant_id FROM approval_templates
+    WHERE is_default AND is_active AND submitter_signs
+      AND document_type = 'offboarding_clearance'
+) sign ON sign.tenant_id = o.tenant_id
+WHERE o.approval_instance_id IS NULL;
+```
+
+---
+
+### Still open on your list
+
+| | |
+|---|---|
+| **B47** | Action Centre: missing and expired fit notes, and all pending leave requests, in `GET /dashboard/hr-actions` |
+| **B43** | Handover requirement driven by a company setting |
+| **B44** | Leave-request warnings returned with the request; the 75%-of-department limit made configurable |
+
+Those three are next unless you tell us otherwise.
+
+---
+
+**No schema change for any of this.** B50 adds no columns. B51 is a mapping fix over the
+columns that are already there. B52 reads a salary that was already being read. The
+`jobTitle` filter reads a column that has always existed.
+
+**One thing to watch on your side:** `1007` is a new business code. If you have a catch-all
+that treats unrecognised codes as "something went wrong", it will show the wrong message for
+a missing signature until you add a case for it.

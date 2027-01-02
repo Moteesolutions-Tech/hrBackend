@@ -25,6 +25,12 @@ public enum CompensationOutcome
     // one can finish.
     NoApprovalChain,
 
+    // The pay chain asks the person proposing the change to sign a declaration and none
+    // was sent. Split out of NoApprovalChain, which it used to be reported as: that sent
+    // somebody to configure a chain they already had, when what was missing was a
+    // signature they could have given on the spot.
+    SignatureRequired,
+
     // A starting salary raised against a record that already has history.
     //
     // "Starting" means the figure they were hired on, so it is the first entry or it is
@@ -145,10 +151,17 @@ public sealed record SalaryChangeResult
 
     public SalaryChangeDto? Change { get; init; }
 
+    // Why it was refused, when the approval engine knows something the outcome alone
+    // cannot say. Not the business reason for the change — that is on the request and on
+    // SalaryChangeDto, and this one only ever appears on a failure.
+    public string? FailureReason { get; init; }
+
     public bool Succeeded => Outcome == CompensationOutcome.Succeeded;
 
-    public static SalaryChangeResult Failed(CompensationOutcome outcome) =>
-        new() { Outcome = outcome };
+    public static SalaryChangeResult Failed(
+        CompensationOutcome outcome,
+        string? failureReason = null) =>
+        new() { Outcome = outcome, FailureReason = failureReason };
 
     public static SalaryChangeResult Ok(SalaryChangeDto change) =>
         new() { Outcome = CompensationOutcome.Succeeded, Change = change };
