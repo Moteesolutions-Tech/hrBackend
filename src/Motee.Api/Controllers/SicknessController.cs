@@ -184,6 +184,22 @@ public class SicknessController(
             await sickness.AddMyDocumentAsync(id, request, cancellationToken),
             "Document added.");
 
+    // "I am back." The person who knows is the person who returned, and an absence left
+    // reading as ongoing is what drives the chasing and the sick-pay figures.
+    //
+    // Closes the absence and opens the return-to-work. It does not complete it — recording
+    // your own return-to-work interview as held is the one thing self-service must not do,
+    // so POST mine/{id}/return-to-work does not exist.
+    [HttpPost("mine/{id:guid}/return")]
+    [RequiresEmployee]
+    [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> ReturnMine(
+        Guid id,
+        ReturnRequest request,
+        CancellationToken cancellationToken) =>
+        Respond(
+            await sickness.ReturnMineAsync(id, request, cancellationToken), "Return recorded.");
+
     [HttpPut("{id:guid}")]
     [ProducesResponseType<SicknessRecordDto>(StatusCodes.Status200OK)]
     [RequiresPermission(Module, PermissionAction.Edit)]

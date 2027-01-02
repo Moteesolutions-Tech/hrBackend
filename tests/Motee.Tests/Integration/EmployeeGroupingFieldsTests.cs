@@ -107,7 +107,8 @@ public class EmployeeGroupingFieldsTests(PostgresFixture fixture)
         string? nationality = null,
         string? country = null,
         DateOnly? dateOfBirth = null,
-        string? grade = null)
+        string? grade = null,
+        string? state = null)
     {
         await using MoteeDbContext seed = fixture.CreateContext(_tenantId);
 
@@ -119,6 +120,7 @@ public class EmployeeGroupingFieldsTests(PostgresFixture fixture)
         row.CountryOfEmployment = country;
         row.DateOfBirth = dateOfBirth;
         row.Grade = grade;
+        row.State = state;
 
         await seed.SaveChangesAsync();
     }
@@ -419,5 +421,35 @@ public class EmployeeGroupingFieldsTests(PostgresFixture fixture)
         Assert.True(created.Succeeded, created.Outcome.ToString());
 
         Assert.Equal("M3", (await RowAsync(provider, created.Employee!.Id)).Grade);
+    }
+
+    // The state or region, for the same reason as the five above: a screen grouping the
+    // company by where people are was reading every record one at a time to get it.
+    //
+    // State rather than city, at the frontend's asking — a city is typed freehand and
+    // "Lagos", "lagos" and "Ikeja, Lagos" are three groups of one, while a state is a
+    // short list people pick from.
+    [SkippableFact]
+    public async Task TheStateIsOnTheRow()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await DescribeAsync(adaId, state: "Lagos");
+
+        Assert.Equal("Lagos", (await RowAsync(provider, adaId)).State);
+    }
+
+    [SkippableFact]
+    public async Task AndIsNullWhenNobodyHasRecordedOne()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        Assert.Null((await RowAsync(provider, adaId)).State);
     }
 }

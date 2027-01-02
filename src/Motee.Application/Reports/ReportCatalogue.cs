@@ -48,6 +48,16 @@ public sealed record ReportColumn
     // works on a hundred rows and times out on a hundred thousand.
     public bool Filterable { get; init; }
 
+    // Offered as a filter and never emitted as a cell.
+    //
+    // For the two ends of a range. One value cannot express two bounds, so a column
+    // meaning "the day this happened" cannot also mean "on or after this day" — but the
+    // report has only one list of keys, and a filter has to be on it to be accepted.
+    //
+    // A client draws its grid from the columns that are not filter-only, and its filter
+    // bar from the ones that are filterable. Most columns are neither.
+    public bool FilterOnly { get; init; }
+
     // A column needing its own permission on top of the dataset's, or null for the
     // ordinary case.
     //
@@ -560,6 +570,13 @@ public static class ReportCatalogue
                 Number("amount", "Amount"),
                 Text("currency", "Currency", filterable: true),
                 Date("incurredOn", "Date Incurred", filterable: true),
+
+                // The two ends of a range, as filters only. incurredOn stays an exact
+                // day and stays on the grid; these two narrow it and are never drawn.
+                // Either may be given alone — "everything since April" is a question.
+                Date("incurredFrom", "Incurred From", filterable: true, filterOnly: true),
+                Date("incurredTo", "Incurred To", filterable: true, filterOnly: true),
+
                 Text("status", "Status", filterable: true),
                 Date("submittedOn", "Submitted"),
                 Date("reimbursedOn", "Reimbursed"),
@@ -609,22 +626,30 @@ public static class ReportCatalogue
         IReadOnlyList<ReportColumn> offered,
         IReadOnlyList<string>? keys)
     {
+        // A filter-only column is never a cell, whether or not anybody asked for it by
+        // name. Dropped here rather than at each call site, because this one list becomes
+        // the table's headers, the export's headers and the keys every row is trimmed to
+        // — a filter left in would be an empty column on all three.
+        //
+        // The dataset listing keeps them: that is where a screen learns the filter exists.
+        List<ReportColumn> cells = [.. offered.Where(column => !column.FilterOnly)];
+
         if (keys is null || keys.Count == 0)
         {
-            return offered;
+            return cells;
         }
 
         List<ReportColumn> selected =
         [
             .. keys
-                .Select(key => offered.FirstOrDefault(column =>
+                .Select(key => cells.FirstOrDefault(column =>
                     string.Equals(column.Key, key, StringComparison.OrdinalIgnoreCase)))
                 .OfType<ReportColumn>(),
         ];
 
         // Asking only for columns that no longer exist would otherwise produce a table
         // with no columns at all.
-        return selected.Count == 0 ? offered : selected;
+        return selected.Count == 0 ? cells : selected;
     }
 
     // The columns this caller may see, which is not always every column the dataset
@@ -732,8 +757,16 @@ public static class ReportCatalogue
             Filterable = filterable,
         };
 
-    private static ReportColumn Date(string key, string header, bool filterable = false) =>
-        new() { Key = key, Header = header, Kind = ReportColumnKind.Date, Filterable = filterable };
+    private static ReportColumn Date(
+        string key, string header, bool filterable = false, bool filterOnly = false) =>
+        new()
+        {
+            Key = key,
+            Header = header,
+            Kind = ReportColumnKind.Date,
+            Filterable = filterable,
+            FilterOnly = filterOnly,
+        };
 
     // An amount, behind its own permission. Never filterable: see RequiresModule.
     private static ReportColumn Money(string key, string header, string requiresModule) =>

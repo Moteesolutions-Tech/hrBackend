@@ -1174,12 +1174,36 @@ internal sealed class ReportRowProviders(
             return Empty(page);
         }
 
-        // An exact day, as on the employees dataset: one value cannot express two bounds,
-        // and this column is headed "Date Incurred" and means a day. The claims query
-        // takes a range, so both ends are the same date.
+        // Three ways to narrow the date, and they compose.
+        //
+        // incurredOn is an exact day, as on the employees dataset: the column is headed
+        // "Date Incurred" and means a day. incurredFrom and incurredTo are the two ends
+        // of a range, either one on its own or both — "everything since April" and
+        // "April to June" are both questions somebody asks of an expense report.
         DateOnly? incurredOn = Date(Filter(filters, "incurredOn"));
+        DateOnly? incurredFrom = Date(Filter(filters, "incurredFrom"));
+        DateOnly? incurredTo = Date(Filter(filters, "incurredTo"));
 
-        if (Filter(filters, "incurredOn") is not null && incurredOn is null)
+        // A date nobody can parse empties the report rather than widening it. Silently
+        // ignoring it would answer a different question from the one asked.
+        if ((Filter(filters, "incurredOn") is not null && incurredOn is null)
+            || (Filter(filters, "incurredFrom") is not null && incurredFrom is null)
+            || (Filter(filters, "incurredTo") is not null && incurredTo is null))
+        {
+            return Empty(page);
+        }
+
+        // The narrowest of what was asked. An exact day given beside a range means that
+        // day, and only if the range contains it.
+        DateOnly? from = incurredOn is null ? incurredFrom
+            : incurredFrom is null ? incurredOn
+            : incurredOn > incurredFrom ? incurredOn : incurredFrom;
+
+        DateOnly? to = incurredOn is null ? incurredTo
+            : incurredTo is null ? incurredOn
+            : incurredOn < incurredTo ? incurredOn : incurredTo;
+
+        if (from is DateOnly start && to is DateOnly end && start > end)
         {
             return Empty(page);
         }
@@ -1192,8 +1216,8 @@ internal sealed class ReportRowProviders(
                 Category = category,
                 Currency = Filter(filters, "currency"),
                 Search = Filter(filters, "employee"),
-                From = incurredOn,
-                To = incurredOn,
+                From = from,
+                To = to,
                 Page = page.Page,
                 PageSize = page.PageSize,
             },
@@ -1453,6 +1477,13 @@ internal sealed class ReportRowProviders(
 
         foreach (ReportColumn column in dataset.Columns)
         {
+            // A filter-only column is one end of a range, not a cell. Asking the
+            // provider for its value would put "incurredFrom" on every row.
+            if (column.FilterOnly)
+            {
+                continue;
+            }
+
             row[column.Key] = read(column.Key);
         }
 

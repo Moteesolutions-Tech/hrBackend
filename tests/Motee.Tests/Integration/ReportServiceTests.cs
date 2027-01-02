@@ -2157,6 +2157,10 @@ public class ReportServiceTests(PostgresFixture fixture)
     [InlineData("currency", "NGN")]
     [InlineData("employee", "Ben")]
     [InlineData("incurredOn", "2026-07-04")]
+
+    // Either end of the range on its own is a question: "everything since July" and
+    // "everything up to July" both pick Ben out and leave Ada's June claim behind.
+    [InlineData("incurredFrom", "2026-07-01")]
     public async Task EveryFilterTheDatasetOffersNarrowsTheClaims(string key, string value)
     {
         Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
@@ -2191,6 +2195,89 @@ public class ReportServiceTests(PostgresFixture fixture)
 
         Assert.Equal("Ben Adeyemi", row["employee"]);
         Assert.Equal(1, run.Table.Rows.TotalItems);
+    }
+
+    // The two ends together, which is the question the frontend asked for: a quarter.
+    [SkippableFact]
+    public async Task ADateRangeCoversBothEnds()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await ClaimedAsync(adaId, incurredOn: new DateOnly(2026, 3, 31));
+        await ClaimedAsync(adaId, incurredOn: new DateOnly(2026, 4, 1));
+        await ClaimedAsync(adaId, incurredOn: new DateOnly(2026, 6, 30));
+        await ClaimedAsync(adaId, incurredOn: new DateOnly(2026, 7, 1));
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "expenses",
+            filters: new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["incurredFrom"] = "2026-04-01",
+                ["incurredTo"] = "2026-06-30",
+            });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        // Both ends included — a quarter that excluded its own last day would be a
+        // quarter nobody means.
+        Assert.Equal(2, run.Table!.Rows.TotalItems);
+
+        Assert.All(
+            run.Table.Rows.Items,
+            row => Assert.Contains(row["incurredOn"], new[] { "2026-04-01", "2026-06-30" }));
+    }
+
+    // Neither end is a column. A grid drawn from the dataset's columns must not gain two
+    // empty ones headed "Incurred From" and "Incurred To".
+    [SkippableFact]
+    public async Task TheEndsOfTheRangeAreFiltersAndNotCells()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await ClaimedAsync(adaId, incurredOn: new DateOnly(2026, 4, 1));
+
+        ReportRunResult run = await RunAsync(provider, "expenses");
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+
+        IReadOnlyDictionary<string, string?> row = Assert.Single(run.Table!.Rows.Items);
+
+        Assert.DoesNotContain("incurredFrom", row.Keys);
+        Assert.DoesNotContain("incurredTo", row.Keys);
+        Assert.Equal("2026-04-01", row["incurredOn"]);
+    }
+
+    // A range with its ends the wrong way round empties the report rather than quietly
+    // swapping them: "April to March" is a typo, and answering it as March to April
+    // answers a question nobody asked.
+    [SkippableFact]
+    public async Task ABackwardsRangeEmptiesTheReport()
+    {
+        Skip.If(fixture.SkipReason is not null, fixture.SkipReason);
+        await using ServiceProvider provider = await ArrangeAsync();
+
+        Guid adaId = await HireAsync(provider, "Ada", _engineeringId);
+
+        await ClaimedAsync(adaId, incurredOn: new DateOnly(2026, 4, 1));
+
+        ReportRunResult run = await RunAsync(
+            provider,
+            "expenses",
+            filters: new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["incurredFrom"] = "2026-06-30",
+                ["incurredTo"] = "2026-04-01",
+            });
+
+        Assert.True(run.Succeeded, run.Outcome.ToString());
+        Assert.Equal(0, run.Table!.Rows.TotalItems);
     }
 
     // Case is not part of the question: a currency typed in lower case is the same

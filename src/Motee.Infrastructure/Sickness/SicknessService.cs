@@ -867,6 +867,28 @@ internal sealed class SicknessService(
         return await AddDocumentAsync(id, request, cancellationToken);
     }
 
+    public async Task<SicknessResult> ReturnMineAsync(
+        Guid id,
+        ReturnRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (await currentEmployee.IdAsync(cancellationToken) is not Guid me)
+        {
+            return SicknessResult.Failed(SicknessOutcome.EmployeeNotFound);
+        }
+
+        if (!await dbContext.SicknessRecords
+            .AnyAsync(record => record.Id == id && record.EmployeeId == me, cancellationToken))
+        {
+            return SicknessResult.Failed(SicknessOutcome.NotFound);
+        }
+
+        // Closing the absence is all they may do. Whether the return-to-work conversation
+        // happened, and what was said in it, is the manager's to record — ReturnAsync only
+        // opens it, and CompleteReturnToWorkAsync stays behind the module grant.
+        return await ReturnAsync(id, request, cancellationToken);
+    }
+
     public async Task<SicknessResult> ReportAsync(
         SicknessRequest request,
         CancellationToken cancellationToken = default)
@@ -1051,7 +1073,7 @@ internal sealed class SicknessService(
             return SicknessResult.Failed(SicknessOutcome.OverlapsAnother);
         }
 
-        Apply(record, request, timeProvider.GetUtcNow());
+        Apply(record, request, timeProvider.GetUtcNow(), keepWrittenReason: true);
 
         if (record.RtwStatus == RtwStatus.NotDue)
         {
@@ -1471,7 +1493,21 @@ internal sealed class SicknessService(
             (await DescribeAsync(
                 [record], today, canViewMedical: true, includeReasonDetail: true, cancellationToken))[0]);
 
-    private static void Apply(SicknessRecord record, SicknessRequest request, DateTimeOffset now)
+    // keepWrittenReason is for an update, and exists because the employee's own words are
+    // no longer read back.
+    //
+    // Everything else on this request round-trips: a screen reads the absence, changes a
+    // date and sends the rest back as it found it. ReasonDetail cannot, because it comes
+    // back null from every read except the audited one — so a screen editing a date would
+    // send it back empty and erase what somebody wrote, with nothing to notice by.
+    //
+    // Absent and null are the same thing over JSON and both mean "I was not told", so they
+    // keep the saved text. An empty string is somebody clearing the box on purpose.
+    private static void Apply(
+        SicknessRecord record,
+        SicknessRequest request,
+        DateTimeOffset now,
+        bool keepWrittenReason = false)
     {
         record.EmployeeId = request.EmployeeId;
         record.Kind = request.Kind;
@@ -1483,9 +1519,12 @@ internal sealed class SicknessService(
         record.OvernightShift = request.OvernightShift;
         record.ExpectedReturnDate = request.ExpectedReturnDate;
         record.Reason = request.Reason;
-        record.ReasonDetail = string.IsNullOrWhiteSpace(request.ReasonDetail)
-            ? null
-            : request.ReasonDetail.Trim();
+        if (request.ReasonDetail is not null || !keepWrittenReason)
+        {
+            record.ReasonDetail = string.IsNullOrWhiteSpace(request.ReasonDetail)
+                ? null
+                : request.ReasonDetail.Trim();
+        }
         record.Hospitalised = request.Hospitalised;
         record.NotifiedAt = request.NotifiedAt ?? now;
         record.Source = request.Source;

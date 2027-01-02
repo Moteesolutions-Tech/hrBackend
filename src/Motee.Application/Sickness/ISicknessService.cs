@@ -137,6 +137,20 @@ public interface ISicknessService
         SicknessDocumentRequest request,
         CancellationToken cancellationToken = default);
 
+    // "I am back." Closes their own absence and opens the return-to-work.
+    //
+    // The person who knows they have returned is the person who returned, and making them
+    // wait for somebody with Edit on the module means the absence reads as ongoing —
+    // which is what drives the chasing, the fit-note reminders and the sick-pay figures.
+    //
+    // Only the closing. Whether the return-to-work conversation happened stays with the
+    // manager: somebody recording their own interview as held is the one thing this must
+    // not allow.
+    Task<SicknessResult> ReturnMineAsync(
+        Guid id,
+        ReturnRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<SicknessResult> UpdateAsync(
         Guid id,
         SicknessRequest request,

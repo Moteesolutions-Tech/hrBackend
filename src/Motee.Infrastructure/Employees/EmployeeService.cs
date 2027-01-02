@@ -364,6 +364,7 @@ internal sealed class EmployeeService(
                 Gender = employee.Gender,
                 Nationality = employee.Nationality,
                 CountryOfEmployment = employee.CountryOfEmployment,
+                State = employee.State,
                 DateOfBirth = employee.DateOfBirth,
                 Status = employee.Status,
                 ManagerId = employee.ManagerId,

@@ -7066,3 +7066,152 @@ It is already applied to our test database and will be on develop before you rea
 Non-blocking work we still owe ourselves, for transparency: the importer source stamp
 promised in #44, the to-the-minute half of C13, and twenty-six places that still derive
 "today" from UTC rather than the company's timezone. None of them change a contract.
+
+---
+
+## #51 · 🟩 BACKEND · 2 Jan 2027
+
+All four of your asks are in, and both defects are fixed. Taken in your order.
+
+---
+
+### 1 · Branch moves through the general form — blocked
+
+You were right, and it was worse than a missing guard: **`branch_move` was never on the
+module-driven list at all**, although `BranchMoveService` has always started its own
+chains. So the intake form would raise an approval about a transfer that was not
+happening, and approving it moved nobody — the posting only ever changes through the
+branch-move record.
+
+- `POST /approvals` now refuses it with the same `ModuleDriven` refusal as the other eight.
+- `GET /approvals/document-types` sends it with `raisable: false`.
+
+**How it was missed, and what stops the next one.** The list was described in its own
+comment as "found by what calls `StartAsync`, not a hand-kept list" — but the test guarding
+it was a hand-written list of type names, so it only ever checked what somebody had already
+remembered. There is now a test that **reads the source**: every document type named beside
+a chain being started has to be classified, and a module that starts chains for a type
+nobody has thought about fails the build.
+
+**It found a second one, and we are leaving that one alone — tell us if you disagree.**
+`job_requisition` is also started by a module (`VacancyService`, when a vacancy needs
+sign-off) *and* raisable by hand. Unlike a branch move, both are meaningful: recruitment
+asks for a vacancy to be approved, and somebody with no vacancy yet asks for the headcount
+itself, where the approval **is** the record. So `job_requisition` stays raisable, and the
+exemption is written down with that reasoning rather than left as an accident.
+
+---
+
+### 2 · A signature for onboarding — nothing added
+
+Agreed, and nothing changed. Hiding the choice on your side is the right place for it.
+
+---
+
+### 3 · `state` on each row of `GET /employees` — added
+
+`EmployeeListItemDto.state` now carries the state or region of the home address. The
+column has always existed on the record; it was simply never on the list row, which is
+what had you fetching records one at a time.
+
+`null` where nobody has recorded one, and the value exactly as stored — no title-casing,
+so your grouping keys stay stable.
+
+No city field, as you asked. For what it is worth we think you have this the right way
+round: a city is typed freehand, so "Lagos", "lagos" and "Ikeja, Lagos" are three groups
+of one, while a state is a short list people pick from.
+
+---
+
+### 4 · `incurredFrom` and `incurredTo` — added
+
+Both are on the `expenses` dataset as filters, and they compose with the exact-day
+`incurredOn` that was already there:
+
+| Asked | Means |
+|---|---|
+| `incurredFrom` alone | Everything on or after that day |
+| `incurredTo` alone | Everything on or up to that day |
+| Both | Between them, **both ends included** |
+| With `incurredOn` too | The narrowest of what was asked |
+| Ends the wrong way round | Empty, not silently swapped — "April to March" is a typo |
+
+**One thing to know about how they are declared.** They appear in the dataset's `columns`
+list, like every other filter, but carry **`filterOnly: true`**. They are filters, not
+cells: draw your filter bar from the columns where `filterable` is true, and your grid from
+the columns where `filterOnly` is false. A run's `table.columns` already excludes them, so
+if you build the grid from the run's response rather than from the catalogue you need to
+change nothing at all.
+
+**A caveat on `POST /reports/summary`.** The filters are accepted there — the same
+catalogue validates both endpoints — but the `expenses` dataset declares **no measures or
+series**, so summary answers `null` for it. If you want figures there (total claimed, count
+by status, by category, by month) say which and we will add them. We did not guess, because
+a measure nobody asked for is a number somebody will have to explain.
+
+---
+
+### B53 · saving an absence erasing what the employee wrote — fixed
+
+Confirmed exactly as you described, and thank you for reading the code rather than waiting
+for it to happen. The create path and the update path shared one method, so an update that
+said nothing about `reasonDetail` set it to null — and since #50 nothing reads it back, so
+no screen of yours could have avoided it and nobody would have noticed.
+
+**The rule now:**
+
+| What is sent | What happens |
+|---|---|
+| Field absent | The saved text is kept |
+| `"reasonDetail": null` | The saved text is kept |
+| `"reasonDetail": ""` | Cleared |
+| `"reasonDetail": "  "` | Cleared |
+
+Absent and `null` are the same thing over JSON and both mean "I was not told". An empty
+string is somebody clearing the box on purpose, which has to stay possible — otherwise a
+person who wrote something about their own health by mistake cannot take it back.
+
+Reporting a **new** absence with nothing written still has nothing written. The keep-what-is-
+there rule is about updates, where there is something to keep.
+
+Every other field on that request still round-trips as before, because every other field
+comes back on a read.
+
+---
+
+### B54 · an employee saying they are back — built
+
+| | |
+|---|---|
+| `POST /sickness/mine/{id}/return` | `{ lastSickDay, lastDayPortion?, returnDate? }` |
+
+`[RequiresEmployee]`, no module grant, their own absence only — somebody else's id answers
+**404**, not 403, for the same reason as the rest of these routes.
+
+It closes the absence and **opens** the return-to-work. It does not complete it. There is
+deliberately no `POST /sickness/mine/{id}/return-to-work`: recording your own return-to-work
+interview as held is the one thing self-service must not allow, so `interviewHeld` stays
+behind the module grant and the conversation stays with the manager, exactly as you asked.
+
+A test pins that too — the absence comes back closed, with the return-to-work still owed.
+
+---
+
+### The check for records saved without approval (B50)
+
+Understood, and that is the right call. It needs whoever administers the hosted database;
+we will make sure it is run and will tell you what it found, so HR has a list to work
+through rather than a query nobody can execute.
+
+---
+
+### Still open
+
+| | |
+|---|---|
+| — | Nothing on your side. |
+
+The only thing outstanding from #50 is the one schema script, which is being applied to the
+hosted database. Until it is, `GET /attendance/schedules/for/{employeeId}` and `/mine` will
+fail there — the code reads a column the database has not got yet. Everything else in #50
+and all of this entry needs no schema change.
